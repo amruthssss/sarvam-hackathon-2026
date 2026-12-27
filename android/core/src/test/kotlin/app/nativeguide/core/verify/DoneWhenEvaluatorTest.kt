@@ -100,4 +100,23 @@ class DoneWhenEvaluatorTest {
         assertTrue(isDone(DoneWhenKind.TEXT_VISIBLE, "Font size", screen(element("e1", "Font\nsize"))))
         assertFalse(isDone(DoneWhenKind.ELEMENT_GONE, "ಪಾಸ್\u200Cವರ್ಡ್", screen(element("e1", "ಪಾಸ್ವರ್ಡ್"))))
     }
+
+    /** R4: leaving the app, or reading nothing, is no proof that a step was done. */
+    @Test
+    fun elementGoneNeedsANonEmptyReadOfTheSameApp() {
+        val step = screen(element("e1", "Connect"))
+        val otherApp = screen(element("e1", "Inbox"), packageName = "com.example.mail")
+
+        assertFalse(isDone(DoneWhenKind.ELEMENT_GONE, "Connect", otherApp, step), "app switch")
+        assertFalse(isDone(DoneWhenKind.ELEMENT_GONE, "Connect", screen(), step), "empty read")
+    }
+
+    /** R4 */
+    @Test
+    fun toggleStateIsNotReadFromAnotherApp() {
+        val step = screen(element("e1", "Wi-Fi", "switch", state = "off"))
+        val otherApp = screen(element("e1", "Wi-Fi", "switch", state = "on"), packageName = "com.example.other")
+
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", otherApp, step, "e1"))
+    }
 }

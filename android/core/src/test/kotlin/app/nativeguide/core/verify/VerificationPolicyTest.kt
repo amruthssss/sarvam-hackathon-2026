@@ -50,4 +50,40 @@ class VerificationPolicyTest {
         assertEquals(Verdict.KEEP_WAITING, verdict(null, step, 1_000))
         assertEquals(Verdict.DONE, verdict(null, screen("Font size"), 1_000))
     }
+
+    /** R4 */
+    @Test
+    fun elementGoneAfterAnAppSwitchIsNotDone() {
+        val gone = DoneWhen(DoneWhenKind.ELEMENT_GONE, "Display")
+        assertEquals(Verdict.NOT_DONE, verdict(gone, screen("Inbox", "com.example.mail"), 1_000))
+    }
+
+    /** R4: a loading or secure screen reads as empty. */
+    @Test
+    fun elementGoneWaitsOutAnEmptyRead() {
+        val gone = DoneWhen(DoneWhenKind.ELEMENT_GONE, "Display")
+        val empty = step.copy(elements = emptyList())
+        assertEquals(Verdict.KEEP_WAITING, verdict(gone, empty, 10_000))
+        assertEquals(Verdict.NOT_DONE, verdict(gone, empty, 45_000))
+    }
+
+    @Test
+    fun elementGoneFromTheSameAppIsDone() {
+        val gone = DoneWhen(DoneWhenKind.ELEMENT_GONE, "Display")
+        assertEquals(Verdict.DONE, verdict(gone, screen("Font size"), 1_000))
+    }
+
+    /** R4 */
+    @Test
+    fun toggleStateInAnotherAppIsNotDone() {
+        val on = DoneWhen(DoneWhenKind.TOGGLE_STATE, "on")
+        val other = screen("Display", "com.example.other")
+        val current = other.copy(elements = other.elements.map { it.copy(state = "on") })
+        assertEquals(Verdict.NOT_DONE, verdict(on, current, 1_000))
+    }
+
+    @Test
+    fun visibleTextCompletesAStepAcrossApps() {
+        assertEquals(Verdict.DONE, verdict(fontSize, screen("Font size", "com.example.other"), 1_000))
+    }
 }
