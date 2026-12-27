@@ -10,7 +10,7 @@ MAX_INSTRUCTION_WORDS = 40
 
 # re.ASCII makes an Indic letter count as a boundary, so "OTPಯನ್ನು" still matches.
 _LATIN_SECRETS = re.compile(r"\b(?:otp|pin|password|cvv|upi pin)\b", re.IGNORECASE | re.ASCII)
-_INDIC_SECRETS = ("पासवर्ड", "पिन", "ಪಾಸ್ವರ್ಡ್", "ಪಿನ್")
+_INDIC_SECRETS = ("पासवर्ड", "पिन", "ಪಾಸ್ವರ್ಡ್", "ಪಿನ್", "ओटीपी", "ಒಟಿಪಿ", "ಓಟಿಪಿ", "सीवीवी", "ಸಿವಿವಿ")
 # Zero-width (non-)joiners are optional in Indic spelling, so they are ignored.
 _JOINERS = str.maketrans("", "", "\u200c\u200d")
 

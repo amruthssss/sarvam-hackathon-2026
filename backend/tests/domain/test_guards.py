@@ -93,6 +93,11 @@ def test_forty_words_is_allowed_and_forty_one_is_too_long() -> None:
         "ನಿಮ್ಮ ಪಾಸ್ವರ್ಡ್ ಹೇಳಿ",  # same word without the zero-width non-joiner
         "ನಿಮ್ಮ ಪಿನ್ ಹೇಳಿ",
         "ನಿಮ್ಮ OTPಯನ್ನು ಹೇಳಿ",  # Kannada suffix attached to the Latin term
+        "अपना ओटीपी बताइए",
+        "ನಿಮ್ಮ ಒಟಿಪಿ ಹೇಳಿ",
+        "ನಿಮ್ಮ ಓಟಿಪಿ ಹೇಳಿ",
+        "अपना सीवीवी बताइए",
+        "ನಿಮ್ಮ ಸಿವಿವಿ ಹೇಳಿ",
     ],
 )
 def test_asking_for_a_secret_is_rejected(instruction: str) -> None:
