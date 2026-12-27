@@ -9,11 +9,18 @@ import java.util.Collections
 import java.util.IdentityHashMap
 
 /**
- * A screen as the phone read it. [passwordFieldVisible] is true when any visible password field
- * is on screen, focused or not. It stays on the phone: it is not part of the contract and is
- * never serialized or sent.
+ * A screen as the phone read it. [passwordFieldVisible] and [complete] stay on the phone: they
+ * are not part of the contract and are never serialized or sent.
+ *
+ * @property passwordFieldVisible true when a visible password field was found, focused or not.
+ *   False proves nothing unless [complete] is true: a password field below
+ *   [SnapshotBuilder.MAX_DEPTH] or beyond [SnapshotBuilder.MAX_VISITED] is never seen.
+ * @property complete true when the whole tree was read; false when [SnapshotBuilder.MAX_DEPTH]
+ *   stopped descent anywhere or [SnapshotBuilder.MAX_VISITED] stopped the walk. True for a null
+ *   root or a secure window, where nothing needed reading. The screenshot fallback (spec 7.4) is
+ *   allowed only when `complete && !passwordFieldVisible`.
  */
-data class ScreenRead(val snapshot: ScreenSnapshot, val passwordFieldVisible: Boolean)
+data class ScreenRead(val snapshot: ScreenSnapshot, val passwordFieldVisible: Boolean, val complete: Boolean)
 
 /**
  * Turns an accessibility tree into the snapshot sent to the backend.
@@ -29,9 +36,13 @@ object SnapshotBuilder {
     const val MAX_VISITED = 5000
 
     fun build(root: UiNode?, packageName: String, title: String?, secureWindow: Boolean = false): ScreenRead {
+        if (secureWindow) {
+            // No text at all from a secure window, not even its title.
+            return ScreenRead(ScreenSnapshot(packageName, null, elements = emptyList()), passwordFieldVisible = false, complete = true)
+        }
         val cleanTitle = Labels.normalise(title).ifEmpty { null }
-        if (root == null || secureWindow) {
-            return ScreenRead(ScreenSnapshot(packageName, cleanTitle, elements = emptyList()), passwordFieldVisible = false)
+        if (root == null) {
+            return ScreenRead(ScreenSnapshot(packageName, cleanTitle, elements = emptyList()), passwordFieldVisible = false, complete = true)
         }
         return Walk().read(root, packageName, cleanTitle)
     }
@@ -42,12 +53,22 @@ object SnapshotBuilder {
 
     private class Walk {
         private var visited = 0
+
+        /** Set when a limit left part of the tree unread. */
+        private var truncated = false
         private var passwordFieldVisible = false
         private var focusedPasswordBounds: Bounds? = null
         private val candidates = ArrayList<Candidate>()
 
         /** Label sources taken by a clickable or checkable ancestor (D1), so not emitted again. */
         private val consumed: MutableSet<UiNode> = Collections.newSetFromMap(IdentityHashMap())
+
+        /**
+         * Each node's children, fetched once per build. An adapter may return new wrapper
+         * instances on every `children()` call; with this cache both walks see the same ones,
+         * so [consumed] works and nothing is fetched twice.
+         */
+        private val childCache = IdentityHashMap<UiNode, List<UiNode>>()
 
         fun read(root: UiNode, packageName: String, title: String?): ScreenRead {
             val stack = ArrayDeque<Entry>()
@@ -65,7 +86,13 @@ object SnapshotBuilder {
                     if (bounds != null) candidates += Candidate(node, roleOf(node), editableLabel(node), bounds)
                     continue
                 }
-                val children = if (entry.depth < MAX_DEPTH) node.children() else emptyList()
+                val children = if (entry.depth < MAX_DEPTH) {
+                    childrenOf(node)
+                } else {
+                    // Not descended into. Only whether anything lies below is checked.
+                    if (node.children().isNotEmpty()) truncated = true
+                    emptyList()
+                }
                 if (isInteractive(node)) {
                     if (bounds != null) {
                         val label = ownLabel(node).ifEmpty { borrowLabel(children, entry.depth + 1) }
@@ -84,7 +111,7 @@ object SnapshotBuilder {
                 focusedPasswordBounds = focusedPasswordBounds,
                 elements = elements(),
             )
-            return ScreenRead(snapshot, passwordFieldVisible)
+            return ScreenRead(snapshot, passwordFieldVisible, complete = !truncated)
         }
 
         /**
@@ -111,21 +138,33 @@ object SnapshotBuilder {
                     consumed += node
                     return label
                 }
-                if (entry.depth < MAX_DEPTH) push(stack, node.children(), entry.depth + 1)
+                // Below MAX_DEPTH the traversal records the truncation when it gets there.
+                if (entry.depth < MAX_DEPTH) push(stack, childrenOf(node), entry.depth + 1)
             }
             return ""
         }
 
+        /** Only called with nodes still waiting, so a refusal means part of the tree is unread. */
         private fun takeVisit(): Boolean {
-            if (visited >= MAX_VISITED) return false
+            if (visited >= MAX_VISITED) {
+                truncated = true
+                return false
+            }
             visited++
             return true
         }
 
-        /** Pushes in reverse so the first child pops first; no more than the budget could ever pop. */
+        /** Keeps no more children than the remaining budget could ever visit. */
+        private fun childrenOf(node: UiNode): List<UiNode> = childCache.getOrPut(node) {
+            val all = node.children()
+            val reachable = all.take(MAX_VISITED - visited)
+            if (reachable.size < all.size) truncated = true
+            reachable
+        }
+
+        /** Pushes in reverse so the first child pops first. */
         private fun push(stack: ArrayDeque<Entry>, children: List<UiNode>, depth: Int) {
-            val reachable = children.take(MAX_VISITED - visited)
-            for (i in reachable.indices.reversed()) stack.addLast(Entry(reachable[i], depth))
+            for (i in children.indices.reversed()) stack.addLast(Entry(children[i], depth))
         }
 
         /** Only flags and bounds are read: never the text, never the subtree. */

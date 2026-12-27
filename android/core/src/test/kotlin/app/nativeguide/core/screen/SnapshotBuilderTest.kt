@@ -79,6 +79,7 @@ class SnapshotBuilderTest {
         assertFalse(elements[1].clickable)
         assertTrue(elements.none { it.label == "Display Dark theme, font size" })
         assertTrue(elements.count { it.label == "Display" } == 1, "the title is consumed by the row")
+        assertTrue(read(container(row)).complete)
     }
 
     @Test
@@ -366,6 +367,7 @@ class SnapshotBuilderTest {
         val result = read(node)
 
         assertTrue(result.snapshot.elements.isEmpty(), "the leaf is beyond MAX_DEPTH")
+        assertFalse(result.complete)
     }
 
     @Test
@@ -377,9 +379,11 @@ class SnapshotBuilderTest {
         }
         val atLimit = read(chain(SnapshotBuilder.MAX_DEPTH, FakeNode(text = "At limit", isClickable = true)))
         assertEquals(listOf("At limit"), atLimit.labels())
+        assertTrue(atLimit.complete, "nothing lies below MAX_DEPTH")
 
         val beyond = read(chain(SnapshotBuilder.MAX_DEPTH + 1, FakeNode(text = "Beyond", isClickable = true)))
         assertTrue(beyond.snapshot.elements.isEmpty())
+        assertFalse(beyond.complete)
     }
 
     @Test
@@ -393,6 +397,89 @@ class SnapshotBuilderTest {
         assertTrue(result.snapshot.elements.size <= 60)
         val calls = root.childrenCalls + kids.sumOf { it.childrenCalls }
         assertTrue(calls <= SnapshotBuilder.MAX_VISITED, "children() called $calls times")
+        assertFalse(result.complete)
+    }
+
+    @Test
+    fun completeOnlyWhenTheWholeTreeWasRead() {
+        fun leaves(count: Int) = (0 until count).map { FakeNode(text = "Item $it", rect = RawRect(0, it, 100, it + 10)) }
+        val exactlyBudget = container(*leaves(SnapshotBuilder.MAX_VISITED - 1).toTypedArray())
+        assertTrue(read(exactlyBudget).complete)
+
+        val oneOver = container(*leaves(SnapshotBuilder.MAX_VISITED).toTypedArray())
+        assertFalse(read(oneOver).complete)
+
+        assertTrue(read(container(FakeNode(text = "Wi-Fi", isClickable = true))).complete)
+        assertTrue(read(null).complete)
+        assertTrue(read(FakeNode(), secureWindow = true).complete)
+    }
+
+    @Test
+    fun passwordBeyondTheBudgetIsReportedAsIncomplete() {
+        val password = FakeNode(text = "hunter2", isPassword = true, rect = RawRect(0, 9000, 1080, 9100), forbidTextRead = true)
+        val kids = (0 until 6000).map { FakeNode(text = "Item $it", rect = RawRect(0, it, 100, it + 10)) } + password
+        val result = read(container(*kids.toTypedArray()))
+
+        assertFalse(result.passwordFieldVisible, "the password lies beyond MAX_VISITED")
+        assertFalse(result.complete, "so passwordFieldVisible == false proves nothing")
+
+        // No child list is cut short here: the budget runs out inside the first subtree, while the
+        // password sibling is still waiting.
+        val bigSubtree = FakeNode(
+            kids = (0 until SnapshotBuilder.MAX_VISITED - 2).map { FakeNode(text = "Row $it", rect = RawRect(0, it, 100, it + 10)) },
+        )
+        val sibling = FakeNode(text = "hunter2", isPassword = true, forbidTextRead = true)
+        val afterSubtree = read(container(bigSubtree, sibling))
+        assertFalse(afterSubtree.passwordFieldVisible)
+        assertFalse(afterSubtree.complete)
+    }
+
+    @Test
+    fun passwordBelowMaxDepthIsReportedAsIncomplete() {
+        var node: FakeNode = FakeNode(text = "hunter2", isPassword = true, forbidTextRead = true)
+        repeat(SnapshotBuilder.MAX_DEPTH + 1) { node = FakeNode(kids = listOf(node)) }
+        val result = read(node)
+
+        assertFalse(result.passwordFieldVisible)
+        assertFalse(result.complete)
+    }
+
+    /**
+     * Wraps [target] as an adapter over the platform's nodes does: every `children()` call
+     * returns new wrapper instances. [calls] counts `children()` per wrapped node.
+     */
+    private class FreshWrapper(private val target: FakeNode, private val calls: MutableMap<FakeNode, Int>) :
+        UiNode by target {
+        override fun children(): List<UiNode> {
+            calls.merge(target, 1, Int::plus)
+            return target.children().map { FreshWrapper(it as FakeNode, calls) }
+        }
+    }
+
+    @Test
+    fun freshChildWrappersStillConsumeTheNestedTitle() {
+        val row = FakeNode(
+            isClickable = true,
+            isCollectionItem = true,
+            rect = RawRect(0, 300, 1080, 450),
+            kids = listOf(
+                FakeNode(
+                    rect = RawRect(150, 300, 900, 450),
+                    kids = listOf(
+                        FakeNode(text = "Display", rect = RawRect(150, 320, 900, 370)),
+                        FakeNode(text = "Dark theme, font size", rect = RawRect(150, 380, 900, 430)),
+                    ),
+                ),
+            ),
+        )
+        val calls = java.util.IdentityHashMap<FakeNode, Int>()
+        val result = read(FreshWrapper(container(row), calls))
+
+        assertEquals(listOf("Display", "Dark theme, font size"), result.labels())
+        assertEquals("list_item", result.snapshot.elements[0].role)
+        assertEquals(1, result.labels().count { it == "Display" })
+        assertTrue(calls.values.all { it <= 1 }, "children() called more than once on a node: ${calls.values}")
+        assertTrue(result.complete)
     }
 
     @Test
@@ -443,6 +530,7 @@ class SnapshotBuilderTest {
     fun secureWindowSendsNothing() {
         val root = FakeNode(text = "secret", isClickable = true, forbidTextRead = true, kids = listOf(passwordNode()))
         val result = read(root, secureWindow = true)
+        assertNull(result.snapshot.title, "no text from a secure window, not even its title")
 
         assertTrue(result.snapshot.elements.isEmpty())
         assertFalse(result.snapshot.hasFocusedPassword)
