@@ -70,8 +70,20 @@ class SessionMachineTest {
         delivery = if (spoken) Delivery.SPOKEN else Delivery.TEXT_ONLY,
     )
 
-    private fun thinking(pending: String = "s1", retries: Int = 0, active: ActiveStep? = null) =
-        SessionState(Phase.THINKING, pendingStepId = pending, active = active, cannotSeeRetries = retries)
+    private fun thinking(
+        pending: String = "s1",
+        retries: Int = 0,
+        active: ActiveStep? = null,
+        lastStep: LastStep? = null,
+        withRecording: Boolean = false,
+    ) = SessionState(
+        Phase.THINKING,
+        pendingStepId = pending,
+        active = active,
+        cannotSeeRetries = retries,
+        lastSentLastStep = lastStep,
+        lastSentWithRecording = withRecording,
+    )
 
     private fun speaking(step: StepResponse = response()) =
         SessionState(Phase.SPEAKING, active = ActiveStep(step, settings, waitingSinceMs = null))
@@ -107,7 +119,7 @@ class SessionMachineTest {
     @Test
     fun secondTapSendsTheRecording() {
         val t = machine.reduce(SessionState(Phase.LISTENING), BubbleTapped)
-        assertEquals(thinking("s1"), t.state)
+        assertEquals(thinking("s1", withRecording = true), t.state)
         assertEquals(listOf(SendStep("s1", null, withRecording = true)), t.effects)
     }
 
@@ -192,19 +204,107 @@ class SessionMachineTest {
 
     @Test
     fun cannotSeeRetriesWithAFreshIdAfterADelay() {
+        val done = LastStep("s6", StepResult.DONE)
         val t = machine.reduce(
-            thinking(pending = "s7", retries = 1),
+            thinking(pending = "s7", retries = 1, lastStep = done),
             received(response(StepStatus.CANNOT_SEE, stepId = "s7", instruction = "One moment", bounds = null)),
         )
-        assertEquals(thinking(pending = "s1", retries = 2), t.state)
+        assertEquals(thinking(pending = "s1", retries = 2, lastStep = done), t.state)
         assertEquals(
             listOf(
                 ShowInstruction("One moment", false),
                 PlayAudio(audio),
-                SendStep("s1", null, withRecording = false, delayMs = 1_500),
+                SendStep("s1", done, withRecording = false, delayMs = 1_500),
             ),
             t.effects,
         )
+    }
+
+    @Test
+    fun cannotSeeRetryResendsTheRecording() {
+        var state = machine.reduce(SessionState(), BubbleTapped).state
+        val first = machine.reduce(state, BubbleTapped)
+        assertEquals(listOf(SendStep("s1", null, withRecording = true)), first.effects)
+        state = first.state
+
+        val retry = machine.reduce(state, received(response(StepStatus.CANNOT_SEE, stepId = "s1", bounds = null)))
+        assertEquals(SendStep("s2", null, withRecording = true, delayMs = 1_500), retry.effects.last())
+        assertEquals(thinking(pending = "s2", retries = 1, withRecording = true), retry.state)
+    }
+
+    @Test
+    fun cannotSeeRetryResendsTheLastStepResult() {
+        val sent = machine.reduce(waiting(response(stepId = "s0")), ScreenSettled(display, 20_000))
+        val done = LastStep("s0", StepResult.DONE)
+        assertEquals(SendStep("s1", done, withRecording = false), sent.effects.last())
+
+        val retry = machine.reduce(sent.state, received(response(StepStatus.CANNOT_SEE, stepId = "s1", bounds = null)))
+        assertEquals(SendStep("s2", done, withRecording = false, delayMs = 1_500), retry.effects.last())
+        assertEquals("s2", retry.state.pendingStepId)
+    }
+
+    @Test
+    fun chainedCannotSeeRetriesKeepCarryingTheSameRequest() {
+        val timedOut = machine.reduce(waiting(response(stepId = "s0"), since = 0), Tick(45_000))
+        val notDone = LastStep("s0", StepResult.NOT_DONE)
+        assertEquals(SendStep("s1", notDone, withRecording = false), timedOut.effects.last())
+
+        var state = timedOut.state
+        val retries = mutableListOf<Effect>()
+        repeat(3) {
+            val t = machine.reduce(
+                state,
+                received(response(StepStatus.CANNOT_SEE, stepId = state.pendingStepId!!, bounds = null)),
+            )
+            state = t.state
+            retries += t.effects.last()
+        }
+        assertEquals(
+            listOf("s2", "s3", "s4").map { SendStep(it, notDone, withRecording = false, delayMs = 1_500) },
+            retries,
+        )
+
+        // The same holds for a chain that started with the user's recording.
+        var spoken = machine.reduce(SessionState(Phase.LISTENING), BubbleTapped).state // s5
+        val spokenRetries = mutableListOf<Effect>()
+        repeat(3) {
+            val t = machine.reduce(
+                spoken,
+                received(response(StepStatus.CANNOT_SEE, stepId = spoken.pendingStepId!!, bounds = null)),
+            )
+            spoken = t.state
+            spokenRetries += t.effects.last()
+        }
+        assertEquals(
+            listOf("s6", "s7", "s8").map { SendStep(it, null, withRecording = true, delayMs = 1_500) },
+            spokenRetries,
+        )
+    }
+
+    @Test
+    fun anAcceptedStepLeavesNothingForTheNextRequest() {
+        var state = machine.reduce(SessionState(Phase.LISTENING), BubbleTapped).state // s1, with recording
+        state = machine.reduce(state, received(response(StepStatus.CANNOT_SEE, stepId = "s1", bounds = null))).state // s2
+        // A real step for s2 is accepted: the remembered request is gone.
+        state = machine.reduce(state, received(response(stepId = "s2"))).state
+        assertEquals(SessionState(Phase.SPEAKING, active = ActiveStep(response(stepId = "s2"), settings, null)), state)
+
+        val next = machine.reduce(state, ScreenSettled(display, 6_000))
+        val done = LastStep("s2", StepResult.DONE)
+        assertEquals(SendStep("s3", done, withRecording = false), next.effects.last())
+
+        val retry = machine.reduce(next.state, received(response(StepStatus.CANNOT_SEE, stepId = "s3", bounds = null)))
+        assertEquals(SendStep("s4", done, withRecording = false, delayMs = 1_500), retry.effects.last())
+
+        // A new turn after need_user starts clean as well.
+        val handedOver = machine.reduce(
+            retry.state,
+            received(response(StepStatus.NEED_USER, stepId = "s4", bounds = null)),
+        ).state
+        assertEquals(SessionState(Phase.NEED_USER), handedOver)
+        val listening = machine.reduce(handedOver, BubbleTapped).state
+        val fresh = machine.reduce(listening, BubbleTapped)
+        assertEquals(listOf(SendStep("s5", null, withRecording = true)), fresh.effects)
     }
 
     @Test
@@ -492,7 +592,7 @@ class SessionMachineTest {
             sends += t.effects.filterIsInstance<SendStep>()
         }
         assertEquals(
-            listOf("s2", "s3", "s4").map { SendStep(it, null, withRecording = false, delayMs = 1_500) },
+            listOf("s2", "s3", "s4").map { SendStep(it, null, withRecording = true, delayMs = 1_500) },
             sends,
         )
 

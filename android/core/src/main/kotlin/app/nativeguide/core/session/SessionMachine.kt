@@ -24,6 +24,10 @@ data class SessionState(
     val pendingStepId: String? = null,
     val active: ActiveStep? = null,
     val cannotSeeRetries: Int = 0,
+    /** The `lastStep` of the most recent [Effect.SendStep], which a cannot_see retry sends again. */
+    val lastSentLastStep: LastStep? = null,
+    /** Whether the most recent [Effect.SendStep] carried the recording, which a cannot_see retry sends again. */
+    val lastSentWithRecording: Boolean = false,
 )
 
 sealed interface SessionEvent {
@@ -108,7 +112,12 @@ class SessionMachine(private val newStepId: () -> String) {
         Phase.LISTENING -> {
             val id = newStepId()
             Transition(
-                state.copy(phase = Phase.THINKING, pendingStepId = id),
+                state.copy(
+                    phase = Phase.THINKING,
+                    pendingStepId = id,
+                    lastSentLastStep = null,
+                    lastSentWithRecording = true,
+                ),
                 listOf(Effect.SendStep(id, lastStep = null, withRecording = true)),
             )
         }
@@ -149,11 +158,18 @@ class SessionMachine(private val newStepId: () -> String) {
                 Transition(SessionState(Phase.NEED_USER), listOf(Effect.ClearHighlight) + spokenOrShown)
             StepStatus.CANNOT_SEE ->
                 if (state.cannotSeeRetries < MAX_CANNOT_SEE_RETRIES) {
+                    // The backend answers cannot_see before it applies `last_step` or transcribes the
+                    // audio, so neither was consumed: the retry sends both again, under a fresh id.
                     val id = newStepId()
                     Transition(
                         state.copy(pendingStepId = id, cannotSeeRetries = state.cannotSeeRetries + 1),
                         spokenOrShown +
-                            Effect.SendStep(id, lastStep = null, withRecording = false, delayMs = CANNOT_SEE_RETRY_DELAY_MS),
+                            Effect.SendStep(
+                                id,
+                                lastStep = state.lastSentLastStep,
+                                withRecording = state.lastSentWithRecording,
+                                delayMs = CANNOT_SEE_RETRY_DELAY_MS,
+                            ),
                     )
                 } else {
                     Transition(
@@ -225,15 +241,29 @@ class SessionMachine(private val newStepId: () -> String) {
     /** Reports the active step's result and asks for the next step under a fresh id. */
     private fun nextStep(state: SessionState, active: ActiveStep, result: StepResult, stopAudio: Boolean): Transition {
         val id = newStepId()
+        val lastStep = LastStep(active.response.stepId, result)
         val effects = buildList {
             if (stopAudio) add(Effect.StopAudio)
             add(Effect.ClearHighlight)
-            add(Effect.SendStep(id, LastStep(active.response.stepId, result), withRecording = false))
+            add(Effect.SendStep(id, lastStep, withRecording = false))
         }
-        return Transition(state.copy(phase = Phase.THINKING, pendingStepId = id), effects)
+        return Transition(
+            state.copy(
+                phase = Phase.THINKING,
+                pendingStepId = id,
+                lastSentLastStep = lastStep,
+                lastSentWithRecording = false,
+            ),
+            effects,
+        )
     }
 
     companion object {
+        /**
+         * A cannot_see reply is retried this many times. Each retry re-sends the previous request's
+         * `lastStep` and recording, because the backend does not consume `last_step` or audio on a
+         * cannot_see reply.
+         */
         const val MAX_CANNOT_SEE_RETRIES = 3
         const val CANNOT_SEE_RETRY_DELAY_MS = 1_500L
     }
