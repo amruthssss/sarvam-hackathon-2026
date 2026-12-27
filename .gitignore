@@ -37,3 +37,16 @@ htmlcov/
 # OS
 .DS_Store
 Thumbs.db
+
+# Android build outputs
+*.apk
+*.aab
+.cxx/
+.externalNativeBuild/
+
+# Python packaging
+dist/
+*.egg-info/
+
+# Editors
+.vscode/
