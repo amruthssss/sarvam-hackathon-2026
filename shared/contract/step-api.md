@@ -135,7 +135,9 @@ Rules:
 
 Request: `{ "session_id": "<string>", "language": "<language>", "screen": ScreenSnapshot }`
 
-Response `200`: `{ "text": "<2-3 sentences>", "audio_mp3_b64": "<base64>" }`
+Response `200`: `{ "text": "<2-3 sentences>", "audio_mp3_b64": "<base64 or null>" }`
+
+`audio_mp3_b64` is `null` when speech synthesis failed; `text` is still set, so the phone has nothing to play but can show it.
 
 ## Errors
 
