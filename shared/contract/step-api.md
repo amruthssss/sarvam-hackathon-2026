@@ -70,7 +70,7 @@ No authentication.
 
 Response `200`: `{ "status": "ok", "sarvam": "live" | "fake" }`
 
-`fake` means the backend runs with scripted responses (no Sarvam key configured).
+`fake` means the backend runs with scripted responses (no Sarvam key configured): every step is `task_done`, explanations are a fixed sentence, and no audio is sent.
 
 ### POST /v1/sessions
 
@@ -131,6 +131,7 @@ Rules:
 - Re-sending the same `step_id` for the same session returns the identical response without new work.
 - The server answers each `/v1/step` within about 30 s. On a client timeout or network error, retry with the SAME `step_id`; the server keeps working and replays the finished response.
 - `transcript` is set only on the turn where audio was transcribed.
+- `audio_mp3_b64` may be `null` (fake mode, or speech synthesis failed); `instruction` is still set, so the phone can show it.
 
 ### POST /v1/explain
 
@@ -138,7 +139,7 @@ Request: `{ "session_id": "<string>", "language": "<language>", "screen": Screen
 
 Response `200`: `{ "text": "<2-3 sentences>", "audio_mp3_b64": "<base64 or null>" }`
 
-`audio_mp3_b64` is `null` when speech synthesis failed; `text` is still set, so the phone has nothing to play but can show it.
+`audio_mp3_b64` is `null` in fake mode or when speech synthesis failed; `text` is still set, so the phone has nothing to play but can show it.
 
 ## Errors
 

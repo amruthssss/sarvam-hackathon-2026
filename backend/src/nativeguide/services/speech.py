@@ -1,10 +1,17 @@
 """Text to speech with an in-memory LRU cache of the audio."""
 
 from collections import OrderedDict
+from typing import Protocol
 
 from nativeguide.domain.labels import strip_markers
 from nativeguide.domain.models import Language
 from nativeguide.sarvam.port import SarvamPort
+
+
+class Speaker(Protocol):
+    async def speak(self, text: str, language: Language) -> bytes | None:
+        """mp3 audio for `text`, or None when there is deliberately no audio."""
+        ...
 
 
 class SpeechService:

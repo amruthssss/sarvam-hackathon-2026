@@ -44,7 +44,7 @@ from nativeguide.domain.state import Event, IllegalTransition, SessionState, tra
 from nativeguide.sarvam.port import SarvamError, SarvamPort, SarvamTimeout
 from nativeguide.services.language import ensure_language, localised_phrase
 from nativeguide.services.sessions import Session, SessionStore
-from nativeguide.services.speech import SpeechService
+from nativeguide.services.speech import Speaker
 from nativeguide.services.timing import TimedPort
 
 _log = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ class StepService:
         self,
         port: SarvamPort,
         sessions: SessionStore,
-        speech: SpeechService,
+        speech: Speaker,
         denylist: frozenset[str],
         step_budget_s: float = STEP_BUDGET_S,
         clock: Callable[[], float] = time.monotonic,

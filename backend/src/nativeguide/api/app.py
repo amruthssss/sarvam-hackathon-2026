@@ -4,6 +4,7 @@ Run with `uvicorn nativeguide.api.app:get_app --factory`. Error bodies never con
 text, transcripts or configuration values.
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -30,10 +31,10 @@ from nativeguide.domain.phrases import PhraseKey
 from nativeguide.domain.policy import load_denylist
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.http import SarvamHttp
-from nativeguide.sarvam.port import SarvamError, SarvamPort
+from nativeguide.sarvam.port import SarvamPort
 from nativeguide.services.language import localised_phrase
 from nativeguide.services.sessions import SessionStore
-from nativeguide.services.speech import SpeechService
+from nativeguide.services.speech import Speaker, SpeechService
 from nativeguide.services.steps import SessionNotFound, StepService
 from nativeguide.services.timing import TimedPort
 
@@ -43,6 +44,8 @@ MAX_AUDIO_BYTES = 960_044
 """30 s of 16 kHz mono 16-bit PCM plus the 44-byte WAV header."""
 
 PREWARM_LANGUAGES = (Language.KN, Language.HI, Language.EN)
+PREWARM_CONCURRENCY = 3
+PREWARM_TIMEOUT_S = 60.0
 
 CANNED_DEMO_REPLY = json.dumps(
     {
@@ -55,9 +58,39 @@ CANNED_DEMO_REPLY = json.dumps(
 )
 """The planner reply in fake mode, so a demo without a key still completes a step."""
 
+CANNED_DEMO_EXPLANATION = (
+    "This is a demo without Sarvam, so I cannot describe this screen yet. "
+    "Everything else works as it will with Sarvam."
+)
+"""The explanation in fake mode: plain text, like a real one."""
+
 
 class AudioTooLarge(Exception):
     """The uploaded audio is over MAX_AUDIO_BYTES."""
+
+
+class DemoSarvam(FakeSarvam):
+    """The port in fake mode: the canned task_done for planner calls, a canned sentence for
+    explanations.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(chat_replies=[], default_chat_reply=CANNED_DEMO_REPLY)
+
+    async def chat(
+        self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+    ) -> str:
+        if json_schema is None:
+            self.calls.append(("chat", "no_schema"))
+            return CANNED_DEMO_EXPLANATION
+        return await super().chat(messages, json_schema)
+
+
+class SilentSpeech:
+    """Speech in fake mode: no audio, since fake bytes are not mp3 that a phone can play."""
+
+    async def speak(self, text: str, language: Language) -> bytes | None:
+        return None
 
 
 def get_app() -> FastAPI:
@@ -69,7 +102,8 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     """Build the app. `port` replaces the Sarvam port that the settings would choose.
 
     Live mode (real Sarvam, phrase prewarm) needs a key and no injected port, or an injected
-    port with a true `live` attribute.
+    port with a true `live` attribute. Fake mode (no key, no injected port) sends no audio.
+    The background prewarm task is `app.state.prewarm` (None when not live).
     """
     _configure_logging(settings.log_level)
     http: SarvamHttp | None = None
@@ -87,24 +121,34 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
         raw = http
         live = True
     else:
-        raw = FakeSarvam(chat_replies=[], default_chat_reply=CANNED_DEMO_REPLY)
+        raw = DemoSarvam()
         live = False
 
     # StepService times its own calls on the raw port; speech times only real TTS calls.
     timed = TimedPort(raw)
     sessions = SessionStore()
-    speech = SpeechService(timed, speaker=settings.tts_speaker)
+    speech: Speaker
+    if isinstance(raw, DemoSarvam):
+        speech = SilentSpeech()
+    else:
+        speech = SpeechService(timed, speaker=settings.tts_speaker)
     steps = StepService(raw, sessions, speech, load_denylist())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        if live:
-            await _prewarm(speech, timed)
+        # In the background, so the server answers at once; steps meanwhile synthesise as usual.
+        prewarm = asyncio.create_task(_prewarm(speech, timed)) if live else None
+        app.state.prewarm = prewarm
         try:
             yield
         finally:
-            if http is not None:
-                await http.aclose()
+            try:
+                if prewarm is not None:
+                    prewarm.cancel()
+                    await asyncio.wait([prewarm])
+            finally:
+                if http is not None:
+                    await http.aclose()
 
     # No interactive docs or schema routes: every route but /healthz needs the token.
     app = FastAPI(
@@ -147,15 +191,34 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     return app
 
 
-async def _prewarm(speech: SpeechService, port: SarvamPort) -> None:
-    """Synthesise every fixed phrase in the tested languages so the speech cache holds them."""
-    for language in PREWARM_LANGUAGES:
-        for key in PhraseKey:
-            text = await localised_phrase(key, language, port)
+async def _prewarm(speech: Speaker, port: SarvamPort) -> None:
+    """Synthesise every fixed phrase in the tested languages so the speech cache holds them.
+
+    At most PREWARM_CONCURRENCY at once and PREWARM_TIMEOUT_S in all. Failures are logged by
+    phrase key, never with content, and are not raised.
+    """
+    gate = asyncio.Semaphore(PREWARM_CONCURRENCY)
+
+    async def warm(language: Language, key: PhraseKey) -> None:
+        async with gate:
             try:
+                text = await localised_phrase(key, language, port)
                 await speech.speak(text, language)
-            except SarvamError:
-                _log.warning("prewarm_failed language=%s phrase=%s", language.value, key.value)
+            except Exception as error:  # SarvamError or anything unexpected: carry on
+                _log.warning(
+                    "prewarm_failed language=%s phrase=%s error=%s",
+                    language.value,
+                    key.value,
+                    type(error).__name__,
+                )
+
+    try:
+        async with asyncio.timeout(PREWARM_TIMEOUT_S), asyncio.TaskGroup() as group:
+            for language in PREWARM_LANGUAGES:
+                for key in PhraseKey:
+                    group.create_task(warm(language, key))
+    except TimeoutError:
+        _log.warning("prewarm_timed_out")
 
 
 def _form_field_error(field: str, error: ValidationError) -> RequestValidationError:

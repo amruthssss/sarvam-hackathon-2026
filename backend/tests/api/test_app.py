@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -10,9 +11,10 @@ import pytest
 from fastapi import FastAPI
 
 from nativeguide.api import app as app_module
-from nativeguide.api.app import CANNED_DEMO_REPLY, create_app, get_app
+from nativeguide.api.app import CANNED_DEMO_EXPLANATION, CANNED_DEMO_REPLY, create_app, get_app
 from nativeguide.config import ConfigError, Settings, load_settings
-from nativeguide.domain.guards import check_decision, parse_decision
+from nativeguide.domain.guards import check_decision, mentions_secret, parse_decision
+from nativeguide.domain.labels import word_count
 from nativeguide.domain.models import Language, ScreenSnapshot
 from nativeguide.domain.phrases import PhraseKey
 from nativeguide.sarvam.fake import FakeSarvam
@@ -139,6 +141,29 @@ async def test_without_a_key_create_app_runs_in_fake_mode() -> None:
     assert health.json()["sarvam"] == "fake"
     assert step.status_code == 200
     assert step.json()["status"] == "task_done"
+    # Fake audio bytes are not mp3 that a phone could play, so fake mode sends none.
+    assert step.json()["audio_mp3_b64"] is None
+
+
+async def test_fake_mode_explains_with_a_plain_canned_sentence_and_no_audio(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    app = create_app(settings())
+    async with running(app) as client:
+        session_id = await new_session(client)
+        response = await client.post(
+            "/v1/explain", json={"session_id": session_id, "language": "en-IN", "screen": screen()}
+        )
+    assert response.status_code == 200
+    assert response.json() == {"text": CANNED_DEMO_EXPLANATION, "audio_mp3_b64": None}
+    assert "speech_failed" not in caplog.text
+
+
+def test_the_canned_demo_explanation_is_plain_speakable_text() -> None:
+    assert "{" not in CANNED_DEMO_EXPLANATION
+    assert not mentions_secret(CANNED_DEMO_EXPLANATION)
+    assert 0 < word_count(CANNED_DEMO_EXPLANATION) <= 60
 
 
 async def test_an_injected_port_that_declares_itself_live_reports_live() -> None:
@@ -205,6 +230,7 @@ async def test_a_configured_key_builds_the_http_adapter_and_closes_it_on_shutdow
     )
     async with running(app) as client:
         health = await client.get("/healthz")
+        await app.state.prewarm
         (http,) = RecordingHttp.instances
         assert not http.closed
     assert health.json()["sarvam"] == "live"
@@ -221,15 +247,17 @@ async def test_a_configured_key_builds_the_http_adapter_and_closes_it_on_shutdow
 
 async def test_startup_prewarms_fixed_phrases_in_live_mode_only() -> None:
     live = LiveFake(chat_replies=[])
-    async with running(create_app(settings(), port=live)):
-        pass
+    app = create_app(settings(), port=live)
+    async with running(app):
+        await app.state.prewarm
     speaks = [call for call in live.calls if call[0] == "speak"]
     assert len(speaks) == len(PhraseKey) * len(TESTED) == 18
     assert sorted(set(speaks)) == sorted(("speak", lang.value) for lang in TESTED)
 
     fake = FakeSarvam(chat_replies=[])
-    async with running(create_app(settings(), port=fake)):
-        pass
+    app = create_app(settings(), port=fake)
+    async with running(app):
+        assert app.state.prewarm is None
     assert fake.calls == []
 
 
@@ -237,6 +265,7 @@ async def test_prewarmed_phrases_are_served_from_the_cache() -> None:
     live = LiveFake(chat_replies=[], lid="en-IN")
     app = create_app(settings(), port=live)
     async with running(app) as client:
+        await app.state.prewarm
         session_id = await new_session(client)
         before = len(live.calls)
         response = await client.post(
@@ -252,12 +281,89 @@ async def test_a_prewarm_failure_is_logged_and_does_not_stop_startup(
 ) -> None:
     caplog.set_level(logging.WARNING)
     port = FailingSpeechLiveFake(chat_replies=[])
-    async with running(create_app(settings(), port=port)) as client:
+    app = create_app(settings(), port=port)
+    async with running(app) as client:
         response = await client.get("/healthz")
+        await app.state.prewarm
     assert response.status_code == 200
     failures = [r for r in caplog.records if r.getMessage().startswith("prewarm_failed")]
     assert len(failures) == 18
     assert "All done" not in caplog.text
+
+
+class SlowSpeechLiveFake(LiveFake):
+    """Live fake whose speech takes `delay_s` and that records how many run at once."""
+
+    def __init__(self, delay_s: float) -> None:
+        super().__init__(chat_replies=[])
+        self.delay_s = delay_s
+        self.active = 0
+        self.most_active = 0
+
+    async def speak(self, text: str, language: Language) -> bytes:
+        self.active += 1
+        self.most_active = max(self.most_active, self.active)
+        try:
+            await asyncio.sleep(self.delay_s)
+        finally:
+            self.active -= 1
+        return await super().speak(text, language)
+
+
+async def test_prewarm_runs_in_the_background_and_is_cancelled_on_shutdown() -> None:
+    port = SlowSpeechLiveFake(delay_s=30)
+    app = create_app(settings(), port=port)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    async with running(app) as client:
+        response = await client.get("/healthz")
+        prewarm = app.state.prewarm
+        assert not prewarm.done()
+    assert response.status_code == 200
+    assert loop.time() - start < 5
+    assert prewarm.cancelled()
+
+
+async def test_prewarm_runs_at_most_three_syntheses_at_once() -> None:
+    port = SlowSpeechLiveFake(delay_s=0.01)
+    app = create_app(settings(), port=port)
+    async with running(app):
+        await app.state.prewarm
+    assert port.most_active == 3
+    assert len([call for call in port.calls if call[0] == "speak"]) == 18
+
+
+async def test_prewarm_stops_at_its_time_cap(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    monkeypatch.setattr(app_module, "PREWARM_TIMEOUT_S", 0.05)
+    port = SlowSpeechLiveFake(delay_s=30)
+    app = create_app(settings(), port=port)
+    async with running(app):
+        await asyncio.wait_for(app.state.prewarm, timeout=5)
+    assert any(r.getMessage() == "prewarm_timed_out" for r in caplog.records)
+    assert port.active == 0
+
+
+class BrokenHttp(RecordingHttp):
+    async def speak(self, text: str, language: Language) -> bytes:
+        raise RuntimeError("unexpected")
+
+
+async def test_the_http_adapter_is_closed_even_if_prewarm_fails(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    RecordingHttp.instances.clear()
+    monkeypatch.setattr(app_module, "SarvamHttp", BrokenHttp)
+    app = create_app(settings(sarvam_api_key="placeholder-not-a-key"))
+    async with running(app) as client:
+        assert (await client.get("/healthz")).status_code == 200
+        await app.state.prewarm
+    (http,) = RecordingHttp.instances
+    assert http.closed
+    assert "unexpected" not in caplog.text
 
 
 # --- auth -----------------------------------------------------------------------
