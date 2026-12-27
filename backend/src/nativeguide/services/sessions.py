@@ -21,6 +21,8 @@ class Session:
     goal: str | None
     last_seen: float
     state: SessionState = SessionState.IDLE
+    awaiting_answer: bool = False
+    """True only while the last response was the planner's own question."""
     history: list[str] = field(default_factory=list)
     responses: dict[str, StepResponse] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)

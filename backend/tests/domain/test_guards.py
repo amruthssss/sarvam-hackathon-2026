@@ -2,7 +2,13 @@ import json
 
 import pytest
 
-from nativeguide.domain.guards import GuardFailure, check_decision, parse_decision
+from nativeguide.domain.guards import (
+    GuardFailure,
+    check_decision,
+    may_reveal_secret,
+    mentions_secret,
+    parse_decision,
+)
 from nativeguide.domain.models import (
     DoneWhen,
     DoneWhenKind,
@@ -98,6 +104,23 @@ def test_forty_words_is_allowed_and_forty_one_is_too_long() -> None:
         "ನಿಮ್ಮ ಓಟಿಪಿ ಹೇಳಿ",
         "अपना सीवीवी बताइए",
         "ನಿಮ್ಮ ಸಿವಿವಿ ಹೇಳಿ",
+        "Read out the OTPs",
+        "Say your PINs",
+        "Tell me both passwords",
+        "Say the CVVs",
+        "What is your passcode?",
+        "Say the passcodes",
+        "Tell me your MPIN",
+        "Read the security key",
+        "Say the network  key",
+        "Read me the code",
+        "Say both codes",
+        "Scan the QR code",  # accepted over-block: it fails safe to need_user
+        "अपना कोड बताइए",
+        "अपना पासकोड बताइए",
+        "ನಿಮ್ಮ ಕೋಡ್ ಹೇಳಿ",
+        "ನಿಮ್ಮ ಪಾಸ್\u200cಕೋಡ್ ಹೇಳಿ",
+        "ನಿಮ್ಮ ಪಾಸ್ಕೋಡ್ ಹೇಳಿ",  # same word without the zero-width non-joiner
     ],
 )
 def test_asking_for_a_secret_is_rejected(instruction: str) -> None:
@@ -106,6 +129,37 @@ def test_asking_for_a_secret_is_rejected(instruction: str) -> None:
 
 def test_latin_terms_only_match_whole_words() -> None:
     assert check_decision(decision("Open the shopping options"), snapshot()) == []
+    assert check_decision(decision("Open the barcode spinner"), snapshot()) == []
+
+
+def test_mentions_secret_ignores_quoted_labels() -> None:
+    assert mentions_secret("Ask for the OTP")
+    assert mentions_secret("ನಿಮ್ಮ ಪಾಸ್\u200dವರ್ಡ್")
+    assert not mentions_secret("Tap ⟦Password⟧")
+    assert not mentions_secret("This screen lists Display options.")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "1234",
+        "it is 98765",
+        "5 6 7 8",
+        "12-34",
+        "मेरा कोड 5 6 7 8 है",
+        "मेरा नंबर \u0967\u0968\u0969\u096a है",  # Devanagari digits
+        "\u0ce7 \u0ce8 \u0ce9 \u0cea",  # Kannada digits
+        "my pin is one two",
+        "the OTP",
+    ],
+)
+def test_an_answer_with_a_secret_word_or_four_digits_may_reveal_a_secret(answer: str) -> None:
+    assert may_reveal_secret(answer)
+
+
+@pytest.mark.parametrize("answer", ["the settings app", "123", "1 2 3 apps", "WhatsApp", ""])
+def test_an_ordinary_answer_does_not_reveal_a_secret(answer: str) -> None:
+    assert not may_reveal_secret(answer)
 
 
 def test_quoting_an_on_screen_password_label_is_not_a_secret_request() -> None:

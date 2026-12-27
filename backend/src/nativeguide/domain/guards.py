@@ -9,10 +9,31 @@ from nativeguide.domain.models import PlannerDecision, ScreenSnapshot
 MAX_INSTRUCTION_WORDS = 40
 
 # re.ASCII makes an Indic letter count as a boundary, so "OTPಯನ್ನು" still matches.
-_LATIN_SECRETS = re.compile(r"\b(?:otp|pin|password|cvv|upi pin)\b", re.IGNORECASE | re.ASCII)
-_INDIC_SECRETS = ("पासवर्ड", "पिन", "ಪಾಸ್ವರ್ಡ್", "ಪಿನ್", "ओटीपी", "ಒಟಿಪಿ", "ಓಟಿಪಿ", "सीवीवी", "ಸಿವಿವಿ")
+# "code" also blocks harmless phrases such as "QR code"; that fails safe to need_user.
+_LATIN_SECRETS = re.compile(
+    r"\b(?:otps?|pins?|mpins?|passwords?|passcodes?|cvvs?|codes?|security\s+key|network\s+key)\b",
+    re.IGNORECASE | re.ASCII,
+)
+# Spelled without zero-width (non-)joiners, which are removed before matching.
+_INDIC_SECRETS = (
+    "पासवर्ड",
+    "पिन",
+    "ಪಾಸ್ವರ್ಡ್",
+    "ಪಿನ್",
+    "ओटीपी",
+    "ಒಟಿಪಿ",
+    "ಓಟಿಪಿ",
+    "सीवीवी",
+    "ಸಿವಿವಿ",
+    "कोड",
+    "पासकोड",
+    "ಕೋಡ್",
+    "ಪಾಸ್ಕೋಡ್",
+)
 # Zero-width (non-)joiners are optional in Indic spelling, so they are ignored.
 _JOINERS = str.maketrans("", "", "\u200c\u200d")
+# Four digits in a row, in any script, optionally separated by a space or hyphen: "5 6 7 8".
+_DIGIT_RUN = re.compile(r"\d(?:[\s-]?\d){3}")
 
 
 class GuardFailure(StrEnum):
@@ -23,10 +44,18 @@ class GuardFailure(StrEnum):
     empty_instruction = "empty_instruction"
 
 
-def _mentions_secret(instruction: str) -> bool:
-    # Quoted on-screen labels are masked: "tap ⟦Password⟧" points at a field, it asks for nothing.
-    text = mask_labels(instruction)[0].translate(_JOINERS)
-    return bool(_LATIN_SECRETS.search(text)) or any(term in text for term in _INDIC_SECRETS)
+def mentions_secret(text: str) -> bool:
+    """True if `text` names a secret such as an OTP, PIN, password or code.
+
+    Quoted on-screen labels are masked: "tap ⟦Password⟧" points at a field, it asks for nothing.
+    """
+    unquoted = mask_labels(text)[0].translate(_JOINERS)
+    return bool(_LATIN_SECRETS.search(unquoted)) or any(term in unquoted for term in _INDIC_SECRETS)
+
+
+def may_reveal_secret(answer: str) -> bool:
+    """True if a spoken answer names a secret or holds four or more digits in a row."""
+    return mentions_secret(answer) or bool(_DIGIT_RUN.search(answer))
 
 
 def check_decision(decision: PlannerDecision, snapshot: ScreenSnapshot) -> list[GuardFailure]:
@@ -41,7 +70,7 @@ def check_decision(decision: PlannerDecision, snapshot: ScreenSnapshot) -> list[
         ),
         GuardFailure.label_not_on_screen: not set(extract_labels(instruction)) <= snapshot.labels(),
         GuardFailure.too_long: word_count(instruction) > MAX_INSTRUCTION_WORDS,
-        GuardFailure.sensitive_request: _mentions_secret(instruction),
+        GuardFailure.sensitive_request: mentions_secret(instruction),
         GuardFailure.empty_instruction: word_count(instruction) == 0,
     }
     return [failure for failure, is_failed in failed.items() if is_failed]

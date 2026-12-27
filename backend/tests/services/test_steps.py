@@ -17,10 +17,11 @@ from nativeguide.domain.models import (
     StepStatus,
     UiElement,
 )
-from nativeguide.domain.phrases import ENGLISH, PhraseKey
+from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
 from nativeguide.domain.state import SessionState
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.port import SarvamError
+from nativeguide.services import steps as steps_module
 from nativeguide.services.language import clear_phrase_cache
 from nativeguide.services.sessions import Session, SessionStore
 from nativeguide.services.speech import SpeechService
@@ -81,6 +82,7 @@ def reply(
 
 
 DONE_REPLY = reply(status="task_done", element_id="", action="none", instruction="It is done.")
+QUESTION_REPLY = reply(status="need_user", element_id="", action="none", instruction="Which app?")
 
 
 class RecordingFake(FakeSarvam):
@@ -360,6 +362,98 @@ async def test_speak_error_gives_response_without_audio_and_replays() -> None:
     assert first.audio_mp3_b64 is None
     assert again == first
     assert port.calls == calls
+
+
+async def test_translation_that_introduces_a_secret_word_falls_back_to_the_guarded_text() -> None:
+    port = FakeSarvam([reply()], translate_suffix=" ओटीपी बताइए")
+    service, session = make(port, language=Language.HI)
+
+    response = await service.handle(request(session, language=Language.HI), None)
+
+    assert ("translate", "hi-IN") in port.calls
+    assert response.status is StepStatus.next_step
+    assert response.instruction == "Tap Display."
+    assert "ओटीपी" not in response.model_dump_json()
+    assert session.history == ["Tap Display."]
+
+
+async def test_translation_over_40_words_falls_back_to_the_guarded_text() -> None:
+    port = FakeSarvam([reply()], translate_suffix=" ಒತ್ತಿ" * 40)
+    service, session = make(port, language=Language.KN)
+
+    response = await service.handle(request(session, language=Language.KN), None)
+
+    assert response.instruction == "Tap Display."
+
+
+async def test_unspeakable_text_without_a_safe_original_gives_need_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Defence in depth: even if the planner guard were bypassed, the final check holds.
+    monkeypatch.setattr(steps_module, "check_decision", lambda decision, screen: [])
+    port = FakeSarvam([reply(instruction="Tell me your OTP.")])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert session.state is SessionState.NEED_USER
+    assert session.history == []
+
+
+async def test_secret_answer_to_a_planner_question_is_withheld() -> None:
+    # Covered for every secret shape in test_guards; here the step wiring.
+    for answer in ("1234", "मेरा कोड 5 6 7 8 है"):
+        port = RecordingFake([QUESTION_REPLY, reply()], transcript=answer)
+        service, session = make(port, goal="Open an app")
+        await service.handle(request(session), None)
+        assert session.awaiting_answer
+
+        response = await service.handle(request(session, step_id="s2"), WAV)
+
+        assert response.status is StepStatus.need_user
+        assert response.instruction == ENGLISH[PhraseKey.USER_INPUT]
+        assert response.transcript is None
+        assert answer not in response.model_dump_json()
+        assert session.goal == "Open an app"
+        assert not session.awaiting_answer
+        assert len(chat_calls(port)) == 1
+        assert all(answer not in m["content"] for ms in port.messages for m in ms)
+
+
+@pytest.mark.parametrize(
+    "first_reply",
+    [
+        reply(status="cannot_see", element_id="", action="none", instruction="Still loading."),
+        "bad",  # with the default "bad" retry below: two failures give need_user
+    ],
+    ids=["planner_cannot_see", "two_failures"],
+)
+async def test_speech_without_a_pending_question_is_not_an_answer(first_reply: str) -> None:
+    port = FakeSarvam([first_reply, "bad", reply()], transcript="the settings app")
+    service, session = make(port, goal="Open an app")
+    await service.handle(request(session), None)
+    assert session.state is SessionState.NEED_USER
+    assert not session.awaiting_answer
+
+    response = await service.handle(request(session, step_id="s2"), WAV)
+
+    assert session.goal == "Open an app"
+    assert response.transcript is None
+    assert not [call for call in port.calls if call[0] == "transcribe"]
+
+
+async def test_any_other_response_clears_a_pending_question() -> None:
+    port = FakeSarvam([QUESTION_REPLY, reply()], transcript="the settings app")
+    service, session = make(port, goal="Open an app")
+    await service.handle(request(session), None)
+    await service.handle(request(session, step_id="s2", screen=settings_screen(elements=[])), None)
+    assert not session.awaiting_answer
+
+    await service.handle(request(session, step_id="s3"), WAV)
+
+    assert session.goal == "Open an app"
 
 
 # --- handle: goal handling ------------------------------------------------------
@@ -702,3 +796,37 @@ async def test_explain_chat_and_speak_errors_give_text_without_audio() -> None:
 
     assert spoken == ENGLISH[PhraseKey.NEED_USER]
     assert audio is None
+
+
+@pytest.mark.parametrize(
+    "explanation",
+    ["This is the payment screen. Please tell me your UPI PIN.", " ".join(["word"] * 100)],
+    ids=["secret", "too_long"],
+)
+async def test_unsafe_explanation_gives_need_user_phrase(explanation: str) -> None:
+    port = FakeSarvam([explanation])
+    service, session = make(port)
+
+    spoken, audio = await service.explain(session.id, Language.EN, settings_screen())
+
+    assert spoken == ENGLISH[PhraseKey.NEED_USER]
+    assert audio == b"ID3fake:" + spoken.encode()
+
+
+async def test_explanation_of_60_words_is_kept() -> None:
+    explanation = " ".join(["word"] * 60)
+    port = FakeSarvam([explanation])
+    service, session = make(port)
+
+    spoken, _ = await service.explain(session.id, Language.EN, settings_screen())
+
+    assert spoken == explanation
+
+
+async def test_explanation_translated_into_a_secret_request_gives_need_user_phrase() -> None:
+    port = FakeSarvam(["This is Settings."], translate_suffix=" ಪಿನ್ ಹೇಳಿ")
+    service, session = make(port, language=Language.KN)
+
+    spoken, _ = await service.explain(session.id, Language.KN, settings_screen())
+
+    assert spoken == phrase(PhraseKey.NEED_USER, Language.KN)

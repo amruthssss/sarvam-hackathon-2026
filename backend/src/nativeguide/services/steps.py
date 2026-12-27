@@ -8,8 +8,15 @@ event keys, names and numbers only, never screen text, transcripts or instructio
 import base64
 import logging
 
-from nativeguide.domain.guards import GuardFailure, check_decision, parse_decision
-from nativeguide.domain.labels import strip_markers
+from nativeguide.domain.guards import (
+    MAX_INSTRUCTION_WORDS,
+    GuardFailure,
+    check_decision,
+    may_reveal_secret,
+    mentions_secret,
+    parse_decision,
+)
+from nativeguide.domain.labels import strip_markers, word_count
 from nativeguide.domain.models import (
     Bounds,
     DoneWhen,
@@ -41,6 +48,7 @@ _log = logging.getLogger(__name__)
 
 PLANNER_ATTEMPTS = 2
 KEYTERM_LIMIT = 50
+MAX_EXPLAIN_WORDS = 60
 
 _INVALID_REPLY = "Your previous reply was not valid JSON matching the schema. Reply with JSON only."
 
@@ -113,6 +121,8 @@ class StepService:
     async def _step(
         self, session: Session, req: StepRequest, audio_wav: bytes | None
     ) -> StepResponse:
+        # Only the response right after the planner's question may be answered by speech.
+        awaiting_answer, session.awaiting_answer = session.awaiting_answer, False
         action = classify_screen(req.screen, self._denylist)
         if action is ScreenAction.refuse:
             return await self._fixed(req, PhraseKey.REFUSED, StepStatus.refused)
@@ -133,11 +143,16 @@ class StepService:
         transcript = None
         if audio_wav is not None and session.goal is None:
             transcript = await self._transcribe(session, req, audio_wav)
-        elif audio_wav is not None and session.state is SessionState.NEED_USER:
+        elif audio_wav is not None and awaiting_answer:
             # The user's spoken answer to the planner's question; a blank one is ignored.
-            transcript = await self._hear(req, audio_wav) or None
-            if transcript:
-                session.goal = f"{session.goal} | User's answer: {transcript}"
+            answer = await self._hear(req, audio_wav)
+            if may_reveal_secret(answer):
+                # Never stored, sent to the planner or echoed back.
+                _log.warning("answer_withheld")
+                return await self._fixed(req, PhraseKey.USER_INPUT, StepStatus.need_user)
+            if answer:
+                transcript = answer
+                session.goal = f"{session.goal} | User's answer: {answer}"
         if session.goal is None:
             return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
         if session.state in (SessionState.IDLE, SessionState.NEED_USER):
@@ -205,12 +220,16 @@ class StepService:
             self._advance(session, Event.task_complete)
             return await self._fixed(req, PhraseKey.TASK_DONE, StepStatus.task_done)
 
-        text = _clean(await ensure_language(decision.instruction, req.language, self._port))
+        text = await self._spoken_instruction(decision.instruction, req.language)
+        if text is None:
+            self._advance(session, Event.need_help)
+            return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
         audio = _b64(await self._speak(text, req.language))
         if decision.status != "next_step":  # the planner's own need_user or cannot_see
             self._advance(session, Event.need_help)
             if decision.status == "need_user":  # its question; the answer comes next turn
                 session.history.append(f"You asked: {text}")
+                session.awaiting_answer = True
             return StepResponse(
                 status=StepStatus(decision.status),
                 step_id=req.step_id,
@@ -229,6 +248,17 @@ class StepService:
             done_when=decision.done_when,
             audio_mp3_b64=audio,
         )
+
+    async def _spoken_instruction(self, instruction: str, language: Language) -> str | None:
+        """The instruction in `language`, cleaned; the guarded original if the repaired text
+        fails the guards again; None if neither may be spoken.
+        """
+        repaired = await ensure_language(instruction, language, self._port)
+        for text in (repaired, instruction):
+            if _speakable(text, MAX_INSTRUCTION_WORDS):
+                return _clean(text)
+            _log.warning("spoken_text_rejected")
+        return None
 
     async def _fixed(
         self,
@@ -264,7 +294,11 @@ class StepService:
         except SarvamError:
             _log.warning("explain_call_failed")
             return await localised_phrase(PhraseKey.NEED_USER, language, self._port)
-        return _clean(await ensure_language(raw, language, self._port))
+        text = await ensure_language(raw, language, self._port)
+        if not _speakable(text, MAX_EXPLAIN_WORDS):
+            _log.warning("spoken_text_rejected")
+            return await localised_phrase(PhraseKey.NEED_USER, language, self._port)
+        return _clean(text)
 
     async def _speak(self, text: str, language: Language) -> bytes | None:
         try:
@@ -283,6 +317,11 @@ class StepService:
                     "illegal_transition state=%s event=%s", session.state.value, event.value
                 )
                 return
+
+
+def _speakable(text: str, max_words: int) -> bool:
+    """The final-text guards: not empty, not over `max_words`, asking for no secret."""
+    return 0 < word_count(text) <= max_words and not mentions_secret(text)
 
 
 def _clean(text: str) -> str:
