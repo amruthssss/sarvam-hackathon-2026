@@ -17,6 +17,7 @@ from nativeguide.domain.guards import (
     MAX_INSTRUCTION_WORDS,
     GuardFailure,
     check_decision,
+    goal_reveals_secret,
     may_reveal_secret,
     mentions_secret,
     mentions_secret_anywhere,
@@ -189,7 +190,7 @@ class StepService:
         except TimeoutError:
             return await self._out_of_time(session, req)
         if heard_goal is not None:
-            if may_reveal_secret(heard_goal):
+            if goal_reveals_secret(heard_goal):
                 # Never stored, sent to the planner or echoed back; the next goal is the first.
                 _log.warning("goal_withheld")
                 self._advance(session, Event.stop)

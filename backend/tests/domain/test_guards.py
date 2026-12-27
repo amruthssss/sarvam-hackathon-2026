@@ -5,6 +5,7 @@ import pytest
 from nativeguide.domain.guards import (
     GuardFailure,
     check_decision,
+    goal_reveals_secret,
     may_reveal_secret,
     mentions_secret,
     mentions_secret_anywhere,
@@ -164,30 +165,115 @@ def test_an_ordinary_answer_does_not_reveal_a_secret(answer: str) -> None:
     assert not may_reveal_secret(answer)
 
 
-SECRET_GOALS = [
+WITHHELD_GOALS = [
     "my OTP is 1234",
     "the password is sunflower",
     "मेरा ओटीपी 4 5 6 7 है",
-    "पिन बताओ",
+    "मेरा पासवर्ड abc है",
     "ನನ್ನ ಪಿನ್ \u0ce7\u0ce8\u0ce9\u0cea",  # Kannada digits
     "ಓಟಿಪಿ 9 8 7 6",
-    "\u0967\u0968\u0969\u096a",  # Devanagari digits
+    "ओटीपी \u0967\u0968\u0969\u096a",  # Devanagari digits
     "wifi password ಹೇಳು 12-34",
     "मेरा code 5678 hai",
     "O\u200bT\u200bP 1234",
-    "\uff2f\uff34\uff30",  # fullwidth OTP
+    "\uff2f\uff34\uff30 1234",  # fullwidth OTP
+    "network key: hunter2",
 ]
-ORDINARY_GOALS = ["turn on wifi", "वाईफाई चालू करो", "ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡು", "open settings"]
+ACCEPTED_GOALS = [
+    "scan a QR code",
+    "pin this chat",
+    "set an alarm for 1030",
+    "call 9876543210",
+    "change my password",
+    "where do I enter the OTP",
+    "पिन बताओ",  # a weak term without digits (moved here from the withheld goals)
+    "\u0967\u0968\u0969\u096a",  # digits without a term (moved here)
+    "\uff2f\uff34\uff30",  # a strong term without digits or a cue (moved here)
+    "ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡು",
+    "turn on wifi",
+    "वाईफाई चालू करो",
+    "open settings",
+    "where is my password",  # the cue comes before the term
+]
 
 
-@pytest.mark.parametrize("goal", SECRET_GOALS)
-def test_a_goal_holding_a_secret_may_reveal_it(goal: str) -> None:
+@pytest.mark.parametrize("goal", WITHHELD_GOALS)
+def test_a_goal_giving_a_secret_reveals_it(goal: str) -> None:
+    assert goal_reveals_secret(goal)
+
+
+@pytest.mark.parametrize("goal", ACCEPTED_GOALS)
+def test_a_goal_that_only_mentions_a_secret_or_digits_does_not_reveal_one(goal: str) -> None:
+    assert not goal_reveals_secret(goal)
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "pin 1234",  # (a) a weak term and four digits
+        "the code is 5 6 7 8",
+        "ಕೋಡ್ 1-2-3-4",
+        "पासकोड 1234",
+        "my 1234 PIN",  # (a) the order does not matter
+        "\u2060OTP\u200b 12\u00ad34",  # format characters removed first
+        "PI⟦⟧N 1234",  # marker characters removed first
+    ],
+)
+def test_rule_a_any_term_with_four_digits_reveals(goal: str) -> None:
+    assert goal_reveals_secret(goal)
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "the OTP was sunflower",
+        "both passwords are sunflower",
+        "passcode = sunflower",
+        "my UPI PIN is sunflower",
+        "the mpin: sunflower",
+        "security key is hunter",
+        "the CVV is three",
+        "मेरा पासवर्ड हैं abc",
+        "ओटीपी था abc",
+        "ನನ್ನ ಪಾಸ್\u200cವರ್ಡ್ ಇದೆ abc",
+        "ಓಟಿಪಿ ಆಗಿದೆ abc",
+        "ಪಾಸ್ಕೋಡ್ ಅಂದರೆ abc",
+        "मेरा पासकोड abc है।",
+    ],
+)
+def test_rule_b_a_strong_term_then_a_disclosure_cue_reveals(goal: str) -> None:
+    assert goal_reveals_secret(goal)
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "the pin is here",  # weak terms count only with digits
+        "my code is ready",
+        "मेरा पिन है",
+        "ನನ್ನ ಕೋಡ್ ಇದೆ",
+        "is this the password screen",  # cue before the term
+        "where is the OTP",
+        "this password",  # "is" inside a word is no cue
+        "OTP island",
+        "पासवर्ड थाली",  # Hindi cue inside a word is no cue
+    ],
+)
+def test_neither_rule_applies(goal: str) -> None:
+    assert not goal_reveals_secret(goal)
+
+
+@pytest.mark.parametrize(
+    "answer", ["scan a QR code", "pin this chat", "set an alarm for 1030", "पिन बताओ", "OTP"]
+)
+def test_the_answer_check_stays_strict(answer: str) -> None:
+    assert may_reveal_secret(answer)
+    assert not goal_reveals_secret(answer)
+
+
+@pytest.mark.parametrize("goal", WITHHELD_GOALS)
+def test_every_withheld_goal_is_also_a_withheld_answer(goal: str) -> None:
     assert may_reveal_secret(goal)
-
-
-@pytest.mark.parametrize("goal", ORDINARY_GOALS)
-def test_an_ordinary_goal_does_not_reveal_a_secret(goal: str) -> None:
-    assert not may_reveal_secret(goal)
 
 
 @pytest.mark.parametrize(

@@ -10,28 +10,43 @@ from nativeguide.domain.models import PlannerDecision, ScreenSnapshot
 
 MAX_INSTRUCTION_WORDS = 40
 
-# re.ASCII makes an Indic letter count as a boundary, so "OTPಯನ್ನು" still matches.
-# "code" also blocks harmless phrases such as "QR code"; that fails safe to need_user.
-_LATIN_SECRETS = re.compile(
-    r"\b(?:otps?|pins?|mpins?|passwords?|passcodes?|cvvs?|codes?|security\s+key|network\s+key)\b",
-    re.IGNORECASE | re.ASCII,
+# Strong terms name nothing but a secret. Weak ones also have harmless meanings ("pin this
+# chat", "QR code"), so a spoken goal only counts them next to digits (goal_reveals_secret).
+_STRONG_LATIN_TERMS = (
+    r"otps?",
+    r"mpins?",
+    r"upi\s+pin",
+    r"passwords?",
+    r"passcodes?",
+    r"cvvs?",
+    r"security\s+key",
+    r"network\s+key",
 )
+_WEAK_LATIN_TERMS = (r"pins?", r"codes?")
 # Matched after the same normalisation as the text (see _normalised).
-_INDIC_TERMS = (
+_STRONG_INDIC_TERMS = (
     "पासवर्ड",
-    "पिन",
     "ಪಾಸ್ವರ್ಡ್",
-    "ಪಿನ್",
     "ओटीपी",
     "ಒಟಿಪಿ",
     "ಓಟಿಪಿ",
     "सीवीवी",
     "ಸಿವಿವಿ",
-    "कोड",
     "पासकोड",
-    "ಕೋಡ್",
     "ಪಾಸ್ಕೋಡ್",
 )
+_WEAK_INDIC_TERMS = ("पिन", "ಪಿನ್", "कोड", "ಕೋಡ್")
+
+
+def _latin(terms: tuple[str, ...]) -> re.Pattern[str]:
+    # re.ASCII makes an Indic letter count as a boundary, so "OTPಯನ್ನು" still matches.
+    return re.compile(rf"\b(?:{'|'.join(terms)})\b", re.IGNORECASE | re.ASCII)
+
+
+# "code" also blocks harmless phrases such as "QR code"; in planner and explanation text that
+# fails safe to need_user.
+_LATIN_SECRETS = _latin(_STRONG_LATIN_TERMS + _WEAK_LATIN_TERMS)
+_STRONG_LATIN_SECRETS = _latin(_STRONG_LATIN_TERMS)
 # Zero-width (non-)joiners are optional in Indic spelling, so labels match without them.
 _JOINERS = str.maketrans("", "", "\u200c\u200d")
 # Four digits in a row, in any script, optionally separated by a space or hyphen: "5 6 7 8".
@@ -55,7 +70,16 @@ def _normalised(text: str) -> str:
     return "".join(char for char in folded if unicodedata.category(char) != "Cf")
 
 
-_INDIC_SECRETS = tuple(_normalised(term) for term in _INDIC_TERMS)
+_STRONG_INDIC_SECRETS = tuple(_normalised(term) for term in _STRONG_INDIC_TERMS)
+_INDIC_SECRETS = _STRONG_INDIC_SECRETS + tuple(_normalised(t) for t in _WEAK_INDIC_TERMS)
+
+# Words that give a value after a strong term: "my password is ...", "OTP: ...".
+_LATIN_CUE = re.compile(r"\b(?:is|was|are)\b|[=:]", re.IGNORECASE | re.ASCII)
+_INDIC_CUES = ("हैं", "है", "था", "ಆಗಿದೆ", "ಇದೆ", "ಅಂದರೆ")
+# Whole words only: preceded by a space and followed by a space, punctuation or the end.
+_INDIC_CUE = re.compile(
+    rf"(?<!\S)(?:{'|'.join(_normalised(cue) for cue in _INDIC_CUES)})(?=[\s.,!?।॥]|$)"
+)
 
 
 def _names_secret(normalised: str) -> bool:
@@ -85,6 +109,30 @@ def mentions_secret_anywhere(text: str) -> bool:
     there, "say ⟦your UPI PIN⟧" asks for a secret like any other wording.
     """
     return _names_secret(_normalised(text))
+
+
+def goal_reveals_secret(goal: str) -> bool:
+    """True if a spoken goal appears to give a secret, not just to mention one.
+
+    That is: (a) any secret term together with four or more digits in a row, or (b) a strong
+    secret term followed by a disclosure cue ("is", "was", "are", "=", ":", है, हैं, था, ಇದೆ,
+    ಆಗಿದೆ, ಅಂದರೆ). Digits alone, a weak term alone ("pin this chat") or a strong term alone
+    ("change my password") pass.
+    """
+    normalised = _normalised(goal)
+    unmarked = normalised.replace("⟦", "").replace("⟧", "")
+    return any(_gives_secret(form) for form in (normalised, unmarked))
+
+
+def _gives_secret(text: str) -> bool:
+    if _DIGIT_RUN.search(text) and _names_secret(text):
+        return True
+    strong_ends = [match.end() for match in _STRONG_LATIN_SECRETS.finditer(text)]
+    strong_ends += [text.find(term) + len(term) for term in _STRONG_INDIC_SECRETS if term in text]
+    if not strong_ends:
+        return False
+    after = text[min(strong_ends) :]
+    return bool(_LATIN_CUE.search(after) or _INDIC_CUE.search(after))
 
 
 def may_reveal_secret(answer: str) -> bool:

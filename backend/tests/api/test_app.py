@@ -466,6 +466,20 @@ async def test_a_spoken_goal_holding_a_secret_is_not_kept_or_echoed() -> None:
     assert not [call for call in port.calls if call[0] == "chat"]
 
 
+async def test_a_spoken_goal_that_only_mentions_a_code_is_kept_and_echoed() -> None:
+    port = FakeSarvam(chat_replies=[reply()], transcript="scan a QR code")
+    async with running(create_app(settings(), port=port)) as client:
+        session_id = await new_session(client, goal_text=None)
+        response = await client.post(
+            "/v1/step",
+            data={"request": step_request(session_id)},
+            files={"audio": ("speech.wav", WAV, "audio/wav")},
+        )
+    body = response.json()
+    assert body["status"] == "next_step"
+    assert body["transcript"] == "scan a QR code"
+
+
 async def test_audio_at_the_limit_is_accepted() -> None:
     port = FakeSarvam(chat_replies=[reply()], transcript=TRANSCRIPT)
     async with running(create_app(settings(), port=port)) as client:

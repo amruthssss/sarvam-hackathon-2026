@@ -433,7 +433,8 @@ async def test_unspeakable_text_without_a_safe_original_gives_need_user(
 
 async def test_secret_answer_to_a_planner_question_is_withheld() -> None:
     # Covered for every secret shape in test_guards; here the step wiring.
-    for answer in ("1234", "मेरा कोड 5 6 7 8 है"):
+    # "1234" and "pin this chat" would pass as a first goal; an answer is checked strictly.
+    for answer in ("1234", "मेरा कोड 5 6 7 8 है", "pin this chat"):
         port = RecordingFake([QUESTION_REPLY, reply()], transcript=answer)
         service, session = make(port, goal="Open an app")
         await service.handle(request(session), None)
@@ -662,19 +663,29 @@ SECRET_GOALS = [
     ("my OTP is 1234", Language.EN),
     ("the password is sunflower", Language.EN),
     ("मेरा ओटीपी 4 5 6 7 है", Language.HI),
-    ("पिन बताओ", Language.HI),
+    ("मेरा पासवर्ड abc है", Language.HI),
     ("ನನ್ನ ಪಿನ್ \u0ce7\u0ce8\u0ce9\u0cea", Language.KN),  # Kannada digits
     ("ಓಟಿಪಿ 9 8 7 6", Language.KN),
-    ("\u0967\u0968\u0969\u096a", Language.HI),  # Devanagari digits
+    ("ओटीपी \u0967\u0968\u0969\u096a", Language.HI),  # Devanagari digits
     ("wifi password ಹೇಳು 12-34", Language.KN),
     ("मेरा code 5678 hai", Language.HI),
     ("O\u200bT\u200bP 1234", Language.EN),
-    ("\uff2f\uff34\uff30", Language.EN),  # fullwidth OTP
+    ("\uff2f\uff34\uff30 1234", Language.EN),  # fullwidth OTP
+    ("network key: hunter2", Language.EN),
 ]
 ORDINARY_GOALS = [
+    ("scan a QR code", Language.EN),
+    ("pin this chat", Language.EN),
+    ("set an alarm for 1030", Language.EN),
+    ("call 9876543210", Language.EN),
+    ("change my password", Language.EN),
+    ("where do I enter the OTP", Language.EN),
+    ("पिन बताओ", Language.HI),  # moved here from the withheld goals
+    ("\u0967\u0968\u0969\u096a", Language.HI),  # digits alone: moved here
+    ("\uff2f\uff34\uff30", Language.EN),  # a term alone: moved here
+    ("ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡು", Language.KN),
     ("turn on wifi", Language.EN),
     ("वाईफाई चालू करो", Language.HI),
-    ("ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡು", Language.KN),
     ("open settings", Language.EN),
 ]
 
