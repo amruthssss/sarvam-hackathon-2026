@@ -1,0 +1,103 @@
+package app.nativeguide.core.verify
+
+import app.nativeguide.core.contract.Bounds
+import app.nativeguide.core.contract.DoneWhen
+import app.nativeguide.core.contract.DoneWhenKind
+import app.nativeguide.core.contract.ScreenSnapshot
+import app.nativeguide.core.contract.UiElement
+import app.nativeguide.core.text.Labels
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class DoneWhenEvaluatorTest {
+    /** Labels go through [Labels.normalise], as the snapshot builder does. */
+    private fun element(id: String, label: String, role: String = "button", state: String? = null, top: Int = 0) =
+        UiElement(id, role, Labels.normalise(label), state, Bounds(0, top, 100, top + 10), clickable = true)
+
+    private fun screen(vararg elements: UiElement, packageName: String = "com.android.settings", title: String? = "Settings") =
+        ScreenSnapshot(packageName, title, elements = elements.toList())
+
+    private fun isDone(
+        kind: DoneWhenKind,
+        value: String,
+        current: ScreenSnapshot,
+        step: ScreenSnapshot = screen(),
+        target: String? = null,
+    ) = DoneWhenEvaluator.isDone(DoneWhen(kind, value), step, target, current)
+
+    @Test
+    fun textVisible() {
+        val current = screen(element("e1", "Display"), element("e2", "Font size"))
+        assertTrue(isDone(DoneWhenKind.TEXT_VISIBLE, "Font size", current))
+        assertFalse(isDone(DoneWhenKind.TEXT_VISIBLE, "Dark theme", current))
+    }
+
+    @Test
+    fun elementGone() {
+        assertTrue(isDone(DoneWhenKind.ELEMENT_GONE, "Connect", screen(element("e1", "Disconnect"))))
+        assertFalse(isDone(DoneWhenKind.ELEMENT_GONE, "Connect", screen(element("e1", "Connect"))))
+    }
+
+    @Test
+    fun screenChanged() {
+        val step = screen(element("e1", "Wi-Fi", state = "off"))
+        fun changed(current: ScreenSnapshot) = isDone(DoneWhenKind.SCREEN_CHANGED, "", current, step)
+
+        assertTrue(changed(step.copy(title = "Internet")), "title")
+        assertTrue(changed(step.copy(title = null)), "title removed")
+        assertTrue(changed(step.copy(packageName = "com.example.other")), "package")
+        assertTrue(changed(step.copy(elements = step.elements + element("e2", "Saved networks"))), "added element")
+        assertFalse(changed(step), "same screen")
+        assertFalse(changed(screen(element("e1", "Wi-Fi", state = "off", top = 50))), "bounds only")
+        assertFalse(changed(screen(element("e1", "Wi-Fi", state = "on"))), "state only")
+    }
+
+    @Test
+    fun signatureCannotBeForgedBySeparatorsInLabels() {
+        val oneElement = screen(element("e1", "a|text|b"))
+        val twoElements = screen(element("e1", "a"), element("e2", "b", role = "text"))
+        // What a naive join would see: both are "button|a|text|b".
+        fun naive(s: ScreenSnapshot) = s.elements.joinToString("|") { "${it.role}|${it.label}" }
+        assertEquals(naive(oneElement), naive(twoElements))
+
+        assertNotEquals(DoneWhenEvaluator.signature(oneElement), DoneWhenEvaluator.signature(twoElements))
+        assertNotEquals(
+            DoneWhenEvaluator.signature(screen(title = null)),
+            DoneWhenEvaluator.signature(screen(title = "")),
+        )
+    }
+
+    @Test
+    fun toggleState() {
+        val step = screen(element("e1", "Bluetooth", state = "on"), element("e2", "Wi-Fi", "switch", state = "off"))
+        val on = screen(element("e1", "Wi-Fi", "switch", state = "on"))
+
+        assertTrue(isDone(DoneWhenKind.TOGGLE_STATE, "on", on, step, "e2"))
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", step, step, "e2"), "still off")
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", on, step, "e9"), "unknown target")
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", on, step, null), "no target")
+    }
+
+    /** A blank label names no element, so it must not match the unlabelled ones. */
+    @Test
+    fun blankLabelsIdentifyNothing() {
+        val step = screen(element("e1", "", "switch", state = "off"))
+        val current = screen(element("e1", "", state = "selected"), element("e2", "", "switch", state = "on"))
+
+        assertFalse(isDone(DoneWhenKind.TEXT_VISIBLE, "", current, step))
+        assertFalse(isDone(DoneWhenKind.ELEMENT_GONE, " ", screen(element("e1", "Wi-Fi")), step))
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", current, step, "e1"))
+    }
+
+    /** Review Focus 5. */
+    @Test
+    fun joinerAndWhitespaceParity() {
+        assertTrue(isDone(DoneWhenKind.TEXT_VISIBLE, "ಪಾಸ್\u200Cವರ್ಡ್", screen(element("e1", "ಪಾಸ್ವರ್ಡ್"))))
+        assertTrue(isDone(DoneWhenKind.TEXT_VISIBLE, "Font size", screen(element("e1", "Font\u00A0size"))))
+        assertTrue(isDone(DoneWhenKind.TEXT_VISIBLE, "Font size", screen(element("e1", "Font\nsize"))))
+        assertFalse(isDone(DoneWhenKind.ELEMENT_GONE, "ಪಾಸ್\u200Cವರ್ಡ್", screen(element("e1", "ಪಾಸ್ವರ್ಡ್"))))
+    }
+}
