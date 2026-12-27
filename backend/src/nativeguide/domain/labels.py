@@ -34,6 +34,11 @@ def unmask_labels(masked: str, labels: list[str]) -> str:
     return _PLACEHOLDER.sub(marker, masked)
 
 
+def has_placeholder(text: str) -> bool:
+    """True if a [[L{n}]] placeholder is left in `text`, such as after unmask_labels."""
+    return _PLACEHOLDER.search(text) is not None
+
+
 def strip_markers(text: str) -> str:
     return _MARKER.sub(r"\1", text)
 

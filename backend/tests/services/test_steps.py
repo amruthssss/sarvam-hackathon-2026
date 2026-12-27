@@ -213,6 +213,29 @@ async def test_invalid_json_then_valid_retries_once() -> None:
     assert "not valid JSON" in port.messages[1][-1]["content"]
 
 
+async def test_a_reply_missing_fields_then_a_valid_one_retries_once() -> None:
+    port = RecordingFake(['{"status":"next_step"}', reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.next_step
+    assert response.element_id == "e1"
+    assert chat_calls(port) == [("chat", "schema"), ("chat", "schema")]
+    assert "not valid JSON" in port.messages[1][-1]["content"]
+
+
+async def test_two_replies_missing_fields_give_need_user() -> None:
+    port = FakeSarvam(['{"status":"next_step"}', '{"status":"next_step"}'])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert len(chat_calls(port)) == 2
+
+
 async def test_guard_failures_are_fed_back_on_the_retry() -> None:
     port = RecordingFake([reply(element_id="e9"), reply()])
     service, session = make(port)
@@ -500,6 +523,55 @@ async def test_transcribe_error_gives_need_user() -> None:
     assert session.goal is None
     assert chat_calls(port) == []
     assert session.state is SessionState.IDLE
+
+
+class KeytermRejectingFake(RecordingFake):
+    """Transcription fails whenever keyterms are sent, with `error`."""
+
+    def __init__(self, error: SarvamError, transcript: str = TRANSCRIPT) -> None:
+        super().__init__([reply()], transcript=transcript)
+        self.error = error
+
+    async def transcribe(self, audio_wav: bytes, language: Language, keyterms: list[str]) -> str:
+        if keyterms:
+            self.calls.append(("transcribe", language.value, str(len(keyterms)), "failed"))
+            raise self.error
+        return await super().transcribe(audio_wav, language, keyterms)
+
+
+async def test_transcription_failing_with_keyterms_is_retried_without_them() -> None:
+    port = KeytermRejectingFake(SarvamError("transcribe: HTTP 400"))
+    service, session = make(port, goal=None)
+
+    response = await service.handle(request(session), WAV)
+
+    assert response.status is StepStatus.next_step
+    assert response.transcript == TRANSCRIPT
+    transcribes = [call for call in port.calls if call[0] == "transcribe"]
+    assert transcribes == [("transcribe", "en-IN", "2", "failed"), ("transcribe", "en-IN", "0")]
+
+
+async def test_a_transcription_timeout_is_not_retried() -> None:
+    port = KeytermRejectingFake(SarvamTimeout("transcribe: timed out"))
+    service, session = make(port, goal=None)
+
+    response = await service.handle(request(session), WAV)
+
+    assert response.status is StepStatus.need_user
+    assert [call for call in port.calls if call[0] == "transcribe"] == [
+        ("transcribe", "en-IN", "2", "failed")
+    ]
+
+
+async def test_transcription_without_keyterms_is_not_retried() -> None:
+    port = RecordingFake([reply()], transcript=TRANSCRIPT, fail=frozenset({"transcribe"}))
+    service, session = make(port, goal=None)
+
+    await service.handle(
+        request(session, screen=settings_screen(elements=[element("e1", "", DISPLAY_BOUNDS)])), WAV
+    )
+
+    assert [call for call in port.calls if call[0] == "transcribe"] == [("transcribe", "failed")]
 
 
 # --- handle: screen policy ------------------------------------------------------

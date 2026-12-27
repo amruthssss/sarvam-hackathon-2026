@@ -1,5 +1,6 @@
 from nativeguide.domain.labels import (
     extract_labels,
+    has_placeholder,
     mask_labels,
     strip_markers,
     unmask_labels,
@@ -47,3 +48,10 @@ def test_unbalanced_marker_is_left_untouched() -> None:
 
 def test_word_count_ignores_markers() -> None:
     assert word_count("Tap ⟦Font size⟧ now") == 4
+
+
+def test_has_placeholder() -> None:
+    assert has_placeholder("Tap [[L0]] now")
+    assert has_placeholder("[[L12]]")
+    assert not has_placeholder("Tap ⟦Display⟧ now")
+    assert not has_placeholder("[[L]] [L0] [[Lx]]")

@@ -211,14 +211,23 @@ class StepService:
         return transcript
 
     async def _hear(self, req: StepRequest, audio_wav: bytes) -> str:
-        """Whitespace-normalised transcript; "" if Sarvam failed or heard nothing."""
+        """Whitespace-normalised transcript; "" if Sarvam failed or heard nothing.
+
+        A failure other than a timeout is retried once without the keyterms, in case they
+        were the cause.
+        """
         keyterms = list(dict.fromkeys(e.label for e in req.screen.elements if e.label))
-        try:
-            heard = await self._port.transcribe(audio_wav, req.language, keyterms[:KEYTERM_LIMIT])
-        except SarvamError:
-            _log.warning("transcription_failed language=%s", req.language.value)
-            return ""
-        return " ".join(heard.split())
+        attempts = [keyterms[:KEYTERM_LIMIT], []] if keyterms else [[]]
+        for terms in attempts:
+            try:
+                heard = await self._port.transcribe(audio_wav, req.language, terms)
+            except SarvamTimeout:
+                break
+            except SarvamError:
+                continue
+            return " ".join(heard.split())
+        _log.warning("transcription_failed language=%s", req.language.value)
+        return ""
 
     async def _plan(self, goal: str, session: Session, req: StepRequest) -> PlannerDecision | None:
         """Ask the planner up to PLANNER_ATTEMPTS times; None if no reply passes the guards."""

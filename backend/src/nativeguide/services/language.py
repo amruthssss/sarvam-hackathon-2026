@@ -5,7 +5,7 @@ Log records carry event keys, language codes and counts only, never text.
 
 import logging
 
-from nativeguide.domain.labels import extract_labels, mask_labels, unmask_labels
+from nativeguide.domain.labels import extract_labels, has_placeholder, mask_labels, unmask_labels
 from nativeguide.domain.models import Language
 from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
 from nativeguide.sarvam.port import SarvamError, SarvamPort
@@ -30,9 +30,10 @@ async def ensure_language(text: str, language: Language, port: SarvamPort) -> st
             return text
         translated = await port.translate(masked, language)
         repaired = unmask_labels(translated, labels)
-        # Sorted, because translation may legitimately reorder the labels.
+        # Sorted, because translation may legitimately reorder the labels. A placeholder left
+        # over was invented or altered by the translation.
         found = extract_labels(repaired)
-        if sorted(found) != sorted(extract_labels(text)):
+        if has_placeholder(repaired) or sorted(found) != sorted(extract_labels(text)):
             _log.warning(
                 "label_loss language=%s expected=%d found=%d",
                 language.value,

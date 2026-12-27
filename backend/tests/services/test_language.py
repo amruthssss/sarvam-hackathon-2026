@@ -113,8 +113,13 @@ async def test_second_mismatch_returns_the_repaired_text(caplog: pytest.LogCaptu
 
 @pytest.mark.parametrize(
     "translation",
-    ["ಅನ್ನು ಒತ್ತಿ", "[[L7]] ಅನ್ನು ಒತ್ತಿ", "[[L0]] [[L0]] ಅನ್ನು ಒತ್ತಿ"],
-    ids=["dropped", "altered", "duplicated"],
+    [
+        "ಅನ್ನು ಒತ್ತಿ",
+        "[[L7]] ಅನ್ನು ಒತ್ತಿ",
+        "[[L0]] [[L0]] ಅನ್ನು ಒತ್ತಿ",
+        "[[L0]] [[L1]] ಅನ್ನು ಒತ್ತಿ",
+    ],
+    ids=["dropped", "altered", "duplicated", "leftover_placeholder"],
 )
 async def test_label_loss_returns_the_original(
     translation: str, caplog: pytest.LogCaptureFixture
@@ -127,6 +132,12 @@ async def test_label_loss_returns_the_original(
     assert result == ENGLISH_INSTRUCTION
     assert "label_loss" in caplog.text
     assert "Display" not in caplog.text
+
+
+async def test_an_invented_placeholder_without_labels_returns_the_original() -> None:
+    port = ScriptedPort(["en-IN"], "[[L0]] ಒತ್ತಿ")
+
+    assert await ensure_language("Tap here", Language.KN, port) == "Tap here"
 
 
 @pytest.mark.parametrize(
