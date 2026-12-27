@@ -44,7 +44,7 @@ The phone never sends password fields, their text, or any text from secure windo
 | --- | --- | --- |
 | `id` | string | Unique within the snapshot, e.g. `"e1"` |
 | `role` | string | e.g. `button`, `text`, `switch`, `edit`, `list_item` |
-| `label` | string | Visible text or content description |
+| `label` | string | Visible text or content description. Whitespace-normalised by the backend (runs of whitespace → one space, trimmed). The phone should send labels the same way. |
 | `state` | string or null | e.g. `"on"`, `"off"`, `"selected"` |
 | `bounds` | Bounds | See conventions |
 | `clickable` | boolean | |

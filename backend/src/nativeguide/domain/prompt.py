@@ -51,7 +51,7 @@ Rules:
 - Choose exactly one action per reply.
 - Write the instruction in {language}. Keep it short: under 25 words.
 - Wrap every on-screen label you quote in ⟦ ⟧, copied exactly as on screen, untranslated.
-- In <screen>, &amp; means &, &lt; means < and &gt; means >. Write the real character.
+- In <screen>, &lt; means < and &gt; means >. Write the real character.
 - Never ask for OTPs, PINs, passwords or other secrets, and never ask the user to say them.
 - status next_step: element_id is an id from the screen (for scroll or go_back, a related one).
 - status task_done (goal reached), need_user or cannot_see (screen unusable): action "none", \
@@ -65,7 +65,7 @@ Examples (follow the reply shape; use the language named above):
 
 Goal: Make the text bigger (reply language: English)
 <screen untrusted="true">
-[e1] button "Network &amp; internet" (0,300,1080,450)
+[e1] button "Network & internet" (0,300,1080,450)
 [e2] button "Display" (0,450,1080,600)
 </screen>
 {"status":"next_step","element_id":"e2","action":"tap","instruction":"Tap ⟦Display⟧.",\
@@ -89,9 +89,8 @@ _FEEDBACK: dict[GuardFailure, str] = {
 
 
 def _clean(text: str) -> str:
-    """Keep outside text on one line and unable to open or close a <screen> block."""
-    one_line = " ".join(text.splitlines())
-    return one_line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    """Keep outside text unable to open or close a <screen> block."""
+    return text.replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _render_element(element: UiElement) -> str:

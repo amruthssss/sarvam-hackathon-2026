@@ -68,3 +68,18 @@ def test_omitted_nullable_fields_default_to_none() -> None:
     assert request.screen.title is None
     assert request.screen.focused_password_bounds is None
     assert request.screen.has_focused_password is False
+
+
+def test_label_and_state_whitespace_is_normalised() -> None:
+    element = UiElement(
+        id="e1",
+        role="button",
+        label="  Wi-Fi\n  Connected\t",
+        state=" not\r\n set ",
+        bounds=(0, 0, 1, 1),
+        clickable=True,
+    )
+    snapshot = ScreenSnapshot(package="p", elements=[element])
+    assert element.label == "Wi-Fi Connected"
+    assert element.state == "not set"
+    assert snapshot.labels() == {"Wi-Fi Connected"}

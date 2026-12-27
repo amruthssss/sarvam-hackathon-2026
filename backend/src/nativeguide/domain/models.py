@@ -46,6 +46,11 @@ class UiElement(_Model):
     bounds: Bounds
     clickable: bool
 
+    @field_validator("label", "state")
+    @classmethod
+    def _one_line(cls, value: str | None) -> str | None:
+        return None if value is None else " ".join(value.split())
+
     @field_validator("bounds")
     @classmethod
     def _bounds_ordered(cls, value: Bounds) -> Bounds:
