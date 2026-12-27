@@ -129,6 +129,7 @@ Rules:
 
 - `instruction` is in the requested language, at most 40 words, with no marker characters. On-screen labels it quotes match the snapshot's labels exactly; the phone may show them in bold.
 - Re-sending the same `step_id` for the same session returns the identical response without new work.
+- The server answers each `/v1/step` within about 30 s. On a client timeout or network error, retry with the SAME `step_id`; the server keeps working and replays the finished response.
 - `transcript` is set only on the turn where audio was transcribed.
 
 ### POST /v1/explain

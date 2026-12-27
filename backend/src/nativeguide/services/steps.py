@@ -5,8 +5,11 @@ Sarvam failures degrade to a safe response; they never reach the client. Log rec
 event keys, names and numbers only, never screen text, transcripts or instructions.
 """
 
+import asyncio
 import base64
 import logging
+import time
+from collections.abc import Callable
 
 from nativeguide.domain.guards import (
     MAX_INSTRUCTION_WORDS,
@@ -38,7 +41,7 @@ from nativeguide.domain.prompt import (
     render_screen,
 )
 from nativeguide.domain.state import Event, IllegalTransition, SessionState, transition
-from nativeguide.sarvam.port import SarvamError, SarvamPort
+from nativeguide.sarvam.port import SarvamError, SarvamPort, SarvamTimeout
 from nativeguide.services.language import ensure_language, localised_phrase
 from nativeguide.services.sessions import Session, SessionStore
 from nativeguide.services.speech import SpeechService
@@ -49,6 +52,10 @@ _log = logging.getLogger(__name__)
 PLANNER_ATTEMPTS = 2
 KEYTERM_LIMIT = 50
 MAX_EXPLAIN_WORDS = 60
+STEP_BUDGET_S = 28.0
+"""Each step answers within about this long; the phone gives up after 35 s."""
+REPAIR_MIN_S = 5.0
+"""The language repair is skipped when less of the step budget than this remains."""
 
 _INVALID_REPLY = "Your previous reply was not valid JSON matching the schema. Reply with JSON only."
 
@@ -83,14 +90,21 @@ class StepService:
         sessions: SessionStore,
         speech: SpeechService,
         denylist: frozenset[str],
+        step_budget_s: float = STEP_BUDGET_S,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """Build `speech` over `TimedPort(raw_port)` and pass the raw port here, so each real
         TTS call is timed exactly once and speech cache hits are not timed at all.
+
+        `step_budget_s` bounds hearing, planning and language repair of one step, measured
+        by `clock` in seconds.
         """
         self._port = TimedPort(port)
         self._sessions = sessions
         self._speech = speech
         self._denylist = denylist
+        self._step_budget_s = step_budget_s
+        self._clock = clock
 
     async def handle(self, req: StepRequest, audio_wav: bytes | None) -> StepResponse:
         """Return the step for `req`; the same step_id gets the identical response."""
@@ -121,6 +135,7 @@ class StepService:
     async def _step(
         self, session: Session, req: StepRequest, audio_wav: bytes | None
     ) -> StepResponse:
+        deadline = self._clock() + self._step_budget_s
         # Only the response right after the planner's question may be answered by speech.
         awaiting_answer, session.awaiting_answer = session.awaiting_answer, False
         action = classify_screen(req.screen, self._denylist)
@@ -141,26 +156,48 @@ class StepService:
             result_event = _RESULT_EVENTS[req.last_step.result]
             self._advance(session, Event.speech_done, Event.user_acted, result_event)
         transcript = None
-        if audio_wav is not None and session.goal is None:
-            transcript = await self._transcribe(session, req, audio_wav)
-        elif audio_wav is not None and awaiting_answer:
-            # The user's spoken answer to the planner's question; a blank one is ignored.
-            answer = await self._hear(req, audio_wav)
-            if may_reveal_secret(answer):
-                # Never stored, sent to the planner or echoed back.
-                _log.warning("answer_withheld")
-                return await self._fixed(req, PhraseKey.USER_INPUT, StepStatus.need_user)
-            if answer:
-                transcript = answer
-                session.goal = f"{session.goal} | User's answer: {answer}"
+        answer = ""
+        try:
+            async with asyncio.timeout(self._remaining(deadline)):
+                if audio_wav is not None and session.goal is None:
+                    transcript = await self._transcribe(session, req, audio_wav)
+                elif audio_wav is not None and awaiting_answer:
+                    # The user's spoken answer to the planner's question; blank is ignored.
+                    answer = await self._hear(req, audio_wav)
+        except TimeoutError:
+            return await self._out_of_time(session, req)
+        if may_reveal_secret(answer):
+            # Never stored, sent to the planner or echoed back.
+            _log.warning("answer_withheld")
+            return await self._fixed(req, PhraseKey.USER_INPUT, StepStatus.need_user)
+        if answer:
+            transcript = answer
+            session.goal = f"{session.goal} | User's answer: {answer}"
         if session.goal is None:
             return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
         if session.state in (SessionState.IDLE, SessionState.NEED_USER):
             self._advance(session, Event.goal_text)
 
-        decision = await self._plan(session.goal, session, req)
-        response = await self._respond(session, req, decision)
+        try:
+            async with asyncio.timeout(self._remaining(deadline)):
+                decision = await self._plan(session.goal, session, req)
+        except TimeoutError:
+            response = await self._out_of_time(session, req)
+        else:
+            response = await self._respond(session, req, decision, deadline)
         return response.model_copy(update={"transcript": transcript})
+
+    def _remaining(self, deadline: float) -> float:
+        return deadline - self._clock()
+
+    async def _out_of_time(self, session: Session, req: StepRequest) -> StepResponse:
+        """The step budget ran out while hearing or planning: the fixed need_user line."""
+        _log.warning("step_budget_exceeded state=%s", session.state.value)
+        if session.state is SessionState.LISTENING:
+            self._advance(session, Event.stop)
+        elif session.state is SessionState.PLANNING:
+            self._advance(session, Event.need_help)
+        return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
 
     async def _transcribe(self, session: Session, req: StepRequest, audio_wav: bytes) -> str | None:
         """Set the session goal from speech; None (back to IDLE) if nothing usable was heard."""
@@ -196,6 +233,9 @@ class StepService:
             feedback, invalid_reply = [], False
             try:
                 raw = await self._port.chat(messages, PLANNER_SCHEMA)
+            except SarvamTimeout:
+                _log.warning("planner_call_timed_out")
+                break  # a second attempt would likely time out too, past the step budget
             except SarvamError:
                 _log.warning("planner_call_failed")
                 continue
@@ -211,7 +251,11 @@ class StepService:
         return None
 
     async def _respond(
-        self, session: Session, req: StepRequest, decision: PlannerDecision | None
+        self,
+        session: Session,
+        req: StepRequest,
+        decision: PlannerDecision | None,
+        deadline: float,
     ) -> StepResponse:
         if decision is None:
             self._advance(session, Event.need_help)
@@ -220,7 +264,7 @@ class StepService:
             self._advance(session, Event.task_complete)
             return await self._fixed(req, PhraseKey.TASK_DONE, StepStatus.task_done)
 
-        text = await self._spoken_instruction(decision.instruction, req.language)
+        text = await self._spoken_instruction(decision.instruction, req.language, deadline)
         if text is None:
             self._advance(session, Event.need_help)
             return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
@@ -249,16 +293,31 @@ class StepService:
             audio_mp3_b64=audio,
         )
 
-    async def _spoken_instruction(self, instruction: str, language: Language) -> str | None:
+    async def _spoken_instruction(
+        self, instruction: str, language: Language, deadline: float
+    ) -> str | None:
         """The instruction in `language`, cleaned; the guarded original if the repaired text
         fails the guards again; None if neither may be spoken.
         """
-        repaired = await ensure_language(instruction, language, self._port)
+        repaired = await self._repaired(instruction, language, deadline)
         for text in (repaired, instruction):
             if _speakable(text, MAX_INSTRUCTION_WORDS):
                 return _clean(text)
             _log.warning("spoken_text_rejected")
         return None
+
+    async def _repaired(self, text: str, language: Language, deadline: float) -> str:
+        """`text` in `language`, or unchanged if the step budget leaves no time to repair it."""
+        remaining = self._remaining(deadline)
+        if remaining < REPAIR_MIN_S:
+            _log.warning("language_repair_skipped")
+            return text
+        try:
+            async with asyncio.timeout(remaining):
+                return await ensure_language(text, language, self._port)
+        except TimeoutError:
+            _log.warning("language_repair_timed_out")
+            return text
 
     async def _fixed(
         self,

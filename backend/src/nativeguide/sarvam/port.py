@@ -9,6 +9,10 @@ class SarvamError(Exception):
     """A Sarvam call failed."""
 
 
+class SarvamTimeout(SarvamError):
+    """A Sarvam call timed out. Retrying it would likely time out again."""
+
+
 @runtime_checkable
 class SarvamPort(Protocol):
     async def transcribe(self, audio_wav: bytes, language: Language, keyterms: list[str]) -> str:

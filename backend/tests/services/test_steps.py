@@ -3,6 +3,7 @@ import base64
 import json
 import logging
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,7 @@ from nativeguide.domain.models import (
 from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
 from nativeguide.domain.state import SessionState
 from nativeguide.sarvam.fake import FakeSarvam
-from nativeguide.sarvam.port import SarvamError
+from nativeguide.sarvam.port import SarvamError, SarvamTimeout
 from nativeguide.services import steps as steps_module
 from nativeguide.services.language import clear_phrase_cache
 from nativeguide.services.sessions import Session, SessionStore
@@ -117,12 +118,17 @@ class RecordingFake(FakeSarvam):
 
 
 def make(
-    port: FakeSarvam, goal: str | None = "Make the text bigger", language: Language = Language.EN
+    port: FakeSarvam,
+    goal: str | None = "Make the text bigger",
+    language: Language = Language.EN,
+    **options: Any,
 ) -> tuple[StepService, Session]:
+    """`options` go to StepService, such as step_budget_s and clock."""
     store = SessionStore()
     session = store.create(language, goal)
     # Like the composition root: speech goes through a TimedPort, so real TTS calls are timed.
-    return StepService(port, store, SpeechService(TimedPort(port)), DENYLIST), session
+    speech = SpeechService(TimedPort(port))
+    return StepService(port, store, speech, DENYLIST, **options), session
 
 
 def request(
@@ -695,6 +701,156 @@ async def test_illegal_transition_is_logged_not_raised(caplog: pytest.LogCapture
     assert illegal
     assert "state=DONE" in illegal[0].getMessage()
     assert "event=speech_done" in illegal[0].getMessage()
+
+
+# --- step budget ----------------------------------------------------------------
+
+
+class SlowFake(FakeSarvam):
+    """FakeSarvam whose chosen methods take `delay_s`, as a stalled network call would."""
+
+    def __init__(
+        self, chat_replies: list[str], slow: frozenset[str], delay_s: float = 10.0, **kw: Any
+    ) -> None:
+        super().__init__(chat_replies, **kw)
+        self.slow = slow
+        self.delay_s = delay_s
+
+    async def transcribe(self, audio_wav: bytes, language: Language, keyterms: list[str]) -> str:
+        await self._maybe_sleep("transcribe")
+        return await super().transcribe(audio_wav, language, keyterms)
+
+    async def chat(
+        self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+    ) -> str:
+        await self._maybe_sleep("chat")
+        return await super().chat(messages, json_schema)
+
+    async def translate(self, text: str, target: Language) -> str:
+        await self._maybe_sleep("translate")
+        return await super().translate(text, target)
+
+    async def _maybe_sleep(self, name: str) -> None:
+        if name in self.slow:
+            await asyncio.sleep(self.delay_s)
+
+
+async def test_slow_planner_gives_need_user_within_the_budget() -> None:
+    port = SlowFake([reply()], slow=frozenset({"chat"}))
+    service, session = make(port, step_budget_s=0.2)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    response = await service.handle(request(session), None)
+
+    assert loop.time() - start < 2
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert audio_of(response) == b"ID3fake:" + ENGLISH[PhraseKey.NEED_USER].encode()
+    assert session.state is SessionState.NEED_USER
+    assert await service.handle(request(session), None) == response  # stored under step_id
+
+
+async def test_slow_first_transcription_gives_need_user_within_the_budget() -> None:
+    port = SlowFake([reply()], slow=frozenset({"transcribe"}), transcript=TRANSCRIPT)
+    service, session = make(port, goal=None, step_budget_s=0.2)
+
+    response = await service.handle(request(session), WAV)
+
+    assert response.status is StepStatus.need_user
+    assert response.transcript is None
+    assert session.goal is None
+    assert session.state is SessionState.IDLE
+    assert chat_calls(port) == []
+
+
+async def test_planner_timeout_after_transcription_keeps_the_transcript() -> None:
+    port = SlowFake([reply()], slow=frozenset({"chat"}), transcript=TRANSCRIPT)
+    service, session = make(port, goal=None, step_budget_s=0.2)
+
+    response = await service.handle(request(session), WAV)
+
+    assert response.status is StepStatus.need_user
+    assert response.transcript == TRANSCRIPT
+    assert session.goal == TRANSCRIPT
+
+
+async def test_a_planner_timeout_is_not_retried() -> None:
+    class TimingOutFake(RecordingFake):
+        async def chat(
+            self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+        ) -> str:
+            self.calls.append(("chat", "timed_out"))
+            raise SarvamTimeout("chat: timed out")
+
+    port = TimingOutFake([reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.need_user
+    assert chat_calls(port) == [("chat", "timed_out")]
+
+
+class Clock:
+    """A clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_little_budget_left_skips_the_language_repair() -> None:
+    clock = Clock()
+
+    class SlowPlannerFake(FakeSarvam):
+        async def chat(
+            self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+        ) -> str:
+            clock.now += 24  # 4 s of the 28 s budget remain
+            return await super().chat(messages, json_schema)
+
+    port = SlowPlannerFake([reply()], translate_suffix=" ಒತ್ತಿ")
+    service, session = make(port, language=Language.KN, clock=clock)
+
+    response = await service.handle(request(session, language=Language.KN), None)
+
+    assert response.status is StepStatus.next_step
+    assert response.instruction == "Tap Display."
+    assert not [call for call in port.calls if call[0] in ("translate", "identify_language")]
+
+
+async def test_enough_budget_left_repairs_the_language() -> None:
+    clock = Clock()
+
+    class PlannerFake(FakeSarvam):
+        async def chat(
+            self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+        ) -> str:
+            clock.now += 22  # 6 s remain
+            return await super().chat(messages, json_schema)
+
+    port = PlannerFake([reply()], translate_suffix=" ಒತ್ತಿ")
+    service, session = make(port, language=Language.KN, clock=clock)
+
+    response = await service.handle(request(session, language=Language.KN), None)
+
+    assert response.instruction == "Tap Display. ಒತ್ತಿ"
+
+
+async def test_a_slow_language_repair_is_cut_at_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(steps_module, "REPAIR_MIN_S", 0.0)
+    port = SlowFake([reply()], slow=frozenset({"translate"}))
+    service, session = make(port, language=Language.KN, step_budget_s=0.2)
+
+    response = await service.handle(request(session, language=Language.KN), None)
+
+    assert response.status is StepStatus.next_step
+    assert response.instruction == "Tap Display."
 
 
 # --- timing logs ----------------------------------------------------------------

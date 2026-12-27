@@ -1,8 +1,9 @@
 """SarvamPort over Sarvam AI's REST API.
 
 Every failure is raised as SarvamError naming the operation and, if there was one, the HTTP
-status. The key, the request and the response never reach the message, and SarvamError is
-raised outside any `except` block so that no chained exception carries them either.
+status; a timeout is raised as its subclass SarvamTimeout. The key, the request and the
+response never reach the message, and SarvamError is raised outside any `except` block so
+that no chained exception carries them either.
 """
 
 import base64
@@ -11,7 +12,7 @@ from typing import Any, Literal
 import httpx
 
 from nativeguide.domain.models import Language
-from nativeguide.sarvam.port import SarvamError
+from nativeguide.sarvam.port import SarvamError, SarvamTimeout
 
 # Timeouts in seconds, per attempt.
 _STT_TIMEOUT = 20.0
@@ -157,10 +158,12 @@ class SarvamHttp:
                 self._base_url + path, headers=self._headers, timeout=seconds, **content
             )
         except httpx.TimeoutException:
-            failure = "timed out"
+            timed_out = True
         except Exception:  # anything else from the client may quote the key or the body
-            failure = "request failed"
-        raise SarvamError(f"{operation}: {failure}")
+            timed_out = False
+        if timed_out:
+            raise SarvamTimeout(f"{operation}: timed out")
+        raise SarvamError(f"{operation}: request failed")
 
 
 def _text(operation: str, value: object) -> str:

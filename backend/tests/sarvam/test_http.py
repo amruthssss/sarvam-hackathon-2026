@@ -13,7 +13,7 @@ import respx
 
 from nativeguide.domain.models import Language
 from nativeguide.sarvam.http import SarvamHttp
-from nativeguide.sarvam.port import SarvamError, SarvamPort
+from nativeguide.sarvam.port import SarvamError, SarvamPort, SarvamTimeout
 
 KEY = "test-key-not-real"
 BASE = "https://api.sarvam.ai"
@@ -328,6 +328,42 @@ async def test_transport_failure_is_not_retried(
     assert route.call_count == 1
     assert name in str(caught.value)
     assert_safe(caught.value)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.ReadTimeout(SECRET_BODY), httpx.ConnectTimeout(SECRET_BODY), httpx.PoolTimeout("x")],
+    ids=["read", "connect", "pool"],
+)
+@pytest.mark.parametrize("operation", OPERATIONS, ids=OPERATION_IDS)
+async def test_a_timeout_raises_sarvam_timeout(
+    sarvam: SarvamHttp,
+    api: respx.Router,
+    operation: tuple[str, str, float, Call, dict[str, Any]],
+    failure: Exception,
+) -> None:
+    name, path, _, call, _ = operation
+    api.post(path).mock(side_effect=failure)
+
+    with pytest.raises(SarvamTimeout) as caught:
+        await call(sarvam)
+
+    assert isinstance(caught.value, SarvamError)
+    assert str(caught.value) == f"{name}: timed out"
+    assert_safe(caught.value)
+
+
+@pytest.mark.parametrize("status", [500, 400])
+async def test_other_failures_are_not_timeouts(
+    sarvam: SarvamHttp, api: respx.Router, status: int
+) -> None:
+    api.post("/v2/chat/completions").respond(status)
+    api.post("/text-lid").mock(side_effect=httpx.ConnectError("x"))
+
+    for call in (sarvam.chat(MESSAGES, None), sarvam.identify_language("x")):
+        with pytest.raises(SarvamError) as caught:
+            await call
+        assert not isinstance(caught.value, SarvamTimeout)
 
 
 BAD_BODIES: list[tuple[int, str]] = [
