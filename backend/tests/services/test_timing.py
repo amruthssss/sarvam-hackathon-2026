@@ -1,0 +1,42 @@
+import logging
+
+import pytest
+
+from nativeguide.domain.models import Language
+from nativeguide.sarvam.fake import FakeSarvam
+from nativeguide.sarvam.port import SarvamError, SarvamPort
+from nativeguide.services.timing import TimedPort
+
+
+def timings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.getMessage().startswith("sarvam_call")]
+
+
+async def test_every_port_call_is_timed_by_name(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    fake = FakeSarvam(["reply"], transcript="heard")
+    port = TimedPort(fake)
+
+    assert isinstance(port, SarvamPort)
+    assert await port.transcribe(b"wav", Language.HI, ["Display"]) == "heard"
+    assert await port.chat([{"role": "user", "content": "hi"}], None) == "reply"
+    assert await port.identify_language("hello") == "en-IN"
+    assert await port.translate("hello", Language.HI) == "hello"
+    assert await port.speak("hello", Language.HI) == b"ID3fake:hello"
+
+    records = timings(caplog)
+    names = [getattr(r, "sarvam_call", None) for r in records]
+    assert names == ["transcribe", "chat", "identify_language", "translate", "speak"]
+    assert all(isinstance(getattr(r, "ms", None), int) for r in records)
+    assert "hello" not in caplog.text
+    assert "heard" not in caplog.text
+
+
+async def test_failed_call_is_timed_and_reraised(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    port = TimedPort(FakeSarvam([]))
+
+    with pytest.raises(SarvamError):
+        await port.chat([], None)
+
+    assert [getattr(r, "sarvam_call", None) for r in timings(caplog)] == ["chat"]

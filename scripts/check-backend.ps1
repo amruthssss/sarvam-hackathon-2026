@@ -16,6 +16,9 @@ try {
     Invoke-Step 'ruff format --check' { uv run ruff format --check }
     Invoke-Step 'mypy --strict src' { uv run mypy src }
     Invoke-Step 'pytest with coverage' { uv run pytest --cov=nativeguide --cov-report=term-missing }
+    Invoke-Step 'coverage gate: domain + services >= 85%' {
+        uv run pytest --cov=nativeguide.domain --cov=nativeguide.services --cov-fail-under=85 -q
+    }
 }
 finally {
     Pop-Location

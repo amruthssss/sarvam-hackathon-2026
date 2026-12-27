@@ -1,0 +1,640 @@
+import asyncio
+import base64
+import json
+import logging
+from collections.abc import Iterator
+
+import pytest
+
+from nativeguide.domain.models import (
+    DoneWhenKind,
+    Language,
+    LastStep,
+    ScreenSnapshot,
+    StepRequest,
+    StepResponse,
+    StepResult,
+    StepStatus,
+    UiElement,
+)
+from nativeguide.domain.phrases import ENGLISH, PhraseKey
+from nativeguide.domain.state import SessionState
+from nativeguide.sarvam.fake import FakeSarvam
+from nativeguide.sarvam.port import SarvamError
+from nativeguide.services.language import clear_phrase_cache
+from nativeguide.services.sessions import Session, SessionStore
+from nativeguide.services.speech import SpeechService
+from nativeguide.services.steps import SessionNotFound, StepService
+
+BANK = "com.example.bank"
+DENYLIST = frozenset({BANK})
+DISPLAY_BOUNDS = (0, 450, 1080, 600)
+PASSWORD_BOUNDS = (40, 900, 1040, 1000)
+WAV = b"RIFF0000WAVEfmt "
+TRANSCRIPT = "make the letters bigger please"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_phrase_cache() -> Iterator[None]:
+    clear_phrase_cache()
+    yield
+    clear_phrase_cache()
+
+
+# --- test helpers ---------------------------------------------------------------
+
+
+def element(id: str, label: str, bounds: tuple[int, int, int, int]) -> UiElement:
+    return UiElement(id=id, role="button", label=label, bounds=bounds, clickable=True)
+
+
+def settings_screen(**changes: object) -> ScreenSnapshot:
+    screen = ScreenSnapshot(
+        package="com.android.settings",
+        title="Settings",
+        elements=[
+            element("e1", "Display", DISPLAY_BOUNDS),
+            element("e2", "Network & internet", (0, 300, 1080, 450)),
+        ],
+    )
+    return screen.model_copy(update=changes)
+
+
+def reply(
+    status: str = "next_step",
+    element_id: str = "e1",
+    action: str = "tap",
+    instruction: str = "Tap ⟦Display⟧.",
+    kind: str = "screen_changed",
+    value: str = "",
+) -> str:
+    return json.dumps(
+        {
+            "status": status,
+            "element_id": element_id,
+            "action": action,
+            "instruction": instruction,
+            "done_when": {"kind": kind, "value": value},
+        }
+    )
+
+
+DONE_REPLY = reply(status="task_done", element_id="", action="none", instruction="It is done.")
+
+
+class RecordingFake(FakeSarvam):
+    """FakeSarvam that also keeps the chat messages, and can fail chosen methods."""
+
+    def __init__(
+        self, chat_replies: list[str], transcript: str = "", fail: frozenset[str] = frozenset()
+    ) -> None:
+        super().__init__(chat_replies, transcript=transcript)
+        self.fail = fail
+        self.messages: list[list[dict[str, str]]] = []
+
+    async def transcribe(self, audio_wav: bytes, language: Language, keyterms: list[str]) -> str:
+        self._maybe_fail("transcribe")
+        return await super().transcribe(audio_wav, language, keyterms)
+
+    async def chat(
+        self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+    ) -> str:
+        self.messages.append(messages)
+        self._maybe_fail("chat")
+        return await super().chat(messages, json_schema)
+
+    async def speak(self, text: str, language: Language) -> bytes:
+        self._maybe_fail("speak")
+        return await super().speak(text, language)
+
+    def _maybe_fail(self, name: str) -> None:
+        if name in self.fail:
+            self.calls.append((name, "failed"))
+            raise SarvamError(f"{name} failed")
+
+
+def make(
+    port: FakeSarvam, goal: str | None = "Make the text bigger", language: Language = Language.EN
+) -> tuple[StepService, Session]:
+    store = SessionStore()
+    session = store.create(language, goal)
+    return StepService(port, store, SpeechService(port), DENYLIST), session
+
+
+def request(
+    session: Session,
+    step_id: str = "s1",
+    screen: ScreenSnapshot | None = None,
+    last_step: LastStep | None = None,
+    language: Language = Language.EN,
+) -> StepRequest:
+    return StepRequest(
+        session_id=session.id,
+        language=language,
+        screen=screen or settings_screen(),
+        last_step=last_step,
+        step_id=step_id,
+    )
+
+
+def audio_of(response: StepResponse) -> bytes | None:
+    if response.audio_mp3_b64 is None:
+        return None
+    return base64.b64decode(response.audio_mp3_b64)
+
+
+def chat_calls(port: FakeSarvam) -> list[tuple[str, ...]]:
+    return [call for call in port.calls if call[0] == "chat"]
+
+
+# --- handle: the planning path --------------------------------------------------
+
+
+async def test_first_turn_transcribes_and_plans() -> None:
+    port = FakeSarvam([reply()], transcript=TRANSCRIPT)
+    service, session = make(port, goal=None)
+
+    response = await service.handle(request(session), WAV)
+
+    assert response.status is StepStatus.next_step
+    assert response.element_id == "e1"
+    assert response.bounds == DISPLAY_BOUNDS
+    assert response.instruction == "Tap Display."
+    assert response.done_when is not None
+    assert response.done_when.kind is DoneWhenKind.screen_changed
+    assert audio_of(response) == b"ID3fake:Tap Display."
+    assert response.transcript == TRANSCRIPT
+    assert session.goal == TRANSCRIPT
+    assert session.history == ["Tap Display."]
+    assert session.state is SessionState.SPEAKING
+    assert ("transcribe", "en-IN", "2") in port.calls
+
+
+async def test_transcription_keyterms_are_the_first_50_labels() -> None:
+    elements = [element(f"e{n}", f"Item {n}", (0, n * 10, 100, n * 10 + 10)) for n in range(60)]
+    port = FakeSarvam([reply(element_id="e0", instruction="Tap ⟦Item 0⟧.")], transcript=TRANSCRIPT)
+    service, session = make(port, goal=None)
+
+    await service.handle(request(session, screen=settings_screen(elements=elements)), WAV)
+
+    assert ("transcribe", "en-IN", "50") in port.calls
+
+
+async def test_typed_goal_plans_without_transcribing() -> None:
+    port = FakeSarvam([reply()], transcript=TRANSCRIPT)
+    service, session = make(port, goal="Make the text bigger")
+
+    response = await service.handle(request(session), WAV)
+
+    assert response.status is StepStatus.next_step
+    assert response.transcript is None
+    assert not [call for call in port.calls if call[0] == "transcribe"]
+    assert session.state is SessionState.SPEAKING
+
+
+async def test_invalid_json_then_valid_retries_once() -> None:
+    port = RecordingFake(["this is not json", reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.next_step
+    assert chat_calls(port) == [("chat", "schema"), ("chat", "schema")]
+    assert "not valid JSON" in port.messages[1][-1]["content"]
+
+
+async def test_guard_failures_are_fed_back_on_the_retry() -> None:
+    port = RecordingFake([reply(element_id="e9"), reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.next_step
+    assert "unknown_element" not in port.messages[0][-1]["content"]
+    assert "unknown_element" in port.messages[1][-1]["content"]
+
+
+async def test_two_bad_replies_give_need_user() -> None:
+    port = FakeSarvam([reply(element_id="e9"), "{not json"])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert response.element_id is None
+    assert response.bounds is None
+    assert response.done_when is None
+    assert audio_of(response) == b"ID3fake:" + ENGLISH[PhraseKey.NEED_USER].encode()
+    assert len(chat_calls(port)) == 2
+    assert session.state is SessionState.NEED_USER
+    assert session.history == []
+
+
+async def test_chat_errors_count_as_failed_attempts() -> None:
+    port = FakeSarvam([])  # no replies: every chat call raises SarvamError
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.need_user
+    assert len(chat_calls(port)) == 2
+
+
+async def test_task_done_uses_phrase() -> None:
+    port = FakeSarvam([DONE_REPLY])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.task_done
+    assert response.instruction == ENGLISH[PhraseKey.TASK_DONE]
+    assert audio_of(response) == b"ID3fake:" + ENGLISH[PhraseKey.TASK_DONE].encode()
+    assert response.element_id is None
+    assert response.bounds is None
+    assert response.done_when is None
+    assert session.state is SessionState.DONE
+    assert session.history == []
+
+
+async def test_planner_need_user_speaks_its_question() -> None:
+    question = "Which app do you want to open?"
+    port = FakeSarvam(
+        [reply(status="need_user", element_id="", action="none", instruction=question)]
+    )
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == question
+    assert audio_of(response) == b"ID3fake:" + question.encode()
+    assert (response.element_id, response.bounds, response.done_when) == (None, None, None)
+    assert session.state is SessionState.NEED_USER
+    assert session.history == []
+
+
+async def test_planner_cannot_see_has_no_target() -> None:
+    line = "The screen is still loading."
+    port = FakeSarvam([reply(status="cannot_see", element_id="", action="none", instruction=line)])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.cannot_see
+    assert response.instruction == line
+    assert (response.element_id, response.bounds, response.done_when) == (None, None, None)
+
+
+async def test_marker_characters_never_reach_the_user() -> None:
+    port = FakeSarvam([reply(instruction="Tap  ⟦Display⟧ now ⟧")])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.instruction == "Tap Display now"
+    assert session.history == ["Tap Display now"]
+
+
+async def test_kannada_step_is_language_checked_and_repaired() -> None:
+    port = FakeSarvam([reply()], translate_suffix=" ಒತ್ತಿ")
+    service, session = make(port, language=Language.KN)
+
+    response = await service.handle(request(session, language=Language.KN), None)
+
+    assert response.instruction == "Tap Display. ಒತ್ತಿ"
+    assert ("translate", "kn-IN") in port.calls
+    assert ("speak", "kn-IN") in port.calls
+
+
+async def test_speak_error_gives_response_without_audio_and_replays() -> None:
+    port = RecordingFake([reply()], fail=frozenset({"speak"}))
+    service, session = make(port)
+
+    first = await service.handle(request(session), None)
+    calls = list(port.calls)
+    again = await service.handle(request(session), None)
+
+    assert first.status is StepStatus.next_step
+    assert first.audio_mp3_b64 is None
+    assert again == first
+    assert port.calls == calls
+
+
+# --- handle: goal handling ------------------------------------------------------
+
+
+async def test_no_goal_and_no_audio_gives_need_user() -> None:
+    port = FakeSarvam([reply()])
+    service, session = make(port, goal=None)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert chat_calls(port) == []
+    assert session.state is SessionState.IDLE
+
+
+async def test_empty_transcript_gives_need_user() -> None:
+    port = FakeSarvam([reply()], transcript="   ")
+    service, session = make(port, goal=None)
+
+    response = await service.handle(request(session), WAV)
+
+    assert response.status is StepStatus.need_user
+    assert session.goal is None
+    assert chat_calls(port) == []
+    assert session.state is SessionState.IDLE
+
+
+async def test_transcribe_error_gives_need_user() -> None:
+    port = RecordingFake([reply()], transcript=TRANSCRIPT, fail=frozenset({"transcribe"}))
+    service, session = make(port, goal=None)
+
+    response = await service.handle(request(session), WAV)
+
+    assert response.status is StepStatus.need_user
+    assert response.transcript is None
+    assert session.goal is None
+    assert chat_calls(port) == []
+    assert session.state is SessionState.IDLE
+
+
+# --- handle: screen policy ------------------------------------------------------
+
+
+async def test_denylisted_package_refused_without_chat() -> None:
+    port = FakeSarvam([reply()], transcript=TRANSCRIPT)
+    service, session = make(port, goal=None)
+
+    response = await service.handle(request(session, screen=settings_screen(package=BANK)), WAV)
+
+    assert response.status is StepStatus.refused
+    assert response.instruction == ENGLISH[PhraseKey.REFUSED]
+    assert audio_of(response) == b"ID3fake:" + ENGLISH[PhraseKey.REFUSED].encode()
+    assert (response.element_id, response.bounds, response.done_when) == (None, None, None)
+    assert port.calls == [("speak", "en-IN")]
+    assert session.state is SessionState.IDLE
+
+
+async def test_password_focus_returns_user_input() -> None:
+    port = FakeSarvam([reply()])
+    service, session = make(port)
+    screen = settings_screen(has_focused_password=True, focused_password_bounds=PASSWORD_BOUNDS)
+    req = request(session, screen=screen)
+
+    response = await service.handle(req, None)
+
+    assert response.status is StepStatus.user_input
+    assert response.instruction == ENGLISH[PhraseKey.USER_INPUT]
+    assert response.done_when is not None
+    assert response.done_when.kind is DoneWhenKind.screen_changed
+    assert response.done_when.value == ""
+    assert response.bounds == PASSWORD_BOUNDS
+    assert response.element_id is None
+    assert port.calls == [("speak", "en-IN")]
+    # Only the field's bounds travel; no field contents are in the request or response.
+    assert "password" not in req.model_dump_json().replace("has_focused_password", "").replace(
+        "focused_password_bounds", ""
+    )
+    assert "Display" not in response.model_dump_json()
+
+
+async def test_empty_screen_cannot_see() -> None:
+    port = FakeSarvam([reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session, screen=settings_screen(elements=[])), None)
+
+    assert response.status is StepStatus.cannot_see
+    assert response.instruction == ENGLISH[PhraseKey.CANNOT_SEE]
+    assert chat_calls(port) == []
+    assert session.state is SessionState.IDLE
+
+
+async def test_untested_language_phrase_is_translated() -> None:
+    port = FakeSarvam([], translate_suffix=" [ta]")
+    service, session = make(port, language=Language.TA)
+
+    response = await service.handle(
+        request(session, screen=settings_screen(package=BANK), language=Language.TA), None
+    )
+
+    assert response.instruction == ENGLISH[PhraseKey.REFUSED] + " [ta]"
+    assert ("translate", "ta-IN") in port.calls
+
+
+async def test_policy_short_circuit_leaves_state_unchanged() -> None:
+    port = FakeSarvam([reply()])
+    service, session = make(port)
+    await service.handle(request(session), None)
+
+    await service.handle(
+        request(
+            session,
+            step_id="s2",
+            screen=settings_screen(elements=[]),
+            last_step=LastStep(id="s1", result=StepResult.done),
+        ),
+        None,
+    )
+
+    assert session.state is SessionState.SPEAKING
+
+
+# --- handle: replay, sessions and state -----------------------------------------
+
+
+async def test_same_step_id_replays_without_calls() -> None:
+    port = FakeSarvam([reply()], transcript=TRANSCRIPT)
+    service, session = make(port, goal=None)
+    first = await service.handle(request(session), WAV)
+    calls = list(port.calls)
+
+    again = await service.handle(request(session), WAV)
+
+    assert again == first
+    assert port.calls == calls
+    assert session.history == ["Tap Display."]
+
+
+async def test_fixed_phrase_responses_are_replayed_too() -> None:
+    port = FakeSarvam([])
+    service, session = make(port)
+    req = request(session, screen=settings_screen(package=BANK))
+    first = await service.handle(req, None)
+    calls = list(port.calls)
+
+    assert await service.handle(req, None) == first
+    assert port.calls == calls
+
+
+async def test_concurrent_same_step_id_plans_once() -> None:
+    port = FakeSarvam([reply()], default_chat_reply=reply(element_id="e2"))
+    service, session = make(port)
+
+    first, second = await asyncio.gather(
+        service.handle(request(session), None), service.handle(request(session), None)
+    )
+
+    assert first == second
+    assert len(chat_calls(port)) == 1
+
+
+async def test_unknown_session_raises() -> None:
+    service, _ = make(FakeSarvam([]))
+    unknown = Session(id="missing", language=Language.EN, goal=None, last_seen=0)
+
+    with pytest.raises(SessionNotFound):
+        await service.handle(request(unknown), None)
+    with pytest.raises(SessionNotFound):
+        await service.explain("missing", Language.EN, settings_screen())
+
+
+async def test_last_step_drives_verification_back_to_planning() -> None:
+    port = RecordingFake([reply(), reply(element_id="e2", instruction="Tap ⟦Network & internet⟧.")])
+    service, session = make(port)
+    await service.handle(request(session), None)
+
+    response = await service.handle(
+        request(session, step_id="s2", last_step=LastStep(id="s1", result=StepResult.not_done)),
+        None,
+    )
+
+    assert response.bounds == (0, 300, 1080, 450)
+    assert session.state is SessionState.SPEAKING
+    assert session.history == ["Tap Display.", "Tap Network & internet."]
+    assert "Result of the last step: not_done" in port.messages[1][-1]["content"]
+
+
+async def test_need_user_then_next_request_plans_again() -> None:
+    port = FakeSarvam(["bad", "bad", reply()])
+    service, session = make(port)
+    await service.handle(request(session), None)
+    assert session.state is SessionState.NEED_USER
+
+    response = await service.handle(request(session, step_id="s2"), None)
+
+    assert response.status is StepStatus.next_step
+    assert session.state is SessionState.SPEAKING
+
+
+async def test_task_done_reached_after_verified_step() -> None:
+    port = FakeSarvam([reply(), DONE_REPLY])
+    service, session = make(port)
+    await service.handle(request(session), None)
+
+    response = await service.handle(
+        request(session, step_id="s2", last_step=LastStep(id="s1", result=StepResult.skipped)),
+        None,
+    )
+
+    assert response.status is StepStatus.task_done
+    assert session.state is SessionState.DONE
+
+
+async def test_illegal_transition_is_logged_not_raised(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING)
+    port = FakeSarvam([DONE_REPLY, reply()])
+    service, session = make(port)
+    await service.handle(request(session), None)
+
+    response = await service.handle(
+        request(session, step_id="s2", last_step=LastStep(id="s1", result=StepResult.done)),
+        None,
+    )
+
+    assert response.status is StepStatus.next_step
+    illegal = [r for r in caplog.records if r.getMessage().startswith("illegal_transition")]
+    assert illegal
+    assert "state=DONE" in illegal[0].getMessage()
+    assert "event=speech_done" in illegal[0].getMessage()
+
+
+# --- timing logs ----------------------------------------------------------------
+
+
+async def test_timings_logged_without_content(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    port = FakeSarvam([reply()], transcript=TRANSCRIPT, translate_suffix=" ಒತ್ತಿ")
+    service, session = make(port, goal=None, language=Language.KN)
+
+    response = await service.handle(request(session, language=Language.KN), WAV)
+
+    timings = [r for r in caplog.records if r.getMessage().startswith("sarvam_call")]
+    names = {getattr(r, "sarvam_call", None) for r in timings}
+    assert {"transcribe", "chat", "identify_language", "translate", "speak"} <= names
+    assert all(isinstance(getattr(r, "ms", None), int) for r in timings)
+    for text in (TRANSCRIPT, response.instruction, "Display"):
+        assert text not in caplog.text
+        assert all(text not in str(r.__dict__) for r in caplog.records)
+
+
+# --- explain --------------------------------------------------------------------
+
+
+async def test_explain_returns_text_and_audio() -> None:
+    text = "This is the Settings screen. It lists Display and Network options."
+    port = RecordingFake([text])
+    service, session = make(port)
+
+    spoken, audio = await service.explain(session.id, Language.EN, settings_screen())
+
+    assert spoken == text
+    assert audio == b"ID3fake:" + text.encode()
+    assert chat_calls(port) == [("chat", "no_schema")]
+    prompt = port.messages[0][-1]["content"]
+    assert '<screen untrusted="true">' in prompt
+    assert '"Display"' in prompt
+
+
+async def test_explain_is_language_checked() -> None:
+    port = FakeSarvam(["This is Settings."], translate_suffix=" ಸೆಟ್ಟಿಂಗ್ಸ್")
+    service, session = make(port, language=Language.KN)
+
+    spoken, _ = await service.explain(session.id, Language.KN, settings_screen())
+
+    assert spoken == "This is Settings. ಸೆಟ್ಟಿಂಗ್ಸ್"
+    assert ("speak", "kn-IN") in port.calls
+
+
+async def test_explain_refused_app_without_chat() -> None:
+    port = FakeSarvam(["unused"])
+    service, session = make(port)
+
+    spoken, audio = await service.explain(session.id, Language.EN, settings_screen(package=BANK))
+
+    assert spoken == ENGLISH[PhraseKey.REFUSED]
+    assert audio == b"ID3fake:" + spoken.encode()
+    assert chat_calls(port) == []
+
+
+async def test_explain_empty_screen_cannot_see() -> None:
+    port = FakeSarvam(["unused"])
+    service, session = make(port)
+
+    spoken, _ = await service.explain(session.id, Language.EN, settings_screen(elements=[]))
+
+    assert spoken == ENGLISH[PhraseKey.CANNOT_SEE]
+    assert chat_calls(port) == []
+
+
+async def test_explain_chat_error_gives_need_user_phrase() -> None:
+    port = FakeSarvam([])
+    service, session = make(port)
+
+    spoken, audio = await service.explain(session.id, Language.EN, settings_screen())
+
+    assert spoken == ENGLISH[PhraseKey.NEED_USER]
+    assert audio == b"ID3fake:" + spoken.encode()
+
+
+async def test_explain_chat_and_speak_errors_give_text_without_audio() -> None:
+    port = RecordingFake([], fail=frozenset({"chat", "speak"}))
+    service, session = make(port)
+
+    spoken, audio = await service.explain(session.id, Language.EN, settings_screen())
+
+    assert spoken == ENGLISH[PhraseKey.NEED_USER]
+    assert audio is None
