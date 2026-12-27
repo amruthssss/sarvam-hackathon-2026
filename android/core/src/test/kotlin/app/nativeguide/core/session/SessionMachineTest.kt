@@ -101,10 +101,28 @@ class SessionMachineTest {
 
     // --- Bubble taps ---
 
-    @ParameterizedTest
-    @EnumSource(Phase::class, names = ["IDLE", "NEED_USER"])
-    fun tapInIdleOrNeedUserStartsListening(phase: Phase) {
-        val t = machine.reduce(SessionState(phase, cannotSeeRetries = 3), BubbleTapped)
+    @Test
+    fun idleTapStartsANewSession() {
+        val t = machine.reduce(SessionState(), BubbleTapped)
+        assertEquals(SessionState(Phase.LISTENING), t.state)
+        assertEquals(listOf(StartNewSession, StartRecording), t.effects)
+    }
+
+    @Test
+    fun tapAfterStopStartsANewSession() {
+        val sent = machine.reduce(SessionState(Phase.LISTENING), BubbleTapped).state
+        val guiding = machine.reduce(sent, received(response(spoken = false))).state
+        assertEquals(Phase.WAITING, guiding.phase)
+        val stopped = machine.reduce(guiding, StopRequested).state
+
+        val t = machine.reduce(stopped, BubbleTapped)
+        assertEquals(SessionState(Phase.LISTENING), t.state)
+        assertEquals(listOf(StartNewSession, StartRecording), t.effects)
+    }
+
+    @Test
+    fun needUserTapKeepsTheSession() {
+        val t = machine.reduce(SessionState(Phase.NEED_USER, cannotSeeRetries = 3), BubbleTapped)
         assertEquals(SessionState(Phase.LISTENING), t.state)
         assertEquals(listOf(StartRecording), t.effects)
     }
@@ -549,6 +567,7 @@ class SessionMachineTest {
         assertEquals(SessionState(Phase.DONE), state)
         assertEquals(
             listOf(
+                StartNewSession,
                 StartRecording,
                 SendStep("s1", null, withRecording = true),
                 ShowInstruction("Tap Display", false),

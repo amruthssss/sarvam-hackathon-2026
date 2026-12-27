@@ -72,9 +72,10 @@ sealed interface Effect {
 
     data object ShowConnectionProblem : Effect
 
+    /** Creates a session id before the next [SendStep]. */
     data object StartNewSession : Effect
 
-    /** The app also cancels any delayed [SendStep] that has not gone yet. */
+    /** Drops the session id. The app also cancels any delayed [SendStep] that has not gone yet. */
     data object EndSession : Effect
 }
 
@@ -105,9 +106,9 @@ class SessionMachine(private val newStepId: () -> String) {
     }
 
     private fun onBubbleTapped(state: SessionState): Transition? = when (state.phase) {
-        Phase.IDLE, Phase.NEED_USER ->
+        Phase.NEED_USER ->
             Transition(SessionState(Phase.LISTENING), listOf(Effect.StartRecording))
-        Phase.DONE ->
+        Phase.IDLE, Phase.DONE ->
             Transition(SessionState(Phase.LISTENING), listOf(Effect.StartNewSession, Effect.StartRecording))
         Phase.LISTENING -> {
             val id = newStepId()

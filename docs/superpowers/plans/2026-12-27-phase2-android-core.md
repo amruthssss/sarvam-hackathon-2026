@@ -280,8 +280,8 @@ Transitions (binding). Any pair not listed returns the same state with no effect
 
 | From | Event | To | Effects (in order) |
 | --- | --- | --- | --- |
-| IDLE, NEED_USER | BubbleTapped | LISTENING | `StartRecording` |
-| DONE | BubbleTapped | LISTENING | `StartNewSession`, `StartRecording` |
+| IDLE, DONE | BubbleTapped | LISTENING | `StartNewSession`, `StartRecording` |
+| NEED_USER | BubbleTapped | LISTENING | `StartRecording` |
 | LISTENING | BubbleTapped | THINKING, with `pendingStepId` = new id | `SendStep(id, null, withRecording = true)` |
 | any phase | StepReceived whose `stepId != pendingStepId`, or any StepReceived outside THINKING | unchanged | none (Review Focus 4) |
 | THINKING | StepReceived, `NEXT_STEP` or `USER_INPUT`, `playable` | SPEAKING, active set, `waitingSinceMs = null` | `ShowInstruction(text, false)`, `Highlight(bounds)` if bounds non-null, `PlayAudio` |
@@ -299,6 +299,8 @@ Transitions (binding). Any pair not listed returns the same state with no effect
 | WAITING | ScreenSettled, `KEEP_WAITING` | unchanged | none |
 | WAITING | Tick, `nowMs - waitingSinceMs >= 45_000` | THINKING, new id | `ClearHighlight`, `SendStep(id, LastStep(prevId, NOT_DONE), false)` |
 | any except IDLE | StopRequested | IDLE, everything cleared | `StopAudio`, `ClearHighlight`, `EndSession` |
+
+Amended after final review (ruling R9-P2): IDLE never holds a live session, so tapping from IDLE starts one, as from DONE.
 
 How the table's values are computed:
 - The verdict is `VerificationPolicy.verdict(active.response.doneWhen, active.snapshot, active.response.elementId, current, elapsed)`.
