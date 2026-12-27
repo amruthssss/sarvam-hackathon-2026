@@ -24,4 +24,5 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    systemProperty("contract.dir", rootDir.resolve("../shared/contract").absolutePath)
 }
