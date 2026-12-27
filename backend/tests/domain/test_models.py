@@ -1,7 +1,14 @@
 import pytest
 from pydantic import ValidationError
 
-from nativeguide.domain.models import Language, ScreenSnapshot, StepRequest, UiElement
+from nativeguide.domain.models import (
+    Language,
+    ScreenSnapshot,
+    StepRequest,
+    StepResponse,
+    StepStatus,
+    UiElement,
+)
 
 
 def make_element(element_id: str = "e1", label: str = "Wi-Fi") -> UiElement:
@@ -105,3 +112,24 @@ def test_labels_are_unicode_normalised_to_nfc() -> None:
     element = make_element(label="Cafe\u0301  menu")
 
     assert element.label == "Caf\u00e9 menu"
+
+
+def test_delivery_is_spoken_exactly_when_there_is_audio() -> None:
+    spoken = StepResponse(
+        status=StepStatus.next_step, step_id="s1", instruction="Tap Display.", audio_mp3_b64="SUQz"
+    )
+    text_only = spoken.model_copy(update={"audio_mp3_b64": None})
+
+    assert spoken.delivery == "spoken"
+    assert text_only.delivery == "text_only"
+    assert spoken.model_dump(mode="json")["delivery"] == "spoken"
+    assert text_only.model_dump(mode="json")["delivery"] == "text_only"
+    assert StepResponse(status=StepStatus.need_user, step_id="s1", instruction="x").delivery == (
+        "text_only"
+    )
+
+
+def test_delivery_cannot_be_set_against_the_audio() -> None:
+    data = {"status": "next_step", "step_id": "s1", "instruction": "x", "delivery": "spoken"}
+
+    assert StepResponse.model_validate(data).delivery == "text_only"

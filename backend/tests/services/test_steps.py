@@ -802,8 +802,13 @@ class SlowFake(FakeSarvam):
         await self._maybe_sleep("translate")
         return await super().translate(text, target)
 
+    async def speak(self, text: str, language: Language) -> bytes:
+        await self._maybe_sleep("speak")
+        return await super().speak(text, language)
+
     async def _maybe_sleep(self, name: str) -> None:
         if name in self.slow:
+            self.calls.append((name, "stalled"))
             await asyncio.sleep(self.delay_s)
 
 
@@ -923,6 +928,168 @@ async def test_a_slow_language_repair_is_cut_at_the_budget(
 
     assert response.status is StepStatus.next_step
     assert response.instruction == "Tap Display."
+
+
+# --- speech bound -------------------------------------------------------------
+
+
+def without_audio(response: StepResponse) -> dict[str, object]:
+    return response.model_dump(exclude={"audio_mp3_b64", "delivery"})
+
+
+@pytest.mark.parametrize("planner_reply", [reply(), QUESTION_REPLY], ids=["next_step", "question"])
+async def test_slow_speech_gives_the_same_step_as_text_only(planner_reply: str) -> None:
+    spoken_port = FakeSarvam([planner_reply], transcript=TRANSCRIPT)
+    spoken_service, spoken_session = make(spoken_port, goal=None)
+    slow_port = SlowFake([planner_reply], slow=frozenset({"speak"}), transcript=TRANSCRIPT)
+    slow_service, slow_session = make(slow_port, goal=None, tts_budget_s=0.6)
+    loop = asyncio.get_running_loop()
+
+    spoken = await spoken_service.handle(request(spoken_session), WAV)
+    start = loop.time()
+    text_only = await slow_service.handle(request(slow_session), WAV)
+
+    assert loop.time() - start < 2
+    assert spoken.delivery == "spoken"
+    assert text_only.delivery == "text_only"
+    assert text_only.audio_mp3_b64 is None
+    assert without_audio(text_only) == without_audio(spoken)
+    assert text_only.instruction == spoken.instruction
+    for field in ("goal", "state", "history", "awaiting_answer"):
+        assert getattr(slow_session, field) == getattr(spoken_session, field)
+    assert ("speak", "stalled") in slow_port.calls
+
+
+async def test_failed_speech_gives_the_same_step_as_text_only() -> None:
+    port = RecordingFake([reply()], fail=frozenset({"speak"}))
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.next_step
+    assert response.instruction == "Tap Display."
+    assert response.element_id == "e1"
+    assert response.bounds == DISPLAY_BOUNDS
+    assert response.delivery == "text_only"
+    assert response.audio_mp3_b64 is None
+    assert session.history == ["Tap Display."]
+
+
+async def test_successful_speech_is_spoken_with_audio() -> None:
+    port = FakeSarvam([reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session), None)
+
+    assert response.delivery == "spoken"
+    assert audio_of(response) == b"ID3fake:Tap Display."
+
+
+async def test_a_text_only_step_is_replayed_identically_without_any_new_call() -> None:
+    port = SlowFake([reply()], slow=frozenset({"speak"}), transcript=TRANSCRIPT)
+    service, session = make(port, goal=None, tts_budget_s=0.6)
+    first = await service.handle(request(session), WAV)
+    calls = list(port.calls)
+
+    again = await service.handle(request(session), WAV)
+
+    assert first.delivery == "text_only"
+    assert again == first
+    assert port.calls == calls
+    assert len(chat_calls(port)) == 1
+    assert [call[0] for call in calls].count("transcribe") == 1
+    assert session.history == ["Tap Display."]
+
+
+def chat_taking(clock: Clock, seconds: float) -> type[FakeSarvam]:
+    """A FakeSarvam whose every chat call moves `clock` on by `seconds`."""
+
+    class PlannerFake(FakeSarvam):
+        async def chat(
+            self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+        ) -> str:
+            clock.now += seconds
+            return await super().chat(messages, json_schema)
+
+    return PlannerFake
+
+
+async def test_no_time_left_for_speech_skips_it() -> None:
+    clock = Clock()
+    port = chat_taking(clock, 31.6)([reply()])  # 0.4 s of the 32 s deadline remain
+    service, session = make(port, clock=clock)
+
+    response = await service.handle(request(session), None)
+
+    assert response.status is StepStatus.next_step
+    assert response.instruction == "Tap Display."
+    assert response.delivery == "text_only"
+    assert not [call for call in port.calls if call[0] == "speak"]
+    assert await service.handle(request(session), None) == response
+
+
+async def test_a_little_time_left_still_tries_speech() -> None:
+    clock = Clock()
+    port = chat_taking(clock, 31.4)([reply()])  # 0.6 s remain
+    service, session = make(port, clock=clock)
+
+    response = await service.handle(request(session), None)
+
+    assert response.delivery == "spoken"
+
+
+async def test_speech_is_cut_at_the_response_deadline_before_its_own_budget() -> None:
+    port = SlowFake([reply()], slow=frozenset({"speak"}))
+    service, session = make(port, tts_budget_s=30.0, response_deadline_s=0.7)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    response = await service.handle(request(session), None)
+
+    assert loop.time() - start < 2
+    assert response.delivery == "text_only"
+    assert ("speak", "stalled") in port.calls
+
+
+async def test_a_cached_fixed_phrase_is_spoken_even_when_speech_is_stalled() -> None:
+    port = SlowFake([], slow=frozenset())
+    service, session = make(port, tts_budget_s=0.6)
+    refused = settings_screen(package=BANK)
+    await service.handle(request(session, step_id="s1", screen=refused), None)
+    port.slow = frozenset({"speak"})
+
+    response = await service.handle(request(session, step_id="s2", screen=refused), None)
+
+    assert response.status is StepStatus.refused
+    assert response.delivery == "spoken"
+    assert audio_of(response) == b"ID3fake:" + ENGLISH[PhraseKey.REFUSED].encode()
+    assert ("speak", "stalled") not in port.calls
+
+
+async def test_slow_explain_speech_gives_the_text_alone() -> None:
+    text = "This is the Settings screen. It lists Display and Network options."
+    port = SlowFake([text], slow=frozenset({"speak"}))
+    service, session = make(port, tts_budget_s=0.6)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    spoken, audio = await service.explain(session.id, Language.EN, settings_screen())
+
+    assert loop.time() - start < 2
+    assert spoken == text
+    assert audio is None
+
+
+async def test_explain_with_no_time_left_skips_speech() -> None:
+    clock = Clock()
+    port = chat_taking(clock, 31.6)(["This is the Settings screen."])
+    service, session = make(port, clock=clock)
+
+    spoken, audio = await service.explain(session.id, Language.EN, settings_screen())
+
+    assert spoken == "This is the Settings screen."
+    assert audio is None
+    assert not [call for call in port.calls if call[0] == "speak"]
 
 
 # --- timing logs ----------------------------------------------------------------

@@ -2,9 +2,9 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, computed_field, field_validator
 
-from nativeguide.domain.models import Language, ScreenSnapshot
+from nativeguide.domain.models import Delivery, Language, ScreenSnapshot, delivery_of
 
 
 class Health(BaseModel):
@@ -36,4 +36,10 @@ class ExplainRequest(BaseModel):
 class ExplainResponse(BaseModel):
     text: str
     audio_mp3_b64: str | None
-    """None when speech synthesis failed."""
+    """None in fake mode, or when speech synthesis failed, timed out or had no time left."""
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def delivery(self) -> Delivery:
+        """Derived from `audio_mp3_b64`, so it can never disagree with it."""
+        return delivery_of(self.audio_mp3_b64)

@@ -4,10 +4,18 @@ import unicodedata
 from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 Bounds = tuple[int, int, int, int]
 """Screen pixels as (left, top, right, bottom)."""
+
+Delivery = Literal["spoken", "text_only"]
+"""How a response reaches the user: with audio to play, or as text only."""
+
+
+def delivery_of(audio_mp3_b64: str | None) -> Delivery:
+    """Spoken exactly when there is audio: the one place this rule lives."""
+    return "text_only" if audio_mp3_b64 is None else "spoken"
 
 
 def _check_ordered(bounds: Bounds) -> Bounds:
@@ -141,3 +149,9 @@ class StepResponse(_Model):
     done_when: DoneWhen | None = None
     audio_mp3_b64: str | None = None
     transcript: str | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def delivery(self) -> Delivery:
+        """Derived from `audio_mp3_b64`, so it can never disagree with it."""
+        return delivery_of(self.audio_mp3_b64)

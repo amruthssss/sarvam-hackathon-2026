@@ -4,6 +4,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -12,6 +13,7 @@ from fastapi import FastAPI
 
 from nativeguide.api import app as app_module
 from nativeguide.api.app import CANNED_DEMO_EXPLANATION, CANNED_DEMO_REPLY, create_app, get_app
+from nativeguide.api.schemas import ExplainResponse
 from nativeguide.config import ConfigError, Settings, load_settings
 from nativeguide.domain.guards import check_decision, mentions_secret, parse_decision
 from nativeguide.domain.labels import word_count
@@ -21,6 +23,7 @@ from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.port import SarvamError
 from nativeguide.services.language import clear_phrase_cache
 from nativeguide.services.sessions import SessionStore
+from nativeguide.services.steps import StepService
 
 TOKEN = "test-token-0123456789"
 AUTH = {"X-Demo-Token": TOKEN}
@@ -143,6 +146,7 @@ async def test_without_a_key_create_app_runs_in_fake_mode() -> None:
     assert step.json()["status"] == "task_done"
     # Fake audio bytes are not mp3 that a phone could play, so fake mode sends none.
     assert step.json()["audio_mp3_b64"] is None
+    assert step.json()["delivery"] == "text_only"
 
 
 async def test_fake_mode_explains_with_a_plain_canned_sentence_and_no_audio(
@@ -156,7 +160,11 @@ async def test_fake_mode_explains_with_a_plain_canned_sentence_and_no_audio(
             "/v1/explain", json={"session_id": session_id, "language": "en-IN", "screen": screen()}
         )
     assert response.status_code == 200
-    assert response.json() == {"text": CANNED_DEMO_EXPLANATION, "audio_mp3_b64": None}
+    assert response.json() == {
+        "text": CANNED_DEMO_EXPLANATION,
+        "audio_mp3_b64": None,
+        "delivery": "text_only",
+    }
     assert "speech_failed" not in caplog.text
 
 
@@ -273,6 +281,7 @@ async def test_prewarmed_phrases_are_served_from_the_cache() -> None:
             data={"request": step_request(session_id, screen={**screen(), "elements": []})},
         )
     assert response.json()["status"] == "cannot_see"
+    assert response.json()["delivery"] == "spoken"
     assert ("speak", "en-IN") not in live.calls[before:]
 
 
@@ -408,6 +417,7 @@ async def test_session_then_step_returns_next_step() -> None:
     assert body["instruction"] == "Tap Display."
     assert body["done_when"] == {"kind": "screen_changed", "value": ""}
     assert base64.b64decode(body["audio_mp3_b64"]).startswith(b"ID3")
+    assert body["delivery"] == "spoken"
     assert body["transcript"] is None
 
 
@@ -559,6 +569,7 @@ async def test_explain_returns_text_and_audio() -> None:
     body = response.json()
     assert body["text"] == "This is the settings screen. It has a Display item."
     assert base64.b64decode(body["audio_mp3_b64"]).startswith(b"ID3")
+    assert body["delivery"] == "spoken"
 
 
 async def test_explain_audio_is_null_when_speech_fails() -> None:
@@ -569,7 +580,66 @@ async def test_explain_audio_is_null_when_speech_fails() -> None:
             "/v1/explain", json={"session_id": session_id, "language": "en-IN", "screen": screen()}
         )
     assert response.status_code == 200
-    assert response.json() == {"text": "This is the settings screen.", "audio_mp3_b64": None}
+    assert response.json() == {
+        "text": "This is the settings screen.",
+        "audio_mp3_b64": None,
+        "delivery": "text_only",
+    }
+
+
+async def test_a_step_whose_speech_fails_is_text_only() -> None:
+    port = FailingSpeechLiveFake(chat_replies=[reply()])
+    async with running(create_app(settings(), port=port)) as client:
+        session_id = await new_session(client)
+        response = await client.post("/v1/step", data={"request": step_request(session_id)})
+    body = response.json()
+    assert response.status_code == 200
+    assert body["status"] == "next_step"
+    assert body["instruction"] == "Tap Display."
+    assert body["bounds"] == [0, 450, 1080, 600]
+    assert body["audio_mp3_b64"] is None
+    assert body["delivery"] == "text_only"
+
+
+class StalledSpeech(FakeSarvam):
+    async def speak(self, text: str, language: Language) -> bytes:
+        await asyncio.sleep(10)
+        return await super().speak(text, language)
+
+
+async def test_slow_speech_gives_text_only_responses_within_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module, "StepService", partial(StepService, tts_budget_s=0.6))
+    port = StalledSpeech(chat_replies=[reply(), "This is the settings screen."])
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    async with running(create_app(settings(), port=port)) as client:
+        session_id = await new_session(client)
+        step = await client.post("/v1/step", data={"request": step_request(session_id)})
+        again = await client.post("/v1/step", data={"request": step_request(session_id)})
+        explain = await client.post(
+            "/v1/explain", json={"session_id": session_id, "language": "en-IN", "screen": screen()}
+        )
+    assert loop.time() - start < 4
+    assert step.json()["status"] == "next_step"
+    assert step.json()["instruction"] == "Tap Display."
+    assert step.json()["delivery"] == "text_only"
+    assert step.json()["audio_mp3_b64"] is None
+    assert again.json() == step.json()
+    assert explain.json() == {
+        "text": "This is the settings screen.",
+        "audio_mp3_b64": None,
+        "delivery": "text_only",
+    }
+
+
+def test_explain_response_delivery_follows_the_audio() -> None:
+    assert ExplainResponse(text="x", audio_mp3_b64="SUQz").delivery == "spoken"
+    assert ExplainResponse(text="x", audio_mp3_b64=None).delivery == "text_only"
+    assert ExplainResponse.model_validate(
+        {"text": "x", "audio_mp3_b64": None, "delivery": "spoken"}
+    ).model_dump() == {"text": "x", "audio_mp3_b64": None, "delivery": "text_only"}
 
 
 # --- settings -------------------------------------------------------------------

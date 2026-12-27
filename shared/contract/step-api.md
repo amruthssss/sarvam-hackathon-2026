@@ -112,6 +112,7 @@ Response `200`: StepResponse
   "instruction": "<string>",
   "done_when": DoneWhen | null,
   "audio_mp3_b64": "<base64 or null>",
+  "delivery": "spoken" | "text_only",
   "transcript": "<string or null>"
 }
 ```
@@ -129,17 +130,18 @@ Rules:
 
 - `instruction` is in the requested language, at most 40 words, with no marker characters. On-screen labels it quotes match the snapshot's labels exactly, except that zero-width joiners (U+200C, U+200D) may differ; the phone may show them in bold.
 - Re-sending the same `step_id` for the same session returns the identical response without new work.
-- The server answers each `/v1/step` within about 30 s. On a client timeout or network error, retry with the SAME `step_id`; the server keeps working and replays the finished response.
+- The server answers each `/v1/step` within about 32 s; speech is skipped (`text_only`) rather than exceeding that. On a client timeout or network error, retry with the SAME `step_id`; the server keeps working and replays the finished response.
 - `transcript` is set only on the turn where audio was transcribed.
-- `audio_mp3_b64` may be `null` (fake mode, or speech synthesis failed); `instruction` is still set, so the phone can show it.
+- `delivery` is always present. `spoken`: `audio_mp3_b64` holds the instruction's audio; play it. `text_only`: there is no audio to play (fake mode, or speech synthesis failed, was too slow or had no time left); show `instruction` prominently instead. The step is otherwise identical: same `status`, `element_id`, `bounds`, `instruction`, `done_when` and `transcript`, and a retry with the same `step_id` replays it as `text_only`.
+- `audio_mp3_b64` is `null` exactly when `delivery` is `text_only`; `instruction` is always set, so the phone can show it.
 
 ### POST /v1/explain
 
 Request: `{ "session_id": "<string>", "language": "<language>", "screen": ScreenSnapshot }`
 
-Response `200`: `{ "text": "<2-3 sentences>", "audio_mp3_b64": "<base64 or null>" }`
+Response `200`: `{ "text": "<2-3 sentences>", "audio_mp3_b64": "<base64 or null>", "delivery": "spoken" | "text_only" }`
 
-`audio_mp3_b64` is `null` in fake mode or when speech synthesis failed; `text` is still set, so the phone has nothing to play but can show it.
+`delivery` has the same meaning as in StepResponse: `spoken` when `audio_mp3_b64` holds the audio of `text`; `text_only` when `audio_mp3_b64` is `null` (fake mode, or speech synthesis failed, was too slow or had no time left). With `text_only`, the phone shows `text` prominently and has no audio to play.
 
 ## Errors
 

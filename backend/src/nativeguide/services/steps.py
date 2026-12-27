@@ -1,6 +1,8 @@
 """One guidance step: screen policy, goal, planner with guards and one retry, language check
 and speech. Responses are cached by step_id so a retried request is replayed.
 
+Speech is bounded: if it is slow, fails or there is no time left, the same text goes alone.
+
 Sarvam failures degrade to a safe response; they never reach the client. Log records carry
 event keys, names and numbers only, never screen text, transcripts or instructions.
 """
@@ -53,9 +55,15 @@ PLANNER_ATTEMPTS = 2
 KEYTERM_LIMIT = 50
 MAX_EXPLAIN_WORDS = 60
 STEP_BUDGET_S = 28.0
-"""Each step answers within about this long; the phone gives up after 35 s."""
+"""Hearing, planning and language repair of a step finish within about this long."""
 REPAIR_MIN_S = 5.0
 """The language repair is skipped when less of the step budget than this remains."""
+TTS_BUDGET_S = 5.0
+"""Speech for one response gets at most this long; then the text goes without audio."""
+RESPONSE_DEADLINE_S = 32.0
+"""Each response, speech included, is ready within about this long; the phone waits 35 s."""
+TTS_MIN_S = 0.5
+"""Speech is not attempted when no more time than this is left for it."""
 
 _INVALID_REPLY = "Your previous reply was not valid JSON matching the schema. Reply with JSON only."
 
@@ -92,12 +100,15 @@ class StepService:
         denylist: frozenset[str],
         step_budget_s: float = STEP_BUDGET_S,
         clock: Callable[[], float] = time.monotonic,
+        tts_budget_s: float = TTS_BUDGET_S,
+        response_deadline_s: float = RESPONSE_DEADLINE_S,
     ) -> None:
         """Build `speech` over `TimedPort(raw_port)` and pass the raw port here, so each real
         TTS call is timed exactly once and speech cache hits are not timed at all.
 
-        `step_budget_s` bounds hearing, planning and language repair of one step, measured
-        by `clock` in seconds.
+        `step_budget_s` bounds hearing, planning and language repair of one step. Speech gets
+        at most `tts_budget_s`, and never runs past `response_deadline_s`. All are measured by
+        `clock` in seconds from the start of the step (or explanation).
         """
         self._port = TimedPort(port)
         self._sessions = sessions
@@ -105,6 +116,8 @@ class StepService:
         self._denylist = denylist
         self._step_budget_s = step_budget_s
         self._clock = clock
+        self._tts_budget_s = tts_budget_s
+        self._response_deadline_s = response_deadline_s
 
     async def handle(self, req: StepRequest, audio_wav: bytes | None) -> StepResponse:
         """Return the step for `req`; the same step_id gets the identical response."""
@@ -113,18 +126,23 @@ class StepService:
         async with session.lock:
             response = session.responses.get(req.step_id)
             if response is None:
-                response = await self._step(session, req, audio_wav)
+                started = self._clock()
+                response = await self._step(session, req, audio_wav, started)
+                # The one place a step gets its audio; without it, the same step is text only.
+                audio = await self._speak(response.instruction, req.language, started)
+                response = response.model_copy(update={"audio_mp3_b64": _b64(audio)})
                 session.responses[req.step_id] = response
             return response
 
     async def explain(
         self, session_id: str, language: Language, screen: ScreenSnapshot
     ) -> tuple[str, bytes | None]:
-        """Describe the screen in 2-3 sentences: the text and its mp3 (None if TTS failed)."""
+        """Describe the screen in 2-3 sentences: the text and its mp3 (None without speech)."""
+        started = self._clock()
         session = self._session(session_id)
         async with session.lock:
             text = await self._explanation(screen, language)
-            return text, await self._speak(text, language)
+            return text, await self._speak(text, language, started)
 
     def _session(self, session_id: str) -> Session:
         session = self._sessions.get(session_id)
@@ -133,9 +151,10 @@ class StepService:
         return session
 
     async def _step(
-        self, session: Session, req: StepRequest, audio_wav: bytes | None
+        self, session: Session, req: StepRequest, audio_wav: bytes | None, started: float
     ) -> StepResponse:
-        deadline = self._clock() + self._step_budget_s
+        """The step's response, without audio yet."""
+        deadline = started + self._step_budget_s
         # Only the response right after the planner's question may be answered by speech.
         awaiting_answer, session.awaiting_answer = session.awaiting_answer, False
         action = classify_screen(req.screen, self._denylist)
@@ -277,7 +296,6 @@ class StepService:
         if text is None:
             self._advance(session, Event.need_help)
             return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
-        audio = _b64(await self._speak(text, req.language))
         if decision.status != "next_step":  # the planner's own need_user or cannot_see
             self._advance(session, Event.need_help)
             if decision.status == "need_user":  # its question; the answer comes next turn
@@ -287,7 +305,6 @@ class StepService:
                 status=StepStatus(decision.status),
                 step_id=req.step_id,
                 instruction=text,
-                audio_mp3_b64=audio,
             )
         self._advance(session, Event.plan_ready)
         session.history.append(text)
@@ -299,7 +316,6 @@ class StepService:
             bounds=None if element is None else element.bounds,
             instruction=text,
             done_when=decision.done_when,
-            audio_mp3_b64=audio,
         )
 
     async def _spoken_instruction(
@@ -343,7 +359,6 @@ class StepService:
             bounds=bounds,
             instruction=text,
             done_when=done_when,
-            audio_mp3_b64=_b64(await self._speak(text, req.language)),
         )
 
     async def _explanation(self, screen: ScreenSnapshot, language: Language) -> str:
@@ -368,12 +383,25 @@ class StepService:
             return await localised_phrase(PhraseKey.NEED_USER, language, self._port)
         return _clean(text)
 
-    async def _speak(self, text: str, language: Language) -> bytes | None:
+    async def _speak(self, text: str, language: Language, started: float) -> bytes | None:
+        """mp3 for `text`, or None if speech failed, was too slow or had no time left.
+
+        Bounded by the TTS budget and the response deadline. A timed-out call is cancelled, so
+        nothing from it is cached, and it is never retried.
+        """
+        elapsed = self._clock() - started
+        bound = min(self._tts_budget_s, self._response_deadline_s - elapsed)
+        if bound <= TTS_MIN_S:
+            _log.warning("speech_skipped language=%s", language.value)
+            return None
         try:
-            return await self._speech.speak(text, language)
+            async with asyncio.timeout(bound):
+                return await self._speech.speak(text, language)
+        except TimeoutError:
+            _log.warning("speech_timed_out language=%s", language.value)
         except SarvamError:
             _log.warning("speech_failed language=%s", language.value)
-            return None
+        return None
 
     def _advance(self, session: Session, *events: Event) -> None:
         """Apply events in order; an illegal one is logged and stops the chain."""

@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from nativeguide.domain.models import Language
@@ -74,3 +76,30 @@ async def test_error_propagates_and_is_not_cached() -> None:
         await speech.speak("Tap Display", Language.EN)
 
     assert await speech.speak("Tap Display", Language.EN) == b"ID3fake:Tap Display"
+
+
+class StallingPort(FakeSarvam):
+    """Speech stalls while `stalled` is set, as a hung TTS call would."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.stalled = True
+
+    async def speak(self, text: str, language: Language) -> bytes:
+        if self.stalled:
+            await asyncio.sleep(10)
+        return await super().speak(text, language)
+
+
+async def test_speech_cut_off_by_a_timeout_is_not_cached() -> None:
+    port = StallingPort()
+    speech = SpeechService(port)
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await speech.speak("Tap Display", Language.EN)
+    port.stalled = False
+
+    assert await speech.speak("Tap Display", Language.EN) == b"ID3fake:Tap Display"
+    assert await speech.speak("Tap Display", Language.EN) == b"ID3fake:Tap Display"
+    assert port.calls == [("speak", "en-IN")]

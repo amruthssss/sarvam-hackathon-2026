@@ -6,5 +6,6 @@
   "instruction": "Display ಮೇಲೆ ಒತ್ತಿ.",
   "done_when": {"kind": "text_visible", "value": "Font size"},
   "audio_mp3_b64": "<base64>",
+  "delivery": "spoken",
   "transcript": "ನನಗೆ ದೊಡ್ಡ ಅಕ್ಷರ ಬೇಕು"
 }
