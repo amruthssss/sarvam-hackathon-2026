@@ -86,4 +86,15 @@ class VerificationPolicyTest {
     fun visibleTextCompletesAStepAcrossApps() {
         assertEquals(Verdict.DONE, verdict(fontSize, screen("Font size", "com.example.other"), 1_000))
     }
+
+    /** R6 */
+    @Test
+    fun screenChangedWaitsOutAnEmptyRead() {
+        val changed = DoneWhen(DoneWhenKind.SCREEN_CHANGED)
+        val empty = step.copy(title = null, elements = emptyList())
+        assertEquals(Verdict.KEEP_WAITING, verdict(changed, empty, 10_000))
+        assertEquals(Verdict.NOT_DONE, verdict(changed, empty, 45_000))
+        assertEquals(Verdict.KEEP_WAITING, verdict(changed, empty.copy(packageName = "com.example.other"), 10_000))
+        assertEquals(Verdict.KEEP_WAITING, verdict(null, empty, 10_000))
+    }
 }

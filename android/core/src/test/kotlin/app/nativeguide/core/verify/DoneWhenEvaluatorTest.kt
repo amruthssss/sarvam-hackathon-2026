@@ -119,4 +119,16 @@ class DoneWhenEvaluatorTest {
 
         assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", otherApp, step, "e1"))
     }
+
+    /** R6: a null root, a secure window or a loading frame reads as empty. */
+    @Test
+    fun screenChangedNeedsANonEmptyRead() {
+        val step = screen(element("e1", "Wi-Fi"))
+
+        assertFalse(isDone(DoneWhenKind.SCREEN_CHANGED, "", screen(), step), "same app")
+        assertFalse(
+            isDone(DoneWhenKind.SCREEN_CHANGED, "", screen(packageName = "com.example.other", title = null), step),
+            "app switch",
+        )
+    }
 }

@@ -27,9 +27,10 @@ object DoneWhenEvaluator {
      * [targetElementId] is the step's element in [stepSnapshot]; only `toggle_state` needs it.
      * A blank label names no element, so a condition that rests on one is never met.
      *
-     * `element_gone` and `toggle_state` are only read from the app the step was given in, and
-     * `element_gone` only from a screen with elements: leaving the app, or an empty read (loading
-     * or a secure window), is no proof. `text_visible` and `screen_changed` hold across apps.
+     * An empty read (no root, a secure window or a loading frame) is no proof of anything, so
+     * `element_gone` and `screen_changed` need a screen with elements. `element_gone` and
+     * `toggle_state` are also only read from the app the step was given in, since leaving it
+     * proves nothing; `text_visible` and `screen_changed` hold across apps.
      */
     fun isDone(
         doneWhen: DoneWhen,
@@ -44,7 +45,8 @@ object DoneWhenEvaluator {
             DoneWhenKind.ELEMENT_GONE ->
                 sameApp && current.elements.isNotEmpty() && isLabel(doneWhen.value) &&
                     current.elements.none { Labels.matches(it.label, doneWhen.value) }
-            DoneWhenKind.SCREEN_CHANGED -> signature(current) != signature(stepSnapshot)
+            DoneWhenKind.SCREEN_CHANGED ->
+                current.elements.isNotEmpty() && signature(current) != signature(stepSnapshot)
             DoneWhenKind.TOGGLE_STATE -> {
                 // Element ids are renumbered on every read, so the target is found again by its label.
                 val target = stepSnapshot.elements.firstOrNull { it.id == targetElementId }?.label
