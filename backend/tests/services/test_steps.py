@@ -656,6 +656,99 @@ async def test_policy_short_circuit_leaves_state_unchanged() -> None:
     assert session.state is SessionState.SPEAKING
 
 
+# --- handle: a secret in the first spoken goal ---------------------------------
+
+SECRET_GOALS = [
+    ("my OTP is 1234", Language.EN),
+    ("the password is sunflower", Language.EN),
+    ("मेरा ओटीपी 4 5 6 7 है", Language.HI),
+    ("पिन बताओ", Language.HI),
+    ("ನನ್ನ ಪಿನ್ \u0ce7\u0ce8\u0ce9\u0cea", Language.KN),  # Kannada digits
+    ("ಓಟಿಪಿ 9 8 7 6", Language.KN),
+    ("\u0967\u0968\u0969\u096a", Language.HI),  # Devanagari digits
+    ("wifi password ಹೇಳು 12-34", Language.KN),
+    ("मेरा code 5678 hai", Language.HI),
+    ("O\u200bT\u200bP 1234", Language.EN),
+    ("\uff2f\uff34\uff30", Language.EN),  # fullwidth OTP
+]
+ORDINARY_GOALS = [
+    ("turn on wifi", Language.EN),
+    ("वाईफाई चालू करो", Language.HI),
+    ("ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡು", Language.KN),
+    ("open settings", Language.EN),
+]
+
+
+class TranscriptsFake(RecordingFake):
+    """RecordingFake that hears each of `transcripts` in turn."""
+
+    def __init__(self, chat_replies: list[str], transcripts: list[str]) -> None:
+        super().__init__(chat_replies)
+        self.transcripts = list(transcripts)
+
+    async def transcribe(self, audio_wav: bytes, language: Language, keyterms: list[str]) -> str:
+        await super().transcribe(audio_wav, language, keyterms)
+        return self.transcripts.pop(0)
+
+
+@pytest.mark.parametrize(("goal", "language"), SECRET_GOALS)
+async def test_a_first_spoken_goal_holding_a_secret_is_withheld(
+    goal: str, language: Language, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    port = RecordingFake([reply()], transcript=goal)
+    service, session = make(port, goal=None, language=language)
+
+    response = await service.handle(request(session, language=language), WAV)
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == phrase(PhraseKey.GOAL_WITHHELD, language)
+    assert response.transcript is None
+    assert session.goal is None
+    assert session.state is SessionState.IDLE
+    assert session.history == []
+    assert not session.awaiting_answer
+    assert chat_calls(port) == []
+    assert port.messages == []
+    assert not [call for call in port.calls if call[0] in ("translate", "identify_language")]
+    assert goal not in response.model_dump_json()
+    assert goal not in caplog.text
+    assert all(goal not in str(r.__dict__) for r in caplog.records)
+    assert any(r.getMessage() == "goal_withheld" for r in caplog.records)
+    assert await service.handle(request(session, language=language), WAV) == response
+
+
+@pytest.mark.parametrize(("goal", "language"), ORDINARY_GOALS)
+async def test_an_ordinary_first_spoken_goal_is_kept_and_planned(
+    goal: str, language: Language
+) -> None:
+    port = RecordingFake([reply()], transcript=goal)
+    service, session = make(port, goal=None, language=language)
+
+    response = await service.handle(request(session, language=language), WAV)
+
+    assert response.status is StepStatus.next_step
+    assert response.transcript == goal
+    assert session.goal == goal
+    assert len(chat_calls(port)) == 1
+    assert goal in port.messages[0][-1]["content"]
+
+
+async def test_after_a_withheld_goal_the_next_spoken_goal_is_the_first_again() -> None:
+    port = TranscriptsFake([reply()], transcripts=["my OTP is 1234", TRANSCRIPT])
+    service, session = make(port, goal=None)
+    withheld = await service.handle(request(session, step_id="s1"), WAV)
+
+    response = await service.handle(request(session, step_id="s2"), WAV)
+
+    assert withheld.instruction == ENGLISH[PhraseKey.GOAL_WITHHELD]
+    assert response.status is StepStatus.next_step
+    assert response.transcript == TRANSCRIPT
+    assert session.goal == TRANSCRIPT
+    assert len(chat_calls(port)) == 1
+    assert all("1234" not in m["content"] for ms in port.messages for m in ms)
+
+
 # --- handle: replay, sessions and state -----------------------------------------
 
 

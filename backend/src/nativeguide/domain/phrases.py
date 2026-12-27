@@ -12,6 +12,7 @@ class PhraseKey(StrEnum):
     NEED_USER = "need_user"
     WELL_DONE = "well_done"
     TASK_DONE = "task_done"
+    GOAL_WITHHELD = "goal_withheld"
 
 
 ENGLISH: dict[PhraseKey, str] = {
@@ -24,6 +25,9 @@ ENGLISH: dict[PhraseKey, str] = {
     PhraseKey.NEED_USER: ("I'm not sure about the next step. Can you tell me what you see?"),
     PhraseKey.WELL_DONE: "Well done.",
     PhraseKey.TASK_DONE: "All done. Well done!",
+    PhraseKey.GOAL_WITHHELD: (
+        "For your safety, I did not keep that. Please say only what you want to do."
+    ),
 }
 """Source texts. Untested languages are translated from these."""
 
@@ -37,6 +41,9 @@ _KANNADA: dict[PhraseKey, str] = {
     PhraseKey.NEED_USER: ("ಮುಂದೆ ಏನು ಮಾಡಬೇಕು ಎಂದು ನನಗೆ ಖಚಿತವಿಲ್ಲ. ನಿಮಗೆ ಏನು ಕಾಣಿಸುತ್ತಿದೆ ಎಂದು ಹೇಳುತ್ತೀರಾ?"),
     PhraseKey.WELL_DONE: "ತುಂಬಾ ಚೆನ್ನಾಗಿ ಮಾಡಿದಿರಿ.",
     PhraseKey.TASK_DONE: "ಎಲ್ಲಾ ಮುಗಿಯಿತು. ತುಂಬಾ ಚೆನ್ನಾಗಿ ಮಾಡಿದಿರಿ!",
+    PhraseKey.GOAL_WITHHELD: (
+        "ನಿಮ್ಮ ಸುರಕ್ಷತೆಗಾಗಿ ನಾನು ಅದನ್ನು ಇಟ್ಟುಕೊಂಡಿಲ್ಲ. ದಯವಿಟ್ಟು ನೀವು ಏನು ಮಾಡಬೇಕು ಎಂಬುದನ್ನು ಮಾತ್ರ ಹೇಳಿ."
+    ),
 }
 
 # translation: unreviewed
@@ -53,6 +60,9 @@ _HINDI: dict[PhraseKey, str] = {
     ),
     PhraseKey.WELL_DONE: "बहुत बढ़िया।",
     PhraseKey.TASK_DONE: "सब हो गया। बहुत बढ़िया!",
+    PhraseKey.GOAL_WITHHELD: (
+        "आपकी सुरक्षा के लिए मैंने वह नहीं रखा। कृपया सिर्फ़ बताइए कि आप क्या करना चाहते हैं।"
+    ),
 }
 
 _FIXED: dict[Language, dict[PhraseKey, str]] = {

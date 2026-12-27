@@ -246,7 +246,7 @@ async def test_a_configured_key_builds_the_http_adapter_and_closes_it_on_shutdow
     assert http.base_url == "https://sarvam.example"
     assert http.speaker == "anushka"
     assert http.schema_mode == "json_object"
-    assert http.speaks == 18
+    assert http.speaks == 21
     assert http.closed
 
 
@@ -259,7 +259,7 @@ async def test_startup_prewarms_fixed_phrases_in_live_mode_only() -> None:
     async with running(app):
         await app.state.prewarm
     speaks = [call for call in live.calls if call[0] == "speak"]
-    assert len(speaks) == len(PhraseKey) * len(TESTED) == 18
+    assert len(speaks) == len(PhraseKey) * len(TESTED) == 21
     assert sorted(set(speaks)) == sorted(("speak", lang.value) for lang in TESTED)
 
     fake = FakeSarvam(chat_replies=[])
@@ -296,7 +296,7 @@ async def test_a_prewarm_failure_is_logged_and_does_not_stop_startup(
         await app.state.prewarm
     assert response.status_code == 200
     failures = [r for r in caplog.records if r.getMessage().startswith("prewarm_failed")]
-    assert len(failures) == 18
+    assert len(failures) == 21
     assert "All done" not in caplog.text
 
 
@@ -339,7 +339,7 @@ async def test_prewarm_runs_at_most_three_syntheses_at_once() -> None:
     async with running(app):
         await app.state.prewarm
     assert port.most_active == 3
-    assert len([call for call in port.calls if call[0] == "speak"]) == 18
+    assert len([call for call in port.calls if call[0] == "speak"]) == 21
 
 
 async def test_prewarm_stops_at_its_time_cap(
@@ -447,6 +447,23 @@ async def test_a_step_with_audio_sets_the_transcript() -> None:
     assert response.status_code == 200
     assert response.json()["transcript"] == TRANSCRIPT
     assert response.json()["status"] == "next_step"
+
+
+async def test_a_spoken_goal_holding_a_secret_is_not_kept_or_echoed() -> None:
+    port = FakeSarvam(chat_replies=[reply()], transcript="my OTP is 4 8 1 5")
+    async with running(create_app(settings(), port=port)) as client:
+        session_id = await new_session(client, goal_text=None)
+        response = await client.post(
+            "/v1/step",
+            data={"request": step_request(session_id)},
+            files={"audio": ("speech.wav", WAV, "audio/wav")},
+        )
+    body = response.json()
+    assert response.status_code == 200
+    assert body["status"] == "need_user"
+    assert body["transcript"] is None
+    assert "4 8 1 5" not in response.text
+    assert not [call for call in port.calls if call[0] == "chat"]
 
 
 async def test_audio_at_the_limit_is_accepted() -> None:

@@ -121,7 +121,7 @@ Response `200`: StepResponse
 | --- | --- | --- |
 | `next_step` | One action for the user. `element_id`, `bounds` and `done_when` are set | Speak, highlight `bounds`, wait, verify `done_when` |
 | `task_done` | The goal is reached | Speak, end the session |
-| `need_user` | The backend could not produce a safe step (no goal yet, or the planner failed twice) | Speak, ask the user to repeat or rephrase |
+| `need_user` | The backend could not produce a safe step (no goal yet, or the planner failed twice). A spoken goal that looks like it contains a secret (an OTP, PIN, password or code, or four or more digits in a row) is not kept or echoed (`transcript` is `null`); the instruction asks the user to say only the task, and their next spoken turn is again taken as the goal | Speak, ask the user to repeat or rephrase |
 | `user_input` | A password field has focus. The user must type it themselves. `bounds` is the field; `done_when.kind` is `screen_changed` | Speak, highlight the field, wait for the screen to change. Never read the field |
 | `cannot_see` | No usable elements on screen (e.g. loading) | Speak, wait, retry with a new snapshot |
 | `refused` | Sensitive app (banking or payments). No guidance is given | Speak, end the session |

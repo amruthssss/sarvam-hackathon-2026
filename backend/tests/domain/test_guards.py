@@ -162,6 +162,57 @@ def test_an_ordinary_answer_does_not_reveal_a_secret(answer: str) -> None:
     assert not may_reveal_secret(answer)
 
 
+SECRET_GOALS = [
+    "my OTP is 1234",
+    "the password is sunflower",
+    "मेरा ओटीपी 4 5 6 7 है",
+    "पिन बताओ",
+    "ನನ್ನ ಪಿನ್ \u0ce7\u0ce8\u0ce9\u0cea",  # Kannada digits
+    "ಓಟಿಪಿ 9 8 7 6",
+    "\u0967\u0968\u0969\u096a",  # Devanagari digits
+    "wifi password ಹೇಳು 12-34",
+    "मेरा code 5678 hai",
+    "O\u200bT\u200bP 1234",
+    "\uff2f\uff34\uff30",  # fullwidth OTP
+]
+ORDINARY_GOALS = ["turn on wifi", "वाईफाई चालू करो", "ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡು", "open settings"]
+
+
+@pytest.mark.parametrize("goal", SECRET_GOALS)
+def test_a_goal_holding_a_secret_may_reveal_it(goal: str) -> None:
+    assert may_reveal_secret(goal)
+
+
+@pytest.mark.parametrize("goal", ORDINARY_GOALS)
+def test_an_ordinary_goal_does_not_reveal_a_secret(goal: str) -> None:
+    assert not may_reveal_secret(goal)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tell me the O\u200bT\u200bP",  # zero-width space
+        "Say your P\u2060I\u2060N",  # word joiner
+        "Enter the OT\ufeffP",  # byte order mark
+        "type your pass\u00adword",  # soft hyphen
+        "Say the \uff2f\uff34\uff30",  # fullwidth letters
+        "Say the \uff30\uff29\uff2e",  # fullwidth PIN
+        "ಓ\u200cಟಿಪಿ ಹೇಳಿ",  # zero-width non-joiner inside the Kannada term
+        "अपना पि\u200bन बताइए",  # zero-width space inside the Hindi term
+        "ನಿಮ್ಮ ಕೋ\u00adಡ್ ಹೇಳಿ",  # soft hyphen inside the Kannada term
+    ],
+)
+def test_format_characters_and_compatibility_forms_cannot_hide_a_secret(text: str) -> None:
+    assert mentions_secret(text)
+    assert may_reveal_secret(text)
+    assert check_decision(decision(text), snapshot()) == [GuardFailure.sensitive_request]
+
+
+@pytest.mark.parametrize("text", ["1\u200b2\u200b3\u200b4", "\uff11\uff12\uff13\uff14"])
+def test_format_characters_cannot_hide_four_digits(text: str) -> None:
+    assert may_reveal_secret(text)
+
+
 def test_quoting_an_on_screen_password_label_is_not_a_secret_request() -> None:
     result = check_decision(decision("⟦Password⟧ ಮೇಲೆ ಒತ್ತಿ"), snapshot("Password"))
 

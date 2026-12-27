@@ -2,6 +2,7 @@ import unicodedata
 
 import pytest
 
+from nativeguide.domain.guards import mentions_secret
 from nativeguide.domain.models import Language
 from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
 
@@ -22,6 +23,9 @@ def test_english_source_texts() -> None:
         PhraseKey.NEED_USER: ("I'm not sure about the next step. Can you tell me what you see?"),
         PhraseKey.WELL_DONE: "Well done.",
         PhraseKey.TASK_DONE: "All done. Well done!",
+        PhraseKey.GOAL_WITHHELD: (
+            "For your safety, I did not keep that. Please say only what you want to do."
+        ),
     }
 
 
@@ -57,3 +61,20 @@ def test_phrase_is_speakable(key: PhraseKey, language: Language) -> None:
 @pytest.mark.parametrize("language", UNTESTED)
 def test_untested_language_has_no_fixed_phrase(key: PhraseKey, language: Language) -> None:
     assert phrase(key, language) is None
+
+
+def test_goal_withheld_translations() -> None:
+    assert phrase(PhraseKey.GOAL_WITHHELD, Language.HI) == (
+        "आपकी सुरक्षा के लिए मैंने वह नहीं रखा। कृपया सिर्फ़ बताइए कि आप क्या करना चाहते हैं।"
+    )
+    assert phrase(PhraseKey.GOAL_WITHHELD, Language.KN) == (
+        "ನಿಮ್ಮ ಸುರಕ್ಷತೆಗಾಗಿ ನಾನು ಅದನ್ನು ಇಟ್ಟುಕೊಂಡಿಲ್ಲ. ದಯವಿಟ್ಟು ನೀವು ಏನು ಮಾಡಬೇಕು ಎಂಬುದನ್ನು ಮಾತ್ರ ಹೇಳಿ."
+    )
+
+
+@pytest.mark.parametrize("key", PhraseKey)
+@pytest.mark.parametrize("language", TESTED)
+def test_no_fixed_phrase_names_a_secret(key: PhraseKey, language: Language) -> None:
+    text = phrase(key, language)
+    assert text is not None
+    assert not mentions_secret(text)

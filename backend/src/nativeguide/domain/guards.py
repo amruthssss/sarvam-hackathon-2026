@@ -1,6 +1,7 @@
 """Checks that reject a planner decision before it is spoken to the user."""
 
 import re
+import unicodedata
 from collections.abc import Iterable
 from enum import StrEnum
 
@@ -15,8 +16,8 @@ _LATIN_SECRETS = re.compile(
     r"\b(?:otps?|pins?|mpins?|passwords?|passcodes?|cvvs?|codes?|security\s+key|network\s+key)\b",
     re.IGNORECASE | re.ASCII,
 )
-# Spelled without zero-width (non-)joiners, which are removed before matching.
-_INDIC_SECRETS = (
+# Matched after the same normalisation as the text (see _normalised).
+_INDIC_TERMS = (
     "पासवर्ड",
     "पिन",
     "ಪಾಸ್ವರ್ಡ್",
@@ -31,7 +32,7 @@ _INDIC_SECRETS = (
     "ಕೋಡ್",
     "ಪಾಸ್ಕೋಡ್",
 )
-# Zero-width (non-)joiners are optional in Indic spelling, so they are ignored.
+# Zero-width (non-)joiners are optional in Indic spelling, so labels match without them.
 _JOINERS = str.maketrans("", "", "\u200c\u200d")
 # Four digits in a row, in any script, optionally separated by a space or hyphen: "5 6 7 8".
 _DIGIT_RUN = re.compile(r"\d(?:[\s-]?\d){3}")
@@ -45,18 +46,35 @@ class GuardFailure(StrEnum):
     empty_instruction = "empty_instruction"
 
 
+def _normalised(text: str) -> str:
+    """NFKC without format characters (category Cf: zero-width spaces and joiners, word
+    joiners, soft hyphens, byte order marks), so a fullwidth "OTP", or one split by a
+    zero-width space, reads as "OTP".
+    """
+    folded = unicodedata.normalize("NFKC", text)
+    return "".join(char for char in folded if unicodedata.category(char) != "Cf")
+
+
+_INDIC_SECRETS = tuple(_normalised(term) for term in _INDIC_TERMS)
+
+
+def _names_secret(normalised: str) -> bool:
+    return bool(_LATIN_SECRETS.search(normalised)) or any(
+        term in normalised for term in _INDIC_SECRETS
+    )
+
+
 def mentions_secret(text: str) -> bool:
     """True if `text` names a secret such as an OTP, PIN, password or code.
 
     Quoted on-screen labels are masked: "tap ⟦Password⟧" points at a field, it asks for nothing.
     """
-    unquoted = mask_labels(text)[0].translate(_JOINERS)
-    return bool(_LATIN_SECRETS.search(unquoted)) or any(term in unquoted for term in _INDIC_SECRETS)
+    return _names_secret(mask_labels(_normalised(text))[0])
 
 
 def may_reveal_secret(answer: str) -> bool:
-    """True if a spoken answer names a secret or holds four or more digits in a row."""
-    return mentions_secret(answer) or bool(_DIGIT_RUN.search(answer))
+    """True if spoken words name a secret or hold four or more digits in a row."""
+    return mentions_secret(answer) or bool(_DIGIT_RUN.search(_normalised(answer)))
 
 
 def _joinerless(labels: Iterable[str]) -> set[str]:

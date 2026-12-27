@@ -175,16 +175,25 @@ class StepService:
             result_event = _RESULT_EVENTS[req.last_step.result]
             self._advance(session, Event.speech_done, Event.user_acted, result_event)
         transcript = None
+        heard_goal: str | None = None  # the first spoken goal, not yet checked
         answer = ""
         try:
             async with asyncio.timeout(self._remaining(deadline)):
                 if audio_wav is not None and session.goal is None:
-                    transcript = await self._transcribe(session, req, audio_wav)
+                    self._advance(session, Event.start_listening)
+                    heard_goal = await self._hear(req, audio_wav)
                 elif audio_wav is not None and awaiting_answer:
                     # The user's spoken answer to the planner's question; blank is ignored.
                     answer = await self._hear(req, audio_wav)
         except TimeoutError:
             return await self._out_of_time(session, req)
+        if heard_goal is not None:
+            if may_reveal_secret(heard_goal):
+                # Never stored, sent to the planner or echoed back; the next goal is the first.
+                _log.warning("goal_withheld")
+                self._advance(session, Event.stop)
+                return await self._fixed(req, PhraseKey.GOAL_WITHHELD, StepStatus.need_user)
+            transcript = self._set_goal(session, heard_goal)
         if may_reveal_secret(answer):
             # Never stored, sent to the planner or echoed back.
             _log.warning("answer_withheld")
@@ -218,10 +227,8 @@ class StepService:
             self._advance(session, Event.need_help)
         return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
 
-    async def _transcribe(self, session: Session, req: StepRequest, audio_wav: bytes) -> str | None:
-        """Set the session goal from speech; None (back to IDLE) if nothing usable was heard."""
-        self._advance(session, Event.start_listening)
-        transcript = await self._hear(req, audio_wav)
+    def _set_goal(self, session: Session, transcript: str) -> str | None:
+        """Set the session goal from a checked transcript; None (back to IDLE) if it is blank."""
         if not transcript:
             self._advance(session, Event.stop)
             return None
