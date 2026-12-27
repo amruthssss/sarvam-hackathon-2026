@@ -1,0 +1,368 @@
+import base64
+import json
+import traceback
+from collections.abc import AsyncIterator, Awaitable, Callable
+from email.message import Message
+from email.parser import BytesParser
+from email.policy import HTTP
+from typing import Any
+
+import httpx
+import pytest
+import respx
+
+from nativeguide.domain.models import Language
+from nativeguide.sarvam.http import SarvamHttp
+from nativeguide.sarvam.port import SarvamError, SarvamPort
+
+KEY = "test-key-not-real"
+BASE = "https://api.sarvam.ai"
+SECRET_BODY = "distinctive-response-body-7f3a"
+SECRET_INPUT = "distinctive-request-text-91bc"
+MESSAGES = [{"role": "user", "content": SECRET_INPUT}]
+SCHEMA: dict[str, object] = {"type": "object", "properties": {"a": {"type": "string"}}}
+
+Call = Callable[[SarvamHttp], Awaitable[object]]
+
+# name, path, timeout in seconds, call, a successful response body
+OPERATIONS: list[tuple[str, str, float, Call, dict[str, Any]]] = [
+    (
+        "transcribe",
+        "/speech-to-text",
+        20.0,
+        lambda s: s.transcribe(b"RIFFwav", Language.KN, ["UPI"]),
+        {"transcript": "hello"},
+    ),
+    (
+        "chat",
+        "/v2/chat/completions",
+        30.0,
+        lambda s: s.chat(MESSAGES, None),
+        {"choices": [{"message": {"content": "reply"}}]},
+    ),
+    (
+        "identify_language",
+        "/text-lid",
+        10.0,
+        lambda s: s.identify_language(SECRET_INPUT),
+        {"language_code": "kn-IN"},
+    ),
+    (
+        "translate",
+        "/translate",
+        10.0,
+        lambda s: s.translate(SECRET_INPUT, Language.HI),
+        {"translated_text": "namaste"},
+    ),
+    (
+        "speak",
+        "/text-to-speech",
+        15.0,
+        lambda s: s.speak(SECRET_INPUT, Language.EN),
+        {"audios": [base64.b64encode(b"ID3mp3").decode()]},
+    ),
+]
+EXPECTED_RESULTS = ["hello", "reply", "kn-IN", "namaste", b"ID3mp3"]
+OPERATION_IDS = [operation[0] for operation in OPERATIONS]
+
+
+@pytest.fixture
+async def sarvam() -> AsyncIterator[SarvamHttp]:
+    adapter = SarvamHttp(KEY)
+    yield adapter
+    await adapter.aclose()
+
+
+@pytest.fixture
+def api() -> Any:
+    with respx.mock(base_url=BASE) as router:
+        yield router
+
+
+def sent_json(route: respx.Route) -> Any:
+    return json.loads(route.calls.last.request.content)
+
+
+def sent_parts(route: respx.Route) -> list[Message]:
+    request = route.calls.last.request
+    head = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
+    message = BytesParser(policy=HTTP).parsebytes(head + request.read())
+    return list(message.iter_parts())  # type: ignore[attr-defined]
+
+
+def fields(parts: list[Message], name: str) -> list[str]:
+    return [
+        part.get_payload(decode=True).decode()  # type: ignore[union-attr]
+        for part in parts
+        if part.get_param("name", header="content-disposition") == name
+    ]
+
+
+def assert_safe(error: SarvamError) -> None:
+    text = "".join(traceback.format_exception(error))
+    for secret in (KEY, SECRET_BODY, SECRET_INPUT):
+        assert secret not in text
+        assert secret not in repr(error)
+    assert error.__cause__ is None
+    assert error.__context__ is None
+
+
+def test_implements_the_port() -> None:
+    assert isinstance(SarvamHttp(KEY), SarvamPort)
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    list(zip(OPERATIONS, EXPECTED_RESULTS, strict=True)),
+    ids=OPERATION_IDS,
+)
+async def test_path_key_timeout_and_parsed_result(
+    sarvam: SarvamHttp,
+    api: respx.Router,
+    operation: tuple[str, str, float, Call, dict[str, Any]],
+    expected: object,
+) -> None:
+    _, path, seconds, call, body = operation
+    route = api.post(path).respond(json=body)
+
+    assert await call(sarvam) == expected
+
+    request = route.calls.last.request
+    assert request.headers["api-subscription-key"] == KEY
+    assert request.extensions["timeout"] == dict.fromkeys(
+        ("connect", "read", "write", "pool"), seconds
+    )
+
+
+async def test_transcribe_sends_multipart_fields(sarvam: SarvamHttp, api: respx.Router) -> None:
+    route = api.post("/speech-to-text").respond(json={"transcript": "hello"})
+
+    await sarvam.transcribe(b"RIFFwav", Language.KN, ["UPI", "Pay now"])
+
+    parts = sent_parts(route)
+    assert fields(parts, "model") == ["saaras:v4"]
+    assert fields(parts, "mode") == ["codemix"]
+    assert fields(parts, "language_code") == ["kn-IN"]
+    assert fields(parts, "keyterms") == ["UPI", "Pay now"]
+    assert fields(parts, "file") == ["RIFFwav"]
+
+
+@pytest.mark.parametrize(("given", "sent"), [(0, 0), (50, 50), (60, 50)])
+async def test_transcribe_sends_at_most_50_keyterms(
+    sarvam: SarvamHttp, api: respx.Router, given: int, sent: int
+) -> None:
+    route = api.post("/speech-to-text").respond(json={"transcript": "hello"})
+
+    await sarvam.transcribe(b"RIFFwav", Language.EN, [f"term{i}" for i in range(given)])
+
+    assert fields(sent_parts(route), "keyterms") == [f"term{i}" for i in range(sent)]
+
+
+@pytest.mark.parametrize(
+    ("schema_mode", "schema", "response_format"),
+    [
+        (
+            "json_schema",
+            SCHEMA,
+            {
+                "type": "json_schema",
+                "json_schema": {"name": "step", "strict": True, "schema": SCHEMA},
+            },
+        ),
+        ("json_object", SCHEMA, {"type": "json_object"}),
+        ("json_schema", None, None),
+        ("json_object", None, None),
+    ],
+)
+async def test_chat_sends_the_request(
+    api: respx.Router,
+    schema_mode: Any,
+    schema: dict[str, object] | None,
+    response_format: dict[str, object] | None,
+) -> None:
+    route = api.post("/v2/chat/completions").respond(
+        json={"choices": [{"message": {"content": "reply"}}]}
+    )
+    adapter = SarvamHttp(KEY, schema_mode=schema_mode)
+
+    await adapter.chat(MESSAGES, schema)
+    await adapter.aclose()
+
+    expected: dict[str, object] = {
+        "model": "sarvam-105b",
+        "reasoning_effort": "low",
+        "max_tokens": 1024,
+        "messages": MESSAGES,
+    }
+    if response_format is not None:
+        expected["response_format"] = response_format
+    assert sent_json(route) == expected
+
+
+async def test_identify_language_truncates_to_1000_characters(
+    sarvam: SarvamHttp, api: respx.Router
+) -> None:
+    route = api.post("/text-lid").respond(json={"language_code": "en-IN"})
+
+    await sarvam.identify_language("a" * 1500)
+
+    assert sent_json(route) == {"input": "a" * 1000}
+
+
+async def test_translate_sends_the_request(sarvam: SarvamHttp, api: respx.Router) -> None:
+    route = api.post("/translate").respond(json={"translated_text": "x"})
+
+    await sarvam.translate("Tap Pay", Language.OD)
+
+    assert sent_json(route) == {
+        "input": "Tap Pay",
+        "source_language_code": "auto",
+        "target_language_code": "od-IN",
+        "model": "mayura:v1",
+        "mode": "modern-colloquial",
+    }
+
+
+@pytest.mark.parametrize("speaker", [None, "test-speaker"])
+async def test_speak_sends_speaker_only_when_set(api: respx.Router, speaker: str | None) -> None:
+    route = api.post("/text-to-speech").respond(json={"audios": ["SUQz"]})
+    adapter = SarvamHttp(KEY, speaker=speaker)
+
+    assert await adapter.speak("Tap Pay", Language.KN) == b"ID3"
+    await adapter.aclose()
+
+    expected: dict[str, object] = {
+        "text": "Tap Pay",
+        "language_code": "kn-IN",
+        "model": "bulbul:v4-flash",
+        "pace": 0.85,
+        "output_audio_codec": "mp3",
+    }
+    if speaker:
+        expected["speaker"] = speaker
+    assert sent_json(route) == expected
+
+
+async def test_custom_base_url_and_injected_client() -> None:
+    with respx.mock(base_url="https://sarvam.test") as router:
+        route = router.post("/text-lid").respond(json={"language_code": "hi-IN"})
+        async with httpx.AsyncClient() as client:
+            adapter = SarvamHttp(KEY, base_url="https://sarvam.test/", client=client)
+            assert await adapter.identify_language("x") == "hi-IN"
+            await adapter.aclose()
+            assert not client.is_closed
+        assert route.calls.last.request.headers["api-subscription-key"] == KEY
+
+
+async def test_aclose_closes_its_own_client() -> None:
+    adapter = SarvamHttp(KEY)
+    await adapter.aclose()
+
+    with pytest.raises(SarvamError):
+        await adapter.identify_language("x")
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+@pytest.mark.parametrize("operation", OPERATIONS, ids=OPERATION_IDS)
+async def test_retries_once_then_succeeds(
+    sarvam: SarvamHttp,
+    api: respx.Router,
+    operation: tuple[str, str, float, Call, dict[str, Any]],
+    status: int,
+) -> None:
+    _, path, _, call, body = operation
+    route = api.post(path).mock(
+        side_effect=[httpx.Response(status), httpx.Response(200, json=body)]
+    )
+
+    await call(sarvam)
+
+    assert route.call_count == 2
+    assert route.calls[0].request.read() != b""
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(500, 2), (429, 2), (400, 1), (403, 1), (302, 1)])
+@pytest.mark.parametrize("operation", OPERATIONS, ids=OPERATION_IDS)
+async def test_error_status(
+    sarvam: SarvamHttp,
+    api: respx.Router,
+    operation: tuple[str, str, float, Call, dict[str, Any]],
+    status: int,
+    attempts: int,
+) -> None:
+    name, path, _, call, _ = operation
+    route = api.post(path).respond(status, text=SECRET_BODY)
+
+    with pytest.raises(SarvamError) as caught:
+        await call(sarvam)
+
+    assert route.call_count == attempts
+    assert name in str(caught.value)
+    assert str(status) in str(caught.value)
+    assert_safe(caught.value)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout(SECRET_BODY),
+        httpx.ConnectError(SECRET_BODY),
+        httpx.LocalProtocolError(f"Illegal header value {KEY}"),
+        RuntimeError(KEY),
+    ],
+    ids=["timeout", "connect", "protocol", "unexpected"],
+)
+@pytest.mark.parametrize("operation", OPERATIONS, ids=OPERATION_IDS)
+async def test_transport_failure_is_not_retried(
+    sarvam: SarvamHttp,
+    api: respx.Router,
+    operation: tuple[str, str, float, Call, dict[str, Any]],
+    failure: Exception,
+) -> None:
+    name, path, _, call, _ = operation
+    route = api.post(path).mock(side_effect=failure)
+
+    with pytest.raises(SarvamError) as caught:
+        await call(sarvam)
+
+    assert route.call_count == 1
+    assert name in str(caught.value)
+    assert_safe(caught.value)
+
+
+BAD_BODIES: list[tuple[int, str]] = [
+    # (index into OPERATIONS, response body)
+    *[(index, body) for index in range(5) for body in (SECRET_BODY, "[]", "{}", "null", "")],
+    (0, '{"transcript": ""}'),
+    (0, '{"transcript": "  "}'),
+    (0, '{"transcript": 3}'),
+    (1, '{"choices": []}'),
+    (1, '{"choices": {}}'),
+    (1, '{"choices": [null]}'),
+    (1, '{"choices": [{}]}'),
+    (1, '{"choices": [{"message": {"content": null}}]}'),
+    (1, '{"choices": [{"message": {"content": ""}}]}'),
+    (2, '{"language_code": null}'),
+    (3, '{"translated_text": ""}'),
+    (4, '{"audios": []}'),
+    (4, '{"audios": [""]}'),
+    (4, '{"audios": "SUQz"}'),
+    (4, f'{{"audios": ["{SECRET_BODY}!"]}}'),
+    (4, '{"audios": ["abc"]}'),
+    (4, '{"audios": ["ಕನ್ನಡ"]}'),
+]
+
+
+@pytest.mark.parametrize(("index", "body"), BAD_BODIES)
+async def test_unusable_response(
+    sarvam: SarvamHttp, api: respx.Router, index: int, body: str
+) -> None:
+    name, path, _, call, _ = OPERATIONS[index]
+    route = api.post(path).respond(200, content=body.encode())
+
+    with pytest.raises(SarvamError) as caught:
+        await call(sarvam)
+
+    assert route.call_count == 1
+    assert name in str(caught.value)
+    assert_safe(caught.value)
