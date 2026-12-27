@@ -1,0 +1,17 @@
+{
+  "session_id": "s-2f6c1a",
+  "step_id": "7d0f3c2e-5b1a-4c8e-9f20-1a2b3c4d5e6f",
+  "language": "kn-IN",
+  "screen": {
+    "package": "com.android.settings",
+    "title": "Settings",
+    "has_focused_password": false,
+    "focused_password_bounds": null,
+    "elements": [
+      {"id": "e1", "role": "list_item", "label": "Network & internet", "state": null, "bounds": [0, 300, 1080, 450], "clickable": true},
+      {"id": "e2", "role": "list_item", "label": "Display", "state": null, "bounds": [0, 450, 1080, 600], "clickable": true},
+      {"id": "e3", "role": "list_item", "label": "Sound & vibration", "state": null, "bounds": [0, 600, 1080, 750], "clickable": true}
+    ]
+  },
+  "last_step": null
+}

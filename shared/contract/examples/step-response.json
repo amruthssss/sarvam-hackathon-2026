@@ -1,0 +1,10 @@
+{
+  "status": "next_step",
+  "step_id": "7d0f3c2e-5b1a-4c8e-9f20-1a2b3c4d5e6f",
+  "element_id": "e2",
+  "bounds": [0, 450, 1080, 600],
+  "instruction": "Display ಮೇಲೆ ಒತ್ತಿ.",
+  "done_when": {"kind": "text_visible", "value": "Font size"},
+  "audio_mp3_b64": "<base64>",
+  "transcript": "ನನಗೆ ದೊಡ್ಡ ಅಕ್ಷರ ಬೇಕು"
+}

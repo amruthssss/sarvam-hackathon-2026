@@ -1,0 +1,35 @@
+# Secrets and local configuration (never commit)
+.env
+*.env
+.env.*
+!.env.example
+local.properties
+*.jks
+*.keystore
+
+# Android / Gradle
+.gradle/
+build/
+.idea/
+*.iml
+.kotlin/
+captures/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Tooling scratch
+.superpowers/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
