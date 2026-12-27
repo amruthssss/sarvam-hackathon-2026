@@ -35,7 +35,7 @@ from nativeguide.sarvam.port import SarvamError, SarvamPort
 from nativeguide.services.language import ensure_language, localised_phrase
 from nativeguide.services.sessions import Session, SessionStore
 from nativeguide.services.speech import SpeechService
-from nativeguide.services.timing import TimedPort, timed
+from nativeguide.services.timing import TimedPort
 
 _log = logging.getLogger(__name__)
 
@@ -76,7 +76,9 @@ class StepService:
         speech: SpeechService,
         denylist: frozenset[str],
     ) -> None:
-        """`speech` should wrap the untimed port: StepService times its calls itself."""
+        """Build `speech` over `TimedPort(raw_port)` and pass the raw port here, so each real
+        TTS call is timed exactly once and speech cache hits are not timed at all.
+        """
         self._port = TimedPort(port)
         self._sessions = sessions
         self._speech = speech
@@ -131,6 +133,11 @@ class StepService:
         transcript = None
         if audio_wav is not None and session.goal is None:
             transcript = await self._transcribe(session, req, audio_wav)
+        elif audio_wav is not None and session.state is SessionState.NEED_USER:
+            # The user's spoken answer to the planner's question; a blank one is ignored.
+            transcript = await self._hear(req, audio_wav) or None
+            if transcript:
+                session.goal = f"{session.goal} | User's answer: {transcript}"
         if session.goal is None:
             return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
         if session.state in (SessionState.IDLE, SessionState.NEED_USER):
@@ -143,19 +150,23 @@ class StepService:
     async def _transcribe(self, session: Session, req: StepRequest, audio_wav: bytes) -> str | None:
         """Set the session goal from speech; None (back to IDLE) if nothing usable was heard."""
         self._advance(session, Event.start_listening)
-        keyterms = list(dict.fromkeys(e.label for e in req.screen.elements if e.label))
-        try:
-            heard = await self._port.transcribe(audio_wav, req.language, keyterms[:KEYTERM_LIMIT])
-        except SarvamError:
-            _log.warning("transcription_failed language=%s", req.language.value)
-            heard = ""
-        transcript = " ".join(heard.split())
+        transcript = await self._hear(req, audio_wav)
         if not transcript:
             self._advance(session, Event.stop)
             return None
         session.goal = transcript
         self._advance(session, Event.audio_received)
         return transcript
+
+    async def _hear(self, req: StepRequest, audio_wav: bytes) -> str:
+        """Whitespace-normalised transcript; "" if Sarvam failed or heard nothing."""
+        keyterms = list(dict.fromkeys(e.label for e in req.screen.elements if e.label))
+        try:
+            heard = await self._port.transcribe(audio_wav, req.language, keyterms[:KEYTERM_LIMIT])
+        except SarvamError:
+            _log.warning("transcription_failed language=%s", req.language.value)
+            return ""
+        return " ".join(heard.split())
 
     async def _plan(self, goal: str, session: Session, req: StepRequest) -> PlannerDecision | None:
         """Ask the planner up to PLANNER_ATTEMPTS times; None if no reply passes the guards."""
@@ -198,6 +209,8 @@ class StepService:
         audio = _b64(await self._speak(text, req.language))
         if decision.status != "next_step":  # the planner's own need_user or cannot_see
             self._advance(session, Event.need_help)
+            if decision.status == "need_user":  # its question; the answer comes next turn
+                session.history.append(f"You asked: {text}")
             return StepResponse(
                 status=StepStatus(decision.status),
                 step_id=req.step_id,
@@ -255,7 +268,7 @@ class StepService:
 
     async def _speak(self, text: str, language: Language) -> bytes | None:
         try:
-            return await timed("speak", self._speech.speak(text, language))
+            return await self._speech.speak(text, language)
         except SarvamError:
             _log.warning("speech_failed language=%s", language.value)
             return None

@@ -5,6 +5,7 @@ import pytest
 from nativeguide.domain.models import Language
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.port import SarvamError, SarvamPort
+from nativeguide.services.speech import SpeechService
 from nativeguide.services.timing import TimedPort
 
 
@@ -40,3 +41,17 @@ async def test_failed_call_is_timed_and_reraised(caplog: pytest.LogCaptureFixtur
         await port.chat([], None)
 
     assert [getattr(r, "sarvam_call", None) for r in timings(caplog)] == ["chat"]
+
+
+async def test_speech_over_timed_port_times_only_real_calls(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    speech = SpeechService(TimedPort(FakeSarvam([])))
+
+    await speech.speak("hello", Language.HI)
+    assert [getattr(r, "sarvam_call", None) for r in timings(caplog)] == ["speak"]
+
+    caplog.clear()
+    await speech.speak("hello", Language.HI)  # cache hit: no Sarvam call
+    assert timings(caplog) == []

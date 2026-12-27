@@ -25,6 +25,7 @@ from nativeguide.services.language import clear_phrase_cache
 from nativeguide.services.sessions import Session, SessionStore
 from nativeguide.services.speech import SpeechService
 from nativeguide.services.steps import SessionNotFound, StepService
+from nativeguide.services.timing import TimedPort
 
 BANK = "com.example.bank"
 DENYLIST = frozenset({BANK})
@@ -118,7 +119,8 @@ def make(
 ) -> tuple[StepService, Session]:
     store = SessionStore()
     session = store.create(language, goal)
-    return StepService(port, store, SpeechService(port), DENYLIST), session
+    # Like the composition root: speech goes through a TimedPort, so real TTS calls are timed.
+    return StepService(port, store, SpeechService(TimedPort(port)), DENYLIST), session
 
 
 def request(
@@ -271,7 +273,46 @@ async def test_planner_need_user_speaks_its_question() -> None:
     assert audio_of(response) == b"ID3fake:" + question.encode()
     assert (response.element_id, response.bounds, response.done_when) == (None, None, None)
     assert session.state is SessionState.NEED_USER
-    assert session.history == []
+    assert session.history == [f"You asked: {question}"]
+
+
+async def test_spoken_answer_to_planner_question_is_added_to_goal() -> None:
+    question = "Which  app do you want to open?"
+    port = RecordingFake(
+        [reply(status="need_user", element_id="", action="none", instruction=question), reply()],
+        transcript="  the   settings app ",
+    )
+    service, session = make(port, goal="Open an app")
+    await service.handle(request(session), None)
+
+    response = await service.handle(request(session, step_id="s2"), WAV)
+
+    assert response.status is StepStatus.next_step
+    assert response.transcript == "the settings app"
+    assert session.goal == "Open an app | User's answer: the settings app"
+    assert session.state is SessionState.SPEAKING
+    prompt = port.messages[1][-1]["content"]
+    assert "User's answer: the settings app" in prompt
+    assert "You asked: Which app do you want to open?" in prompt
+    assert ("transcribe", "en-IN", "2") in port.calls
+
+
+async def test_blank_answer_keeps_goal_and_plans_again() -> None:
+    port = FakeSarvam(
+        [
+            reply(status="need_user", element_id="", action="none", instruction="Which app?"),
+            reply(),
+        ],
+        transcript=" ",
+    )
+    service, session = make(port, goal="Open an app")
+    await service.handle(request(session), None)
+
+    response = await service.handle(request(session, step_id="s2"), WAV)
+
+    assert response.status is StepStatus.next_step
+    assert response.transcript is None
+    assert session.goal == "Open an app"
 
 
 async def test_planner_cannot_see_has_no_target() -> None:
@@ -470,8 +511,18 @@ async def test_fixed_phrase_responses_are_replayed_too() -> None:
     assert port.calls == calls
 
 
+class YieldingFake(FakeSarvam):
+    """FakeSarvam whose chat suspends, as a real network call would."""
+
+    async def chat(
+        self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+    ) -> str:
+        await asyncio.sleep(0)
+        return await super().chat(messages, json_schema)
+
+
 async def test_concurrent_same_step_id_plans_once() -> None:
-    port = FakeSarvam([reply()], default_chat_reply=reply(element_id="e2"))
+    port = YieldingFake([reply()], default_chat_reply=reply(element_id="e2"))
     service, session = make(port)
 
     first, second = await asyncio.gather(
@@ -569,6 +620,19 @@ async def test_timings_logged_without_content(caplog: pytest.LogCaptureFixture) 
     for text in (TRANSCRIPT, response.instruction, "Display"):
         assert text not in caplog.text
         assert all(text not in str(r.__dict__) for r in caplog.records)
+
+
+async def test_speech_cache_hit_is_not_timed(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    port = FakeSarvam([])
+    service, session = make(port)
+    refused = settings_screen(package=BANK)
+
+    await service.handle(request(session, step_id="s1", screen=refused), None)
+    await service.handle(request(session, step_id="s2", screen=refused), None)
+
+    speaks = [r for r in caplog.records if getattr(r, "sarvam_call", None) == "speak"]
+    assert len(speaks) == 1
 
 
 # --- explain --------------------------------------------------------------------
