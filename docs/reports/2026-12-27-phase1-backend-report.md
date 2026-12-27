@@ -216,3 +216,31 @@ Items marked *resolved* were fixed by the final fix wave.
   - Phrase translations for untested languages are not checked.
   - Explain has no time budget.
   - The old plan doc still shows `0.0.0.0`.
+
+## 9. Follow-up: R32, R33, R34 (approved 2026-12-27)
+
+Commits `774f67a`, `471d90d`, `13960f9`, `b3e9b2f`.
+
+- **R32: speech time limit.**
+  - Speech for each step and each explanation is capped at 5 s, and at whatever remains of a 32 s response deadline.
+  - When speech is too slow, fails, or has no time left, the same verified instruction comes back as text only.
+  - Every response now carries `delivery: "spoken" | "text_only"`, so the phone can tell them apart.
+  - Status, element, bounds, `done_when`, session state and `step_id` replay are unchanged.
+  - Slow speech never triggers a step retry or extra planner work.
+- **R33: secrets in the first spoken goal.**
+  - The first spoken goal is checked before it is kept, echoed or planned.
+  - A goal that appears to give a secret is dropped and the user is asked to say only the task. Examples: "my OTP is 1234", "मेरा पासवर्ड abc है", "ನನ್ನ ಪಿನ್ ೧೨೩೪".
+  - Goals that only mention such a word or contain plain numbers still work: "change my password", "scan a QR code", "set an alarm for 1030".
+  - The text matcher now also ignores invisible characters and full-width letters, for every check.
+- **R34: explain safety check.**
+  - The explain check now reads the plain text with no masking, before and after the language repair.
+  - Screen text is treated as untrusted. Marker characters and placeholder strings from the screen are neutralised in the prompt; the snapshot itself is unchanged.
+- **Tests:** 203 tests added (557 → 760). They cover timeout, speech failure, successful audio and replay; secret goals in English, Hindi, Kannada, native digits, mixed language and disguised text; and adversarial explain replies and screen labels.
+- **Review:** an independent review approved the work. One finding, the goal check withholding normal requests, was fixed and passed a scoped re-review.
+
+Known limits added by the follow-up:
+- A normal Hindi request that names a password or OTP ("मुझे पासवर्ड बदलना है") is still withheld, because the sentence ends in "है". This fails safe.
+- Letters spelled out ("O T P", "O.T.P"), and look-alike letters from other alphabets, are not caught.
+- Hostile on-screen labels quoted word for word by the planner on the step path are still spoken. This is the R1 limit; banking apps stay refused.
+- In untested languages, a fixed phrase translated after the step budget can push a response past 32 s.
+- A typed goal at session creation is not checked for secrets (out of scope).

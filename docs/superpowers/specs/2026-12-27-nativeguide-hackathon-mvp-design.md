@@ -111,8 +111,10 @@ All endpoints require the header `X-Demo-Token` to match `DEMO_TOKEN` in `backen
 - `POST /v1/step`, multipart:
   - a JSON part `{ session_id, language, screen: ScreenSnapshot, last_step: { id, result: "done" | "not_done" | "skipped" }? }`;
   - an optional `audio` part (WAV, 16 kHz mono, up to 30 s).
-  - It returns a `StepResponse`: `{ status: next_step | task_done | need_user | user_input | cannot_see | refused, step_id, element_id?, bounds?, instruction, done_when?, audio_mp3_b64?, transcript? }`.
-- `POST /v1/explain` with `{ session_id, language, screen }` → `{ text, audio_mp3_b64 }`
+  - It returns a `StepResponse`: `{ status: next_step | task_done | need_user | user_input | cannot_see | refused, step_id, element_id?, bounds?, instruction, done_when?, audio_mp3_b64?, delivery: spoken | text_only, transcript? }`.
+- `POST /v1/explain` with `{ session_id, language, screen }` → `{ text, audio_mp3_b64, delivery }`
+
+Amended 2026-12-27 (approved after the Phase 1 report): speech is time-limited and falls back to text only (`delivery: text_only`). A first spoken goal that gives a secret is not kept or echoed. The explain safety check reads unmasked text. `shared/contract/step-api.md` has the details.
 
 `ScreenSnapshot` is `{ package, title?, has_focused_password, focused_password_bounds?, elements: [{ id: "e1", role, label, state?, bounds: [l, t, r, b], clickable }] }`, with at most about 60 elements. The phone never sends password fields, or any text from secure windows.
 
