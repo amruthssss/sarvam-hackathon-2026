@@ -657,6 +657,64 @@ async def test_policy_short_circuit_leaves_state_unchanged() -> None:
     assert session.state is SessionState.SPEAKING
 
 
+# Contract (step-api.md): user_input, cannot_see and refused are decided from the screen
+# alone; the request's last_step is not applied and its audio is not transcribed.
+SHORT_CIRCUIT_SCREENS = {
+    "refused": settings_screen(package=BANK),
+    "user_input": settings_screen(
+        has_focused_password=True, focused_password_bounds=PASSWORD_BOUNDS
+    ),
+    "cannot_see": settings_screen(elements=[]),
+}
+
+
+@pytest.mark.parametrize("status", list(SHORT_CIRCUIT_SCREENS))
+async def test_a_short_circuit_response_does_not_transcribe_the_recording(status: str) -> None:
+    port = RecordingFake([reply()], transcript=TRANSCRIPT)
+    service, session = make(port, goal=None)
+
+    response = await service.handle(request(session, screen=SHORT_CIRCUIT_SCREENS[status]), WAV)
+
+    assert response.status is StepStatus(status)
+    assert response.transcript is None
+    assert session.goal is None
+    assert not any(call[0] == "transcribe" for call in port.calls)
+
+
+@pytest.mark.parametrize("status", ["user_input", "cannot_see"])
+async def test_the_same_recording_sent_again_after_a_short_circuit_becomes_the_goal(
+    status: str,
+) -> None:
+    port = RecordingFake([reply()], transcript=TRANSCRIPT)
+    service, session = make(port, goal=None)
+    await service.handle(request(session, screen=SHORT_CIRCUIT_SCREENS[status]), WAV)
+
+    response = await service.handle(request(session, step_id="s2"), WAV)
+
+    assert response.status is StepStatus.next_step
+    assert response.transcript == TRANSCRIPT
+    assert session.goal == TRANSCRIPT
+
+
+@pytest.mark.parametrize("status", list(SHORT_CIRCUIT_SCREENS))
+async def test_a_short_circuit_response_does_not_apply_last_step(status: str) -> None:
+    port = FakeSarvam([reply(), reply()])
+    service, session = make(port)
+    await service.handle(request(session), None)
+    done = LastStep(id="s1", result=StepResult.done)
+
+    await service.handle(
+        request(session, step_id="s2", screen=SHORT_CIRCUIT_SCREENS[status], last_step=done),
+        None,
+    )
+    assert session.state is SessionState.SPEAKING
+
+    # Sent again with the next request, the same last_step is applied then.
+    response = await service.handle(request(session, step_id="s3", last_step=done), None)
+    assert response.status is StepStatus.next_step
+    assert len(chat_calls(port)) == 2
+
+
 # --- handle: a secret in the first spoken goal ---------------------------------
 
 SECRET_GOALS = [

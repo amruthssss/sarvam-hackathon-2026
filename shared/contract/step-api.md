@@ -134,6 +134,7 @@ Rules:
 - `transcript` is set only on the turn where audio was transcribed.
 - `delivery` is always present. `spoken`: `audio_mp3_b64` holds the instruction's audio; play it. `text_only`: there is no audio to play (fake mode, or speech synthesis failed, was too slow or had no time left); show `instruction` prominently instead. The step is otherwise identical: same `status`, `element_id`, `bounds`, `instruction`, `done_when` and `transcript`, and a retry with the same `step_id` replays it as `text_only`.
 - `audio_mp3_b64` is `null` exactly when `delivery` is `text_only`; `instruction` is always set, so the phone can show it.
+- `user_input`, `cannot_see` and `refused` are decided from the screen alone. Such a response does not consume the request's `last_step` or its `audio`: the step result is not applied, the recording is not transcribed, and `transcript` is `null`. To keep them, the phone sends the same `last_step` and the same recording again with its next request, for example the `cannot_see` retry, or the first request after the user has typed into the password field. One exception: a question the planner asked in the previous response is closed by any response, so a spoken answer sent with one of these requests is not taken as the answer.
 
 ### POST /v1/explain
 
