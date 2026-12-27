@@ -15,26 +15,51 @@ val LocalNativeGuideColors = staticCompositionLocalOf {
     NativeGuideExtraColors(attention = Amber500, success = Green700)
 }
 
-private val LightColors = lightColorScheme(
+/** Every Material 3 slot is set, so no baseline (purple) default can leak into a component. */
+internal val NativeGuideLightColors = lightColorScheme(
     primary = Teal700,
     onPrimary = OnPrimary,
     primaryContainer = PrimaryContainer,
-    onPrimaryContainer = Slate900,
+    onPrimaryContainer = Teal900,
+    inversePrimary = Teal300,
+    secondary = Slate700,
+    onSecondary = OnPrimary,
+    secondaryContainer = Slate200,
+    onSecondaryContainer = Slate900,
+    tertiary = Teal700,
+    onTertiary = OnPrimary,
+    tertiaryContainer = Teal100,
+    onTertiaryContainer = Teal900,
     background = Surface,
     onBackground = Slate900,
     surface = Surface,
     onSurface = Slate900,
-    surfaceContainerLowest = Card,
+    surfaceVariant = Slate100,
     onSurfaceVariant = Slate600,
-    outline = Outline,
+    surfaceTint = Teal700,
+    inverseSurface = Slate900,
+    inverseOnSurface = Surface,
     error = Red700,
     onError = OnPrimary,
+    errorContainer = Red100,
+    onErrorContainer = Red900,
+    outline = Outline,
+    outlineVariant = Slate200,
+    scrim = Color.Black,
+    surfaceBright = Card,
+    surfaceDim = Slate200,
+    surfaceContainer = Slate100,
+    surfaceContainerHigh = Card,
+    // Material 3 Card reads surfaceContainerHighest: the spec's card colour.
+    surfaceContainerHighest = Card,
+    surfaceContainerLow = Surface,
+    surfaceContainerLowest = Card,
 )
 
 @Composable
 fun NativeGuideTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = LightColors,
+        colorScheme = NativeGuideLightColors,
         typography = NativeGuideTypography,
         content = content,
     )

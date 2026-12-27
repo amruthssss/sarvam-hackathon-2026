@@ -37,7 +37,7 @@
 - Sarvam HTTP timeouts: STT 20 s, chat 30 s, TTS 15 s, LID and translate 10 s; one retry on 429/5xx.
 - Latency: every Sarvam call's duration is logged per step (name and milliseconds only, never content).
 - No `performAction(`, `dispatchGesture(` or `performGlobalAction(` anywhere under `android/`.
-- `mypy --strict` on `backend/src`; coverage ≥ 85% on `nativeguide.domain` and `nativeguide.services`.
+- `mypy --strict` on `backend/src`; coverage ≥ 85% on `nativeguide.domain` and `nativeguide.services`, enforced in `check-backend.ps1` once those packages exist (Task 1.11 adds the gate).
 - Toolchain (builder's call): AGP 8.13.2 is the newest 8.x line and works with the installed Gradle 8.14.1. AGP 9.x needs Gradle 9 and changes the Kotlin plugin model, which is avoidable risk for a 3-day build.
 
 ## Review Focus
@@ -94,12 +94,12 @@
 
 **Files:**
 - Create: `android/settings.gradle.kts`, `android/build.gradle.kts`, `android/gradle.properties`, `android/gradle/libs.versions.toml`, the Gradle wrapper files
-- Create: `android/core/build.gradle.kts`, `android/core/src/main/kotlin/in/nativeguide/core/Version.kt`, `android/core/src/test/kotlin/in/nativeguide/core/VersionTest.kt`
-- Create: `android/app/build.gradle.kts`, `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/kotlin/in/nativeguide/app/MainActivity.kt`, `android/app/src/main/kotlin/in/nativeguide/app/ui/theme/{Color.kt,Theme.kt,Type.kt}`
+- Create: `android/core/build.gradle.kts`, `android/core/src/main/kotlin/app/nativeguide/core/Version.kt`, `android/core/src/test/kotlin/app/nativeguide/core/VersionTest.kt`
+- Create: `android/app/build.gradle.kts`, `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/kotlin/app/nativeguide/MainActivity.kt`, `android/app/src/main/kotlin/app/nativeguide/ui/theme/{Color.kt,Theme.kt,Type.kt}`
 - Local only: `android/local.properties` with `sdk.dir` (git-ignored)
 
 **Interfaces — Produces:**
-- Package root `in.nativeguide`. The application id is `in.nativeguide.app`. `:core` is a Kotlin/JVM library that `:app` depends on.
+- Kotlin package root `app.nativeguide` (Android `namespace` `app.nativeguide`; `:core` uses `app.nativeguide.core`). The application id is `in.nativeguide.app`. (Ruled during Phase 0: `in` is a hard Kotlin keyword.) `:core` is a Kotlin/JVM library that `:app` depends on.
 
 - [ ] **Step 1:** Generate the wrapper with `gradle wrapper --gradle-version 8.14.1` in `android/`.
   - Version catalog: AGP 8.13.2; Kotlin 2.2.x (latest 2.2 patch); the kotlinx-serialization plugin and json; the Compose BOM (latest stable); activity-compose; material3; JUnit Jupiter 5.x.
@@ -172,7 +172,7 @@ All paths are under `backend/`. Tests mirror the source paths under `tests/`.
   - `test_unknown_language_rejected` (`"fr-FR"` → `ValidationError`);
   - `test_snapshot_lookup` (`element("e2")` returns it; `element("zz")` returns None; `labels()` equals the set of labels).
 - [ ] **Step 2:** Run `uv run pytest tests/domain/test_models.py -q`. Expected: FAIL (module not found).
-- [ ] **Step 3:** Implement with Pydantic v2 `BaseModel` (`frozen=True`) and `field_validator`s.
+- [ ] **Step 3:** Implement with Pydantic v2 `BaseModel` (`frozen=True`) and `field_validator`s. Every nullable field defaults to `None` (the contract allows omitting it; kotlinx.serialization drops nulls by default). Add a test that a request without `last_step` and a snapshot without `title` validate.
 - [ ] **Step 4:** Run. Expected: all pass.
 - [ ] **Step 5:** Commit: `feat(backend): domain models`.
 
@@ -523,7 +523,7 @@ Routes:
 | `POST /v1/step` | Multipart: field `request` (JSON string of `StepRequest`) plus an optional `audio` file (rejected with 413 if over 30 s at 16 kHz mono 16-bit, i.e. over 960,044 bytes) → `StepResponse` |
 | `POST /v1/explain` | Body `{session_id, language, screen}` → `{text, audio_mp3_b64}` |
 
-Errors: 401 `{"error":"unauthorized"}` for a missing or wrong token, compared with `secrets.compare_digest`; 404 `{"error":"session_not_found"}`.
+Errors: 401 `{"error":"unauthorized"}` for a missing or wrong token, compared with `secrets.compare_digest`; 404 `{"error":"session_not_found"}`; 413 `{"error":"audio_too_large"}`; 422 `{"error":"validation","detail":[{loc,msg,type}]}` from a custom handler that drops Pydantic's `input` and `ctx` (so no screen text is echoed). Test: a 422 body does not contain a label sent in the request.
 
 - [ ] **Step 1: Failing tests** (httpx `ASGITransport`, injected FakeSarvam, token `"test-token"`):
   - healthz reports fake mode.

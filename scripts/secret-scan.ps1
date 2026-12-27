@@ -1,5 +1,7 @@
 #Requires -Version 7
-# Fails if a likely secret is in a tracked (or staged) file. Prints file names only, never matched text.
+# Fails if a likely secret is in a file staged or tracked by git. Reads the staged (index) content,
+# so a secret that is staged but removed from the working copy is still caught.
+# Prints file names only, never matched text.
 param([string]$Root = (Join-Path $PSScriptRoot '..'))
 $ErrorActionPreference = 'Stop'
 
@@ -7,20 +9,21 @@ $Root = (Resolve-Path $Root).Path
 $files = @(git -C $Root ls-files --cached)
 if ($LASTEXITCODE -ne 0) { Write-Host 'secret-scan: not a git repository'; exit 2 }
 
-$assignment = '(SARVAM_API_KEY|DEMO_TOKEN)\s*=\s*["'']?[A-Za-z0-9_\-\.]{4,}'
-$header = 'api-subscription-key["'']?\s*[:=,]\s*["''][^"'']{20,}["'']'
+# Case-sensitive. A value must start on the same line as the name: NAME=value, NAME: value,
+# "NAME": "value". Empty values, lowercase config fields and env-var reads do not match.
+$patterns = @(
+    '(SARVAM_API_KEY|DEMO_TOKEN)["'']?[ \t]*[:=][ \t]*["'']?[A-Za-z0-9_\-\.]{4,}',
+    'api-subscription-key["'']?[ \t]*[:=,][ \t]*["'']?[A-Za-z0-9_\-]{20,}'
+)
 $flagged = [System.Collections.Generic.List[string]]::new()
 
 foreach ($rel in $files) {
-    $path = Join-Path $Root $rel
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-    $name = Split-Path $rel -Leaf
-    $text = Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue
-    if ($null -eq $text) { continue }
-    $bad = $false
-    if ($name -ne '.env.example' -and $text -match $assignment) { $bad = $true }
-    if ($text -match $header) { $bad = $true }
-    if ($bad) { $flagged.Add($rel) }
+    $text = (git -C $Root show ":$rel" 2>$null) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($text)) { continue }
+    if ($text.Contains([char]0)) { continue }  # binary
+    foreach ($p in $patterns) {
+        if ($text -cmatch $p) { $flagged.Add($rel); break }
+    }
 }
 
 foreach ($f in $flagged) { Write-Host "possible secret in: $f" }

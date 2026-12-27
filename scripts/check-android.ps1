@@ -13,8 +13,8 @@ function Invoke-Step([string]$Name, [scriptblock]$Command) {
 $gradlew = if ($IsWindows) { 'gradlew.bat' } else { './gradlew' }
 Push-Location (Join-Path $root 'android')
 try {
-    Invoke-Step 'gradle :core:test :app:assembleDebug :app:lintDebug' {
-        & (Join-Path (Get-Location) $gradlew) ':core:test' ':app:assembleDebug' ':app:lintDebug' --console=plain
+    Invoke-Step 'gradle :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug' {
+        & (Join-Path (Get-Location) $gradlew) ':core:test' ':app:testDebugUnitTest' ':app:assembleDebug' ':app:lintDebug' --console=plain
     }
 }
 finally {
