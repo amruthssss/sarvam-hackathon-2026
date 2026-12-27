@@ -1,9 +1,10 @@
 """Domain models. Field names follow shared/contract/step-api.md."""
 
+import unicodedata
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Bounds = tuple[int, int, int, int]
 """Screen pixels as (left, top, right, bottom)."""
@@ -41,7 +42,7 @@ class Language(StrEnum):
 class UiElement(_Model):
     id: str
     role: str
-    label: str
+    label: str = Field(max_length=300)
     state: str | None = None
     bounds: Bounds
     clickable: bool
@@ -49,7 +50,8 @@ class UiElement(_Model):
     @field_validator("label", "state")
     @classmethod
     def _one_line(cls, value: str | None) -> str | None:
-        return None if value is None else " ".join(value.split())
+        """One line in NFC, so labels compare equal however the phone composed them."""
+        return None if value is None else unicodedata.normalize("NFC", " ".join(value.split()))
 
     @field_validator("bounds")
     @classmethod
@@ -68,6 +70,12 @@ class ScreenSnapshot(_Model):
     @classmethod
     def _bounds_ordered(cls, value: Bounds | None) -> Bounds | None:
         return None if value is None else _check_ordered(value)
+
+    @model_validator(mode="after")
+    def _password_focus_has_bounds(self) -> Self:
+        if self.has_focused_password and self.focused_password_bounds is None:
+            raise ValueError("has_focused_password needs focused_password_bounds")
+        return self
 
     def element(self, id: str) -> UiElement | None:
         return next((e for e in self.elements if e.id == id), None)

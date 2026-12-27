@@ -22,7 +22,7 @@ from nativeguide.sarvam.port import SarvamError
 from nativeguide.services.language import clear_phrase_cache
 from nativeguide.services.sessions import SessionStore
 
-TOKEN = "test-token"
+TOKEN = "test-token-0123456789"
 AUTH = {"X-Demo-Token": TOKEN}
 SECRET_LABEL = "Zebra Lantern 42"
 MAX_AUDIO_BYTES = 960_044
@@ -500,6 +500,29 @@ async def test_an_invalid_step_request_gets_422_without_echoing_it(request_field
     assert "{not json" not in response.text
 
 
+@pytest.mark.parametrize(
+    "request_field",
+    [
+        step_request("x", screen={**screen(), "has_focused_password": True}),
+        step_request("x", screen=screen(label=SECRET_LABEL + "x" * 300)),
+    ],
+    ids=["password_focus_without_bounds", "label_over_300"],
+)
+async def test_an_unsafe_snapshot_gets_422_without_echoing_it(request_field: str) -> None:
+    async with running(create_app(settings(), port=FakeSarvam(chat_replies=[]))) as client:
+        response = await client.post("/v1/step", data={"request": request_field})
+    assert response.status_code == 422
+    assert response.json()["error"] == "validation"
+    assert SECRET_LABEL not in response.text
+
+
+async def test_a_request_field_over_1_mb_gets_400_from_the_framework() -> None:
+    async with running(create_app(settings(), port=FakeSarvam(chat_replies=[]))) as client:
+        response = await client.post("/v1/step", files={"request": (None, "x" * (1024 * 1024 + 1))})
+    assert response.status_code == 400
+    assert "xxxx" not in response.text
+
+
 async def test_a_missing_request_field_gets_422() -> None:
     async with running(create_app(settings(), port=FakeSarvam(chat_replies=[]))) as client:
         response = await client.post("/v1/step", data={"other": "x"})
@@ -570,10 +593,10 @@ def test_environment_variables_win_over_the_env_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env_file = tmp_path / ".env"
-    env_file.write_text("demo_token=from-file\ntts_speaker=meera\n", encoding="utf-8")
-    monkeypatch.setenv("DEMO_TOKEN", "from-environment")
+    env_file.write_text("demo_token=from-file-0123456789\ntts_speaker=meera\n", encoding="utf-8")
+    monkeypatch.setenv("DEMO_TOKEN", "from-environment-0123456789")
     loaded = load_settings(env_file=env_file)
-    assert loaded.demo_token.get_secret_value() == "from-environment"
+    assert loaded.demo_token.get_secret_value() == "from-environment-0123456789"
     assert loaded.tts_speaker == "meera"
 
 
@@ -583,7 +606,7 @@ def test_the_default_env_file_is_the_backend_directory() -> None:
     assert env_file == Path(app_module.__file__).resolve().parents[3] / ".env"
 
 
-@pytest.mark.parametrize("token", [None, " "])
+@pytest.mark.parametrize("token", [None, " ", "short-token", "x" * 15, " " * 20])
 def test_a_missing_demo_token_fails_naming_it_without_values(
     token: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -596,6 +619,11 @@ def test_a_missing_demo_token_fails_naming_it_without_values(
     assert "placeholder-not-a-key" not in str(caught.value)
     assert caught.value.__cause__ is None
     assert caught.value.__suppress_context__
+
+
+def test_a_demo_token_of_16_characters_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", "x" * 16)
+    assert load_settings(env_file=None).demo_token.get_secret_value() == "x" * 16
 
 
 def test_get_app_builds_settings_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:

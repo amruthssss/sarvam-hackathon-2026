@@ -10,6 +10,7 @@ def _snapshot(package: str, *, password: bool = False, elements: int = 1) -> Scr
     return ScreenSnapshot(
         package=package,
         has_focused_password=password,
+        focused_password_bounds=(0, 20, 10, 30) if password else None,
         elements=[
             UiElement(id=f"e{i}", role="button", label="OK", bounds=(0, 0, 10, 10), clickable=True)
             for i in range(elements)

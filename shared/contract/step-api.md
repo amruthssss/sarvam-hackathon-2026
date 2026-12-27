@@ -32,7 +32,7 @@ Prototype status: this contract serves a hackathon prototype. It is not a produc
 | --- | --- | --- |
 | `package` | string | Package of the foreground app |
 | `title` | string or null | Window title if known |
-| `has_focused_password` | boolean | Default `false`. `true` when a password field has focus |
+| `has_focused_password` | boolean | Default `false`. `true` when a password field has focus; then `focused_password_bounds` is required (`422` without it) |
 | `focused_password_bounds` | Bounds or null | Bounds of the focused password field only. Never its contents |
 | `elements` | UiElement[] | 0 to 60 items |
 
@@ -44,7 +44,7 @@ The phone never sends password fields, their text, or any text from secure windo
 | --- | --- | --- |
 | `id` | string | Unique within the snapshot, e.g. `"e1"` |
 | `role` | string | e.g. `button`, `text`, `switch`, `edit`, `list_item` |
-| `label` | string | Visible text or content description. Whitespace-normalised by the backend (runs of whitespace → one space, trimmed). The phone should send labels the same way. |
+| `label` | string | Visible text or content description, at most 300 characters (`422` if longer). Whitespace-normalised by the backend (runs of whitespace → one space, trimmed) and Unicode-normalised to NFC. The phone should send labels the same way. |
 | `state` | string or null | e.g. `"on"`, `"off"`, `"selected"` |
 | `bounds` | Bounds | See conventions |
 | `clickable` | boolean | |
@@ -127,7 +127,7 @@ Response `200`: StepResponse
 
 Rules:
 
-- `instruction` is in the requested language, at most 40 words, with no marker characters. On-screen labels it quotes match the snapshot's labels exactly; the phone may show them in bold.
+- `instruction` is in the requested language, at most 40 words, with no marker characters. On-screen labels it quotes match the snapshot's labels exactly, except that zero-width joiners (U+200C, U+200D) may differ; the phone may show them in bold.
 - Re-sending the same `step_id` for the same session returns the identical response without new work.
 - The server answers each `/v1/step` within about 30 s. On a client timeout or network error, retry with the SAME `step_id`; the server keeps working and replays the finished response.
 - `transcript` is set only on the turn where audio was transcribed.
@@ -148,6 +148,7 @@ Response `200`: `{ "text": "<2-3 sentences>", "audio_mp3_b64": "<base64 or null>
 | `401` | `{ "error": "unauthorized" }` | Missing or wrong `X-Demo-Token` |
 | `404` | `{ "error": "session_not_found" }` | Unknown or expired `session_id` |
 | `413` | `{ "error": "audio_too_large" }` | `audio` over 960,044 bytes |
-| `422` | `{ "error": "validation", "detail": [{ "loc": [...], "msg": "...", "type": "..." }] }` | Malformed JSON, unknown language, bad bounds, over 60 elements. The submitted values are never echoed |
+| `422` | `{ "error": "validation", "detail": [{ "loc": [...], "msg": "...", "type": "..." }] }` | Malformed JSON, unknown language, bad bounds, over 60 elements, a label over 300 characters, `has_focused_password` without `focused_password_bounds`. The submitted values are never echoed |
+| `400` | Set by the web framework, not this contract | A multipart `request` field over 1 MB |
 
 Error bodies never contain screen text, transcripts or configuration values.

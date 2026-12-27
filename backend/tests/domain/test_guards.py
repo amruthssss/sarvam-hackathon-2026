@@ -208,3 +208,28 @@ def test_parse_decision_reads_valid_json() -> None:
 )
 def test_parse_decision_returns_none_for_unusable_output(raw: str) -> None:
     assert parse_decision(raw) is None
+
+
+SETTINGS_ZWNJ = "ಸೆಟ್ಟಿಂಗ್\u200cಗಳು"  # "settings", with a zero-width non-joiner
+SETTINGS_PLAIN = "ಸೆಟ್ಟಿಂಗ್ಗಳು"
+
+
+@pytest.mark.parametrize(
+    ("on_screen", "quoted"),
+    [
+        (SETTINGS_ZWNJ, SETTINGS_PLAIN),
+        (SETTINGS_PLAIN, SETTINGS_ZWNJ),
+        ("ಆ\u200dಪ್", "ಆಪ್"),  # zero-width joiner
+    ],
+    ids=["zwnj_on_screen", "zwnj_quoted", "zwj_on_screen"],
+)
+def test_label_match_ignores_zero_width_joiners(on_screen: str, quoted: str) -> None:
+    result = check_decision(decision(f"⟦{quoted}⟧ ಒತ್ತಿ"), snapshot(on_screen))
+
+    assert result == []
+
+
+def test_label_match_still_needs_the_same_letters() -> None:
+    result = check_decision(decision("⟦ಸೆಟ್ಟಿಂಗ್⟧ ಒತ್ತಿ"), snapshot(SETTINGS_ZWNJ))
+
+    assert result == [GuardFailure.label_not_on_screen]

@@ -1,6 +1,7 @@
 """Checks that reject a planner decision before it is spoken to the user."""
 
 import re
+from collections.abc import Iterable
 from enum import StrEnum
 
 from nativeguide.domain.labels import extract_labels, mask_labels, word_count
@@ -58,6 +59,10 @@ def may_reveal_secret(answer: str) -> bool:
     return mentions_secret(answer) or bool(_DIGIT_RUN.search(answer))
 
 
+def _joinerless(labels: Iterable[str]) -> set[str]:
+    return {label.translate(_JOINERS) for label in labels}
+
+
 def check_decision(decision: PlannerDecision, snapshot: ScreenSnapshot) -> list[GuardFailure]:
     """Return every failed guard, in GuardFailure declaration order."""
     instruction = decision.instruction
@@ -68,7 +73,10 @@ def check_decision(decision: PlannerDecision, snapshot: ScreenSnapshot) -> list[
         GuardFailure.unknown_element: (
             not no_target and snapshot.element(decision.element_id) is None
         ),
-        GuardFailure.label_not_on_screen: not set(extract_labels(instruction)) <= snapshot.labels(),
+        # Zero-width (non-)joiners are optional in Indic spelling, so labels match without them.
+        GuardFailure.label_not_on_screen: not (
+            _joinerless(extract_labels(instruction)) <= _joinerless(snapshot.labels())
+        ),
         GuardFailure.too_long: word_count(instruction) > MAX_INSTRUCTION_WORDS,
         GuardFailure.sensitive_request: mentions_secret(instruction),
         GuardFailure.empty_instruction: word_count(instruction) == 0,

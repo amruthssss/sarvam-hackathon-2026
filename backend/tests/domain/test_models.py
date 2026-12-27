@@ -83,3 +83,25 @@ def test_label_and_state_whitespace_is_normalised() -> None:
     assert element.label == "Wi-Fi Connected"
     assert element.state == "not set"
     assert snapshot.labels() == {"Wi-Fi Connected"}
+
+
+def test_a_focused_password_needs_its_bounds() -> None:
+    with pytest.raises(ValidationError):
+        ScreenSnapshot(package="p", has_focused_password=True, elements=[])
+
+    snapshot = ScreenSnapshot(
+        package="p", has_focused_password=True, focused_password_bounds=(0, 0, 5, 5), elements=[]
+    )
+    assert snapshot.focused_password_bounds == (0, 0, 5, 5)
+
+
+def test_labels_are_at_most_300_characters() -> None:
+    assert make_element(label="x" * 300).label == "x" * 300
+    with pytest.raises(ValidationError):
+        make_element(label="x" * 301)
+
+
+def test_labels_are_unicode_normalised_to_nfc() -> None:
+    element = make_element(label="Cafe\u0301  menu")
+
+    assert element.label == "Caf\u00e9 menu"

@@ -12,6 +12,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 """backend/.env, wherever the process was started from."""
 
+MIN_DEMO_TOKEN_LENGTH = 16
+
 
 class ConfigError(Exception):
     """The settings are missing or invalid. The message names variables, never values."""
@@ -40,9 +42,12 @@ class Settings(BaseSettings):
 
     @field_validator("demo_token")
     @classmethod
-    def _token_not_blank(cls, value: SecretStr) -> SecretStr:
-        if not value.get_secret_value().strip():
+    def _token_long_enough(cls, value: SecretStr) -> SecretStr:
+        token = value.get_secret_value()
+        if not token.strip():
             raise ValueError("must not be blank")
+        if len(token) < MIN_DEMO_TOKEN_LENGTH:
+            raise ValueError(f"must be at least {MIN_DEMO_TOKEN_LENGTH} characters")
         return value
 
 
