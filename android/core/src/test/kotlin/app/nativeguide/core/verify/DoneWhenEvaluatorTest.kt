@@ -81,6 +81,25 @@ class DoneWhenEvaluatorTest {
         assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", on, step, null), "no target")
     }
 
+    @Test
+    fun toggleStateMatchIgnoresCaseAndSurroundingSpace() {
+        val step = screen(element("e1", "Wi-Fi", "switch", state = "off"))
+        val on = screen(element("e1", "Wi-Fi", "switch", state = "on"))
+
+        assertTrue(isDone(DoneWhenKind.TOGGLE_STATE, "On ", on, step, "e1"), "trailing space")
+        assertTrue(isDone(DoneWhenKind.TOGGLE_STATE, "ON", on, step, "e1"), "upper case")
+    }
+
+    @Test
+    fun whitespaceOnlyToggleValueIsNeverDone() {
+        val step = screen(element("e1", "Wi-Fi", "switch", state = "off"))
+        val stateless = screen(element("e1", "Wi-Fi", "switch"))
+        val blankState = screen(element("e1", "Wi-Fi", "switch", state = "   "))
+
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "   ", stateless, step, "e1"), "no state")
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "   ", blankState, step, "e1"), "blank state")
+    }
+
     /** A blank label names no element, so it must not match the unlabelled ones. */
     @Test
     fun blankLabelsIdentifyNothing() {

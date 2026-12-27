@@ -50,8 +50,11 @@ object DoneWhenEvaluator {
             DoneWhenKind.TOGGLE_STATE -> {
                 // Element ids are renumbered on every read, so the target is found again by its label.
                 val target = stepSnapshot.elements.firstOrNull { it.id == targetElementId }?.label
-                sameApp && target != null && isLabel(target) &&
-                    current.elements.any { Labels.matches(it.label, target) && it.state == doneWhen.value }
+                val wanted = doneWhen.value.trim()
+                sameApp && target != null && isLabel(target) && wanted.isNotEmpty() &&
+                    current.elements.any {
+                        Labels.matches(it.label, target) && it.state?.trim().equals(wanted, ignoreCase = true)
+                    }
             }
         }
     }
