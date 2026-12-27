@@ -59,8 +59,13 @@ _INDIC_SECRETS = tuple(_normalised(term) for term in _INDIC_TERMS)
 
 
 def _names_secret(normalised: str) -> bool:
-    return bool(_LATIN_SECRETS.search(normalised)) or any(
-        term in normalised for term in _INDIC_SECRETS
+    """Checked as it is and without marker characters, which are removed before speaking and
+    so could otherwise split a word: "PI⟦⟧N" is spoken as "PIN".
+    """
+    unmarked = normalised.replace("⟦", "").replace("⟧", "")
+    return any(
+        _LATIN_SECRETS.search(form) or any(term in form for term in _INDIC_SECRETS)
+        for form in (normalised, unmarked)
     )
 
 
@@ -68,13 +73,23 @@ def mentions_secret(text: str) -> bool:
     """True if `text` names a secret such as an OTP, PIN, password or code.
 
     Quoted on-screen labels are masked: "tap ⟦Password⟧" points at a field, it asks for nothing.
+    Only for text whose quoted labels are checked against the screen, as planner steps are.
     """
     return _names_secret(mask_labels(_normalised(text))[0])
 
 
+def mentions_secret_anywhere(text: str) -> bool:
+    """True if `text` names a secret anywhere, inside quoted labels too.
+
+    For text whose quoted labels are not checked against the screen, such as an explanation:
+    there, "say ⟦your UPI PIN⟧" asks for a secret like any other wording.
+    """
+    return _names_secret(_normalised(text))
+
+
 def may_reveal_secret(answer: str) -> bool:
-    """True if spoken words name a secret or hold four or more digits in a row."""
-    return mentions_secret(answer) or bool(_DIGIT_RUN.search(_normalised(answer)))
+    """True if spoken words name a secret anywhere or hold four or more digits in a row."""
+    return mentions_secret_anywhere(answer) or bool(_DIGIT_RUN.search(_normalised(answer)))
 
 
 def _joinerless(labels: Iterable[str]) -> set[str]:

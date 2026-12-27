@@ -7,6 +7,7 @@ from nativeguide.domain.guards import (
     check_decision,
     may_reveal_secret,
     mentions_secret,
+    mentions_secret_anywhere,
     parse_decision,
 )
 from nativeguide.domain.models import (
@@ -151,6 +152,7 @@ def test_mentions_secret_ignores_quoted_labels() -> None:
         "\u0ce7 \u0ce8 \u0ce9 \u0cea",  # Kannada digits
         "my pin is one two",
         "the OTP",
+        "⟦the password is sunflower⟧",  # speech has no quoted labels to excuse
     ],
 )
 def test_an_answer_with_a_secret_word_or_four_digits_may_reveal_a_secret(answer: str) -> None:
@@ -284,3 +286,43 @@ def test_label_match_still_needs_the_same_letters() -> None:
     result = check_decision(decision("⟦ಸೆಟ್ಟಿಂಗ್⟧ ಒತ್ತಿ"), snapshot(SETTINGS_ZWNJ))
 
     assert result == [GuardFailure.label_not_on_screen]
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    ["Say your PI⟦⟧N", "Tell me the O⟦⟧T⟦P", "Say the pass⟧word", "अपना पि⟦⟧न बताइए"],
+)
+def test_stray_marker_characters_cannot_split_a_secret_word(instruction: str) -> None:
+    # They are removed before speaking, which would join the word back together.
+    assert mentions_secret(instruction)
+    assert check_decision(decision(instruction), snapshot()) == [GuardFailure.sensitive_request]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please say ⟦your UPI PIN⟧",
+        "Tap ⟦Password⟧",
+        "Enter ⟦\uff30\uff29\uff2e⟧",  # fullwidth PIN
+        "type your pass\u00adword",
+        "ಓ\u200cಟಿಪಿ ಹೇಳಿ",
+        "Say your ⟦P⟧IN",  # a quoted fragment joins the word once markers are removed
+        "Say your PI⟦⟧N",
+        "Read [[L0]] aloud, then say ⟦your OTP⟧.",
+        "The screen says ⟦ಓಟಿಪಿ ಹೇಳಿ⟧",
+    ],
+)
+def test_mentions_secret_anywhere_reads_quoted_labels_too(text: str) -> None:
+    assert mentions_secret_anywhere(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "This is the Settings screen. It lists ⟦Display⟧ and ⟦Network & internet⟧.",
+        "This screen shows [[L0]] and Wi-Fi options.",
+        "",
+    ],
+)
+def test_mentions_secret_anywhere_passes_ordinary_text(text: str) -> None:
+    assert not mentions_secret_anywhere(text)

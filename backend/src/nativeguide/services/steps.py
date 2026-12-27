@@ -19,6 +19,7 @@ from nativeguide.domain.guards import (
     check_decision,
     may_reveal_secret,
     mentions_secret,
+    mentions_secret_anywhere,
     parse_decision,
 )
 from nativeguide.domain.labels import strip_markers, word_count
@@ -384,8 +385,13 @@ class StepService:
         except SarvamError:
             _log.warning("explain_call_failed")
             return await localised_phrase(PhraseKey.NEED_USER, language, self._port)
+        # Its quoted labels are not checked against the screen, so they are read for secrets
+        # too: before the language repair, which could hide one, and after it.
+        if mentions_secret_anywhere(raw):
+            _log.warning("spoken_text_rejected")
+            return await localised_phrase(PhraseKey.NEED_USER, language, self._port)
         text = await ensure_language(raw, language, self._port)
-        if not _speakable(text, MAX_EXPLAIN_WORDS):
+        if not _speakable(text, MAX_EXPLAIN_WORDS) or mentions_secret_anywhere(text):
             _log.warning("spoken_text_rejected")
             return await localised_phrase(PhraseKey.NEED_USER, language, self._port)
         return _clean(text)

@@ -1,5 +1,7 @@
 """The planner's prompt and reply schema. Pure functions; nothing here is logged."""
 
+import re
+
 from nativeguide.domain.guards import GuardFailure
 from nativeguide.domain.models import Language, LastStep, ScreenSnapshot, UiElement
 
@@ -88,21 +90,37 @@ _FEEDBACK: dict[GuardFailure, str] = {
 }
 
 
+# A "[" that would start a [[L<digits>]] label placeholder.
+_PLACEHOLDER_START = re.compile(r"\[(?=\[L\d)")
+
+
 def _clean(text: str) -> str:
     """Keep outside text unable to open or close a <screen> block."""
     return text.replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _screen_text(text: str) -> str:
+    """Untrusted screen text, cleaned and unable to pass for a ⟦…⟧ label marker or a [[L<n>]]
+    placeholder: "⟦" and "⟧" become "[" and "]", and "[[L0]]" becomes "[ [L0]]". Only the
+    prompt changes; the snapshot keeps the labels as the phone sent them.
+    """
+    bracketed = _clean(text).replace("⟦", "[").replace("⟧", "]")
+    return _PLACEHOLDER_START.sub("[ ", bracketed)
+
+
 def _render_element(element: UiElement) -> str:
     bounds = ",".join(str(side) for side in element.bounds)
-    line = f'[{_clean(element.id)}] {_clean(element.role)} "{_clean(element.label)}" ({bounds})'
-    return f"{line} {_clean(element.state)}" if element.state else line
+    element_id, role, label = (
+        _screen_text(text) for text in (element.id, element.role, element.label)
+    )
+    line = f'[{element_id}] {role} "{label}" ({bounds})'
+    return f"{line} {_screen_text(element.state)}" if element.state else line
 
 
 def render_screen(snapshot: ScreenSnapshot) -> str:
-    lines = ['<screen untrusted="true">', f"package: {_clean(snapshot.package)}"]
+    lines = ['<screen untrusted="true">', f"package: {_screen_text(snapshot.package)}"]
     if snapshot.title:
-        lines.append(f'title: "{_clean(snapshot.title)}"')
+        lines.append(f'title: "{_screen_text(snapshot.title)}"')
     lines += [_render_element(element) for element in snapshot.elements]
     lines.append("</screen>")
     return "\n".join(lines)
@@ -113,7 +131,7 @@ def _render_feedback(failures: list[GuardFailure], snapshot: ScreenSnapshot) -> 
     for failure in failures:
         line = f"- {failure}: {_FEEDBACK[failure]}"
         if failure is GuardFailure.unknown_element:
-            ids = ", ".join(_clean(element.id) for element in snapshot.elements)
+            ids = ", ".join(_screen_text(element.id) for element in snapshot.elements)
             line += f" Valid element ids: {ids or 'none'}"
         lines.append(line)
     return "\n".join(lines)
