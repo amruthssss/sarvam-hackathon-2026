@@ -16,7 +16,8 @@
 - `:core` is pure Kotlin/JVM. No `android.*` or `androidx.*` imports. JDK classes that also exist on Android API 26 are allowed (e.g. `java.text.Normalizer`, `java.nio.ByteBuffer`).
 - No new dependencies beyond the version catalog: kotlinx-serialization-json and the JUnit BOM.
 - **No automation, anywhere under `android/`, not even in comments or test names:** the strings `performAction(`, `dispatchGesture(` and `performGlobalAction(` must not appear (`scripts/no-automation-check.ps1` fails on them). The app never taps for the user.
-- The phone never sends password-field content, text typed into editable fields, or any text from a secure window.
+- The phone never sends password-field content, text typed into editable fields (including text held by their descendant nodes), or any text from a secure window. `:core` never reads a password node's or an editable node's `text`, and contains no logging.
+- The contract (`shared/contract/step-api.md`) is not changed in this phase. A conflict with it stops the work and is reported to the user.
 - Wire names are exactly the contract's snake_case names (`package`, `has_focused_password`, `step_id`, `audio_mp3_b64`, `delivery`, ...). Enum values are exactly the contract's strings.
 - Element limits from the contract:
   - at most 60 elements;
@@ -42,8 +43,16 @@
 4. **Late or duplicate responses** (a reply for an earlier `step_id` arriving after Stop, after a `cannot_see` retry, or after a new step started): ignore it rather than speak or highlight a stale step. Pinned in Task 2.5.
 5. **Label spelling differences between the planner's `done_when` value and the live screen:** Kannada ZWNJ present or absent, a no-break space, a line break inside a label. These must still count as a match, or the user is stuck on a step they already completed. Pinned in Task 2.4.
 
-## Decisions in this plan (for review)
+## Decisions in this plan (approved 2026-12-27, with corrections C1 and C2)
 
+- **C1 (user correction): every visible password field.** Every visible password-type node is detected, not only a focused one. Its content is never read, and its whole subtree is skipped.
+  - Contract compatibility: the contract only carries `has_focused_password` and `focused_password_bounds`, and they keep their exact meaning.
+  - "Some password field is visible" is returned to the phone as `ScreenRead.passwordFieldVisible`. It is never serialized and never sent. Phase 3 uses it, for example to block the screenshot fallback (spec 7.4).
+- **C2 (user correction): editable fields include their descendants.** An editable node's typed content must never enter a snapshot, a label, a log or a backend request:
+  - its subtree is never descended into;
+  - its own `text` getter is never read;
+  - a content description equal to the typed text is not used.
+  - `:core` contains no logging at all.
 - **D1: clickable parent label.** The spec says to "merge a clickable parent's child labels". This plan uses the **first** non-blank descendant text, in reading order, as the parent's label. The remaining descendant texts stay as separate `text` elements. Reason: the backend guard requires every quoted label to equal one element label exactly. A merged "Display Dark theme, font size" would make the planner's "⟦Display⟧" fail the guard on every Settings row. The contract example already shows `"label": "Display"` for such a row.
 - **D2: editable fields.** An editable field's label is its hint or content description, **never** its typed text. Reason: OTP boxes are often ordinary (non-password) editable fields, and the anti-goals forbid reading or sending OTP fields. This also keeps chat drafts and search text private.
 - **D3: no resting `VERIFYING` phase.** The phone-side machine has no resting `VERIFYING` phase. Verification is an instant decision taken on a screen event while `WAITING` (or `SPEAKING`), so the bubble only ever shows Listening, Thinking, Speaking or Waiting (spec 7.4).
@@ -130,16 +139,22 @@
 - Consumes: `ScreenSnapshot`, `UiElement`, `Bounds`, `MAX_ELEMENTS` (Task 2.1) and `Labels.normalise` (Task 2.2).
 - Produces:
   - `data class RawRect(val left: Int, val top: Int, val right: Int, val bottom: Int) { fun toBoundsOrNull(): Bounds? }`, which returns null unless `left < right && top < bottom`.
-  - `interface UiNode` with `val text: String?`, `val contentDescription: String?`, `val hintText: String?`, `val isPassword: Boolean`, `val isVisibleToUser: Boolean`, `val isClickable: Boolean`, `val isCheckable: Boolean`, `val isChecked: Boolean`, `val isSelected: Boolean`, `val isEditable: Boolean`, `val isFocused: Boolean`, `val isCollectionItem: Boolean`, `val rect: RawRect` and `fun children(): List<UiNode>`.
-  - `object SnapshotBuilder` with `const val MAX_DEPTH = 64`, `const val MAX_VISITED = 5000`, and `fun build(root: UiNode?, packageName: String, title: String?, secureWindow: Boolean = false): ScreenSnapshot`.
+  - `interface UiNode` with `val text: String?`, `val contentDescription: String?`, `val hintText: String?`, `val isPassword: Boolean`, `val isVisibleToUser: Boolean`, `val isClickable: Boolean`, `val isCheckable: Boolean`, `val isChecked: Boolean`, `val isSelected: Boolean`, `val isEditable: Boolean`, `val isFocused: Boolean`, `val isCollectionItem: Boolean`, `val contentDescriptionIsTypedText: Boolean`, `val rect: RawRect` and `fun children(): List<UiNode>`.
+  - `data class ScreenRead(val snapshot: ScreenSnapshot, val passwordFieldVisible: Boolean)`. `passwordFieldVisible` is phone-side only and never serialized (C1).
+  - `object SnapshotBuilder` with `const val MAX_DEPTH = 64`, `const val MAX_VISITED = 5000`, and `fun build(root: UiNode?, packageName: String, title: String?, secureWindow: Boolean = false): ScreenRead`.
+  - `UiNode.isPassword` is documented as "any password-type field". Phase 3's adapter maps Android's password flag and password input types onto it.
 
 Rules (binding):
 - **Traversal.** Walk iteratively, not recursively. Stop descending beyond `MAX_DEPTH` and stop entirely after `MAX_VISITED` nodes.
-- **Skipped nodes.** Skip a node, and its whole subtree, when it is invisible. Skip a password node itself, and never read its text.
+- **Skipped nodes.** Skip a node, and its whole subtree, when it is invisible.
+- **Password nodes (C1).** Every visible password node sets `passwordFieldVisible = true`. The node itself and its whole subtree are skipped: never emitted, never used as a label source, and the `text` of the node and of every node in its subtree is never read.
+- **Editable nodes (C2).**
+  - An editable node is emitted, but its subtree is never descended into. Its children are not visited, so they are not emitted and are not label sources.
+  - Its `text` is never read.
 - **What becomes an element.** A node becomes an element when it is clickable, checkable or editable, or when it is a non-blank text node. Labels are always `Labels.normalise(...)`:
   - **Ordinary node:** label = `text`, else `contentDescription`.
-  - **Editable node:** label = `hintText`, else `contentDescription`, else `""`. Never its `text` (D2).
-  - **Clickable or checkable node with a blank own label:** it takes the first non-blank label among its visible, non-password, non-interactive descendants, in reading order. That descendant is consumed and not emitted (D1). Other descendants are processed normally.
+  - **Editable node:** label = `hintText`. If that is blank, label = `contentDescription`, used only when it is not the field's typed content. The builder cannot compare against `text` without reading it, so `UiNode` provides `val contentDescriptionIsTypedText: Boolean` (Phase 3 computes it on the device side, never in `:core`). Otherwise the label is `""` (D2, C2).
+  - **Clickable or checkable node with a blank own label:** it takes the first non-blank label among its visible, non-password, non-editable, non-interactive descendants, in reading order. The search never enters a password or editable subtree. That descendant is consumed and not emitted (D1). Other descendants are processed normally.
 - **Role.**
   - `edit` if editable;
   - else `switch` if checkable;
@@ -149,15 +164,23 @@ Rules (binding):
 - **State.** `"on"` or `"off"` when checkable; else `"selected"` when selected; else null. `clickable` is the node's `isClickable`.
 - **Bounds.** Drop any node whose `rect.toBoundsOrNull()` is null.
 - **Ordering and ids.** Sort by `(top, left)`; ties keep traversal order. Take the first 60, then assign ids `e1..eN`.
-- **Focused password.** The first visible password node with `isFocused` and valid bounds sets `hasFocusedPassword = true` and `focusedPasswordBounds`. A focused password node with invalid bounds leaves both unset; its text is still never read.
-- **Empty snapshot.** When `root == null` or `secureWindow`, the result is `elements = emptyList()` and `hasFocusedPassword = false`.
+- **Focused password (unchanged contract fields).** The first visible password node with `isFocused` and valid bounds sets `hasFocusedPassword = true` and `focusedPasswordBounds`. A focused password node with invalid bounds leaves both unset; its text is still never read, and `passwordFieldVisible` is still true.
+- **Empty snapshot.** When `root == null` or `secureWindow`, the result is `elements = emptyList()`, `hasFocusedPassword = false` and `passwordFieldVisible = false`. Nothing is read.
 - `title` goes through `Labels.normalise` and is null if blank.
 
 - [ ] **Step 1: Write the failing tests** using small `FakeNode` trees:
   - `settingsRowsUseTitleAsLabel`: a clickable collection item with children "Display" and "Dark theme, font size" gives an element `list_item` labelled "Display" and a `text` element "Dark theme, font size". There is no element labelled "Display Dark theme, font size".
+  - **Read canary:** `FakeNode` takes `forbidTextRead: Boolean`. With it set, reading `text` throws `AssertionError("text read")`. Every password and editable node in the tests below uses `forbidTextRead = true`, and so does every node inside their subtrees, so any read fails the test.
   - `passwordNodeNeverAppears`: a clickable parent with a password child whose text is "hunter2" gives no element and no label containing "hunter2". The same holds when the password node is the parent's only child.
-  - `focusedPasswordReportsBoundsOnly`: a focused password node gives `hasFocusedPassword == true` and the right bounds, and no element carries its text.
-  - `editableUsesHintNeverTypedText`: an editable node with text "4821" and hint "Enter OTP" gives label "Enter OTP" and role `edit`. No label contains "4821".
+  - `unfocusedPasswordDetected` (C1): an unfocused visible password field gives `passwordFieldVisible == true`, `hasFocusedPassword == false`, and no element from it. An invisible password field gives `passwordFieldVisible == false`.
+  - `passwordSubtreeSkipped` (C1): a password node with a child text node "hunter2" gives no element and no label containing it, and the canary does not fire.
+  - `focusedPasswordReportsBoundsOnly`: a focused password node gives `hasFocusedPassword == true`, the right bounds and `passwordFieldVisible == true`. No element carries its text.
+  - `focusedPasswordWithInvalidBounds`: gives `hasFocusedPassword == false` and `passwordFieldVisible == true`.
+  - `editableUsesHintNeverTypedText`: an editable node with text "4821" and hint "Enter OTP" gives label "Enter OTP" and role `edit`. No label contains "4821", and the canary does not fire.
+  - `editableSubtreeSkipped` (C2): an editable node whose child text node holds "draft message 4821" gives one `edit` element with the hint as its label. No element or label contains "draft" or "4821". The child's `children()` is never called (counted).
+  - `editableContentDescriptionThatIsTypedTextIgnored` (C2): an editable with a blank hint, contentDescription "4821" and `contentDescriptionIsTypedText = true` gives label "". With `contentDescriptionIsTypedText = false` and contentDescription "Search", it gives label "Search".
+  - `clickableRowNeverBorrowsFromEditableOrPassword` (C1, C2): a clickable row with no own label whose children are [an editable holding typed text, a password node, a text node "Wi-Fi name"] gets the label "Wi-Fi name".
+  - `serializedSnapshotHasNoSecrets`: encode the snapshot from a tree containing every secret above with `ContractJson`. The JSON contains none of "hunter2", "4821" or "draft", and has no `passwordFieldVisible` key.
   - `invisibleSubtreeSkipped`: an invisible parent hides its visible clickable child.
   - `invalidBoundsDropped` (Review Focus 1): nodes with rects `(0,0,0,10)`, `(10,0,5,10)` and `(0,10,10,10)` are not emitted. Building the snapshot does not throw, and the result re-encodes with `ContractJson`.
   - `readingOrderIds`: three nodes at tops 300, 100 and 100 (lefts 0, 500, 0) get ids `e1` (100,0), `e2` (100,500) and `e3` (300,0).
@@ -237,7 +260,7 @@ Rules:
     - `data class PlaybackEnded(val nowMs: Long)`, covering both finished and failed playback
     - `data class ScreenSettled(val current: ScreenSnapshot, val nowMs: Long)`
     - `data class Tick(val nowMs: Long)`
-    - `data object RequestFailed`
+    - `data class RequestFailed(val stepId: String)`
     - `data object StopRequested`
   - `sealed interface Effect`:
     - `data object StartRecording`
@@ -260,14 +283,15 @@ Transitions (binding). Any pair not listed returns the same state with no effect
 | IDLE, NEED_USER | BubbleTapped | LISTENING | `StartRecording` |
 | DONE | BubbleTapped | LISTENING | `StartNewSession`, `StartRecording` |
 | LISTENING | BubbleTapped | THINKING, with `pendingStepId` = new id | `SendStep(id, null, withRecording = true)` |
-| THINKING | StepReceived whose `stepId != pendingStepId` | unchanged | none (Review Focus 4) |
+| any phase | StepReceived whose `stepId != pendingStepId`, or any StepReceived outside THINKING | unchanged | none (Review Focus 4) |
 | THINKING | StepReceived, `NEXT_STEP` or `USER_INPUT`, `playable` | SPEAKING, active set, `waitingSinceMs = null` | `ShowInstruction(text, false)`, `Highlight(bounds)` if bounds non-null, `PlayAudio` |
 | THINKING | StepReceived, `NEXT_STEP` or `USER_INPUT`, not playable | WAITING, `waitingSinceMs = nowMs` | `ShowInstruction(text, true)`, `Highlight(bounds)` if non-null |
 | THINKING | StepReceived, `TASK_DONE` or `REFUSED` | DONE, active cleared | `ClearHighlight`, `ShowInstruction(text, !playable)`, `PlayAudio` if playable, `EndSession` |
 | THINKING | StepReceived, `NEED_USER` | NEED_USER, active cleared | `ClearHighlight`, `ShowInstruction(text, !playable)`, `PlayAudio` if playable |
 | THINKING | StepReceived, `CANNOT_SEE`, retries < 3 | THINKING, retries + 1, `pendingStepId` = new id | `ShowInstruction(text, !playable)`, `PlayAudio` if playable, `SendStep(newId, null, false, delayMs = 1500)` |
 | THINKING | StepReceived, `CANNOT_SEE`, retries ≥ 3 | NEED_USER | `ShowInstruction(text, !playable)`, `PlayAudio` if playable |
-| THINKING | RequestFailed | NEED_USER, `pendingStepId = null` | `ClearHighlight`, `ShowConnectionProblem` |
+| THINKING | RequestFailed with `stepId == pendingStepId` | NEED_USER, `pendingStepId = null` | `ClearHighlight`, `ShowConnectionProblem` |
+| any phase | RequestFailed for any other id, or outside THINKING | unchanged | none |
 | SPEAKING | PlaybackEnded | WAITING, `waitingSinceMs = nowMs` | none |
 | SPEAKING | ScreenSettled, verdict `DONE` | THINKING, new id | `StopAudio`, `ClearHighlight`, `SendStep(id, LastStep(prevId, DONE), false)` |
 | SPEAKING | ScreenSettled, other verdict | unchanged | none |
@@ -280,14 +304,21 @@ How the table's values are computed:
 - The verdict is `VerificationPolicy.verdict(active.response.doneWhen, active.snapshot, active.response.elementId, current, elapsed)`.
 - `elapsed` is `nowMs - waitingSinceMs`, or `0` while SPEAKING.
 - `prevId` is `active.response.stepId`.
+- Accepting a response sets `pendingStepId = null`, unless the same row sets a new one. This means a duplicate delivery of an already-accepted response is ignored.
 - Retries reset to 0 on any non-`CANNOT_SEE` response.
+- On `EndSession`, Phase 3 cancels any delayed `SendStep` that has not gone yet. Even if one slipped through, its response would be ignored by the stale-response rows.
 - Every new `SendStep` takes a fresh id from `newStepId()`. Network retries that re-send the *same* id belong to the client (Task 2.6, used in Phase 3) and are never machine events.
 
 - [ ] **Step 1: Write the failing tests.** Use a counter-based `newStepId`, so ids are `"s1"`, `"s2"`, and so on. Cover:
   - one test per table row, asserting the exact resulting `phase` and the exact effect list;
   - `fullHappyPath`: tap, tap, next_step (spoken), PlaybackEnded, ScreenSettled done, task_done. Assert the full effect sequence and that the second `SendStep` carries `LastStep("s1", DONE)`;
   - `textOnlyGoesStraightToWaiting`: a `text_only` `next_step` gives WAITING, a prominent instruction, and no `PlayAudio`;
-  - `staleResponseIgnored` (Review Focus 4): (a) a response for `"s1"` after a `cannot_see` retry moved `pendingStepId` to `"s2"` is ignored; (b) any `StepReceived` after `StopRequested` (IDLE) is ignored;
+  - `staleResponseIgnored` (Review Focus 4). Each of these returns the same state and **no effects** (in particular no `ShowInstruction`, `Highlight` or `PlayAudio`):
+    - (a) a response for `"s1"` after a `cannot_see` retry moved `pendingStepId` to `"s2"`;
+    - (b) any `StepReceived` after `StopRequested` (IDLE);
+    - (c) the same accepted response delivered twice, where the second is a no-op;
+    - (d) a matching-id `StepReceived` in each of LISTENING, SPEAKING, WAITING, NEED_USER and DONE, as a parameterized test;
+    - (e) a `RequestFailed` for an old id while a newer step is pending.
   - `cannotSeeRetriesThenNeedUser`: three cannot_see responses each schedule a delayed `SendStep`, and the fourth gives NEED_USER;
   - `waitTimeoutSendsNotDone`: a Tick at 44,999 ms changes nothing; a Tick at 45,000 ms sends `NOT_DONE`;
   - `unlistedPairsAreNoOps`: PlaybackEnded in IDLE, Tick in THINKING and BubbleTapped in SPEAKING return the same state with no effects;
