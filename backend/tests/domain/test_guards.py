@@ -45,21 +45,23 @@ def test_valid_decision_has_no_failures() -> None:
     assert check_decision(decision(), snapshot()) == []
 
 
-@pytest.mark.parametrize("status", ["next_step", "cannot_see"])
-def test_element_not_on_screen_is_rejected(status: str) -> None:
-    result = check_decision(decision(element_id="e9", status=status, action="none"), snapshot())
+def test_element_not_on_screen_is_rejected() -> None:
+    result = check_decision(decision(element_id="e9", action="none"), snapshot())
 
     assert result == [GuardFailure.unknown_element]
 
 
-@pytest.mark.parametrize("status", ["task_done", "need_user"])
-def test_finishing_without_an_action_allows_any_element_id(status: str) -> None:
-    result = check_decision(decision(element_id="e9", status=status, action="none"), snapshot())
+@pytest.mark.parametrize("element_id", ["e9", ""])
+@pytest.mark.parametrize("status", ["task_done", "need_user", "cannot_see"])
+def test_no_target_without_an_action_allows_any_element_id(status: str, element_id: str) -> None:
+    result = check_decision(
+        decision(element_id=element_id, status=status, action="none"), snapshot()
+    )
 
     assert result == []
 
 
-@pytest.mark.parametrize("status", ["task_done", "need_user"])
+@pytest.mark.parametrize("status", ["task_done", "need_user", "cannot_see"])
 def test_finishing_with_an_action_still_needs_a_real_element(status: str) -> None:
     result = check_decision(decision(element_id="e9", status=status, action="tap"), snapshot())
 

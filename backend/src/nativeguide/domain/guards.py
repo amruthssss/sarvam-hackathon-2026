@@ -32,10 +32,12 @@ def _mentions_secret(instruction: str) -> bool:
 def check_decision(decision: PlannerDecision, snapshot: ScreenSnapshot) -> list[GuardFailure]:
     """Return every failed guard, in GuardFailure declaration order."""
     instruction = decision.instruction
-    points_nowhere = decision.status in ("task_done", "need_user") and decision.action == "none"
+    no_target = (
+        decision.status in ("task_done", "need_user", "cannot_see") and decision.action == "none"
+    )
     failed = {
         GuardFailure.unknown_element: (
-            not points_nowhere and snapshot.element(decision.element_id) is None
+            not no_target and snapshot.element(decision.element_id) is None
         ),
         GuardFailure.label_not_on_screen: not set(extract_labels(instruction)) <= snapshot.labels(),
         GuardFailure.too_long: word_count(instruction) > MAX_INSTRUCTION_WORDS,
