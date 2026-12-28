@@ -584,7 +584,7 @@ class GuideController(
             onStepFailed(stepId, heldGoal.goal, conflictOrGone = false)
             return
         }
-        val text = blockedCaption(kind)
+        val text = heldCaption(kind)
         if (text != null && text != hold.caption) {
             overlay.showInstruction(text, prominent = false)
             caption = Caption.STEP
@@ -592,6 +592,14 @@ class GuideController(
         }
         schedule(BLOCKED_RECHECK_MS) { sendStep(stepId, lastStep) }
     }
+
+    /**
+     * A held request on NativeGuide's own screen (its home screen, say) asks the user to open the app
+     * they need help with (final review F4). A step paused on that screen stays silent, as do
+     * NativeGuide's own overlays, which are classified [BlockKind.ACCESSIBILITY_OVERLAY].
+     */
+    private fun heldCaption(kind: BlockKind): String? =
+        if (kind == BlockKind.OWN_APP) labels().openTheApp else blockedCaption(kind)
 
     /** The held request goes: the window it waited on has closed, so its caption goes too. */
     private fun endHold() {

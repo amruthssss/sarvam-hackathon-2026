@@ -2,6 +2,7 @@ package app.nativeguide.overlay
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -12,11 +13,15 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.compose.ui.graphics.toArgb
 import app.nativeguide.ui.theme.OnPrimary
+import app.nativeguide.ui.theme.Slate600
 import app.nativeguide.ui.theme.Slate900
 import app.nativeguide.ui.theme.Teal700
 
 private const val TEXT_SP = 18f
+private const val LARGE_SP = 22f
 private const val TARGET_DP = 56
+private const val CONFIRM_DP = 64
+private const val PADDING_DP = 20
 private const val SYSTEM_BARS_DP = 48
 
 /**
@@ -32,7 +37,7 @@ internal class ConfirmationCard(
     onReject: () -> Unit,
 ) : LinearLayout(context) {
     private val buttons = mutableListOf<Button>()
-    private val words = line(transcript)
+    private val words = line("“$transcript”", LARGE_SP, bold = true)
 
     // The whole transcript, scrolling when long: the user must be able to read all they confirm.
     private val transcriptArea = CappedScrollView(context).apply {
@@ -45,9 +50,9 @@ internal class ConfirmationCard(
         orientation = VERTICAL
         background = context.cardBackground()
         elevation = context.dp(3).toFloat()
-        val padding = context.dp(16)
+        val padding = context.dp(PADDING_DP)
         setPadding(padding, padding, padding, padding)
-        addView(line(labels.heard))
+        addView(line(labels.heard, TEXT_SP, color = Slate600.toArgb()))
         addView(transcriptArea, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addButton(labels.confirm, filled = true, onConfirm)
         addButton(labels.reject, filled = false, onReject)
@@ -68,25 +73,29 @@ internal class ConfirmationCard(
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    private fun line(value: String) = TextView(context).apply {
-        text = value
-        setTextColor(Slate900.toArgb())
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, TEXT_SP)
-    }
+    private fun line(value: String, sizeSp: Float, bold: Boolean = false, color: Int = Slate900.toArgb()) =
+        TextView(context).apply {
+            text = value
+            setTextColor(color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+        }
 
     private fun addButton(label: String, filled: Boolean, action: () -> Unit) {
         val button = Button(context).apply {
             text = label
             isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, TEXT_SP)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (filled) LARGE_SP else TEXT_SP)
+            if (filled) typeface = Typeface.DEFAULT_BOLD
             setTextColor(if (filled) OnPrimary.toArgb() else Teal700.toArgb())
             background = GradientDrawable().apply {
                 cornerRadius = context.dp(12).toFloat()
                 if (filled) setColor(Teal700.toArgb()) else setStroke(context.dp(2), Teal700.toArgb())
             }
             stateListAnimator = null
-            minHeight = context.dp(TARGET_DP)
-            minimumHeight = context.dp(TARGET_DP)
+            val target = context.dp(if (filled) CONFIRM_DP else TARGET_DP)
+            minHeight = target
+            minimumHeight = target
             setOnClickListener {
                 // A second tap already queued on either button is ignored.
                 if (!it.isEnabled) return@setOnClickListener

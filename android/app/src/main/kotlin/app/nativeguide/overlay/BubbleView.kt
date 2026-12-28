@@ -1,28 +1,40 @@
 package app.nativeguide.overlay
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.LinearInterpolator
 import androidx.compose.ui.graphics.toArgb
 import app.nativeguide.R
+import app.nativeguide.ui.theme.Amber500
 import app.nativeguide.ui.theme.OnPrimary
 import app.nativeguide.ui.theme.Teal700
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
-private const val MIN_SIZE_DP = 56
+private const val MIN_SIZE_DP = 64
 private const val LABEL_SP = 14f
-private const val LABEL_PADDING_DP = 10
+private const val LABEL_PADDING_DP = 12
+private const val MARK_DP = 48
+private const val LABELLED_MARK_DP = 36
+private const val RING_DP = 3
+private const val CYCLE_MS = 1_200L
 
 /**
- * The floating teal circle: a white microphone, and the state's label unless idle. A tap clicks, a
- * long press long-clicks, and a drag moves the window through [onDrag] and [onRelease].
+ * The floating teal circle: the brand mark, and the state's label unless idle. Listening pulses an
+ * amber ring, thinking turns a progress arc, speaking sends out sound waves and waiting holds a
+ * steady ring; with system animations off these are still. A tap clicks, a long press long-clicks,
+ * and a drag moves the window through [onDrag] and [onRelease].
  */
 @SuppressLint("ViewConstructor")
 internal class BubbleView(
@@ -32,11 +44,14 @@ internal class BubbleView(
     private val onRelease: () -> Unit,
 ) : View(context) {
     private val circle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Teal700.toArgb() }
-    private val icon = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = OnPrimary.toArgb()
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeWidth = context.dp(2).toFloat()
+        strokeWidth = context.dp(RING_DP).toFloat()
     }
+    // The mark's teal square matches the circle, so only its speech bubble and ring show.
+    private val mark = context.getDrawable(R.drawable.ic_brand_mark)!!
+    private var cycle: ValueAnimator? = null
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = OnPrimary.toArgb()
         textAlign = Paint.Align.CENTER
@@ -67,6 +82,7 @@ internal class BubbleView(
             }
             contentDescription = listOfNotNull(context.getString(R.string.app_name), label).joinToString(", ")
             requestLayout()
+            updateAnimation()
             invalidate()
         }
 
@@ -84,19 +100,75 @@ internal class BubbleView(
         val centre = width / 2f
         canvas.drawCircle(centre, height / 2f, width / 2f, circle)
         val current = label
-        drawMicrophone(canvas, centre, if (current == null) height / 2f else height * 0.38f)
+        val markY = if (current == null) height / 2f else height * 0.38f
+        drawState(canvas, markY)
+        val half = context.dp(if (current == null) MARK_DP else LABELLED_MARK_DP) / 2
+        mark.setBounds(centre.toInt() - half, markY.toInt() - half, centre.toInt() + half, markY.toInt() + half)
+        mark.draw(canvas)
         if (current != null) canvas.drawText(current, centre, height * 0.76f, text)
     }
 
-    private fun drawMicrophone(canvas: Canvas, x: Float, y: Float) {
-        val unit = context.dp(1).toFloat()
-        icon.style = Paint.Style.FILL
-        shape.set(x - 4 * unit, y - 11 * unit, x + 4 * unit, y + 3 * unit)
-        canvas.drawRoundRect(shape, 4 * unit, 4 * unit, icon)
-        icon.style = Paint.Style.STROKE
-        shape.set(x - 8 * unit, y - 8 * unit, x + 8 * unit, y + 7 * unit)
-        canvas.drawArc(shape, 0f, 180f, false, icon)
-        canvas.drawLine(x, y + 7 * unit, x, y + 11 * unit, icon)
+    private fun drawState(canvas: Canvas, markY: Float) {
+        // Null when animations are off: each state then draws one still frame.
+        val phase = cycle?.animatedValue as Float?
+        val centre = width / 2f
+        val edge = min(width, height) / 2f - stroke.strokeWidth
+        when (state) {
+            BubbleState.IDLE -> Unit
+            BubbleState.LISTENING -> {
+                val swell = phase?.let { sin(it * Math.PI).toFloat() } ?: 1f
+                stroke.color = Amber500.toArgb()
+                stroke.alpha = (90 + 165 * swell).toInt()
+                canvas.drawCircle(centre, height / 2f, edge - context.dp(3) * (1 - swell), stroke)
+            }
+            BubbleState.THINKING -> {
+                shape.set(centre - edge, height / 2f - edge, centre + edge, height / 2f + edge)
+                stroke.color = OnPrimary.toArgb()
+                stroke.alpha = 60
+                canvas.drawOval(shape, stroke)
+                stroke.color = Amber500.toArgb()
+                canvas.drawArc(shape, (phase ?: 0f) * 360f - 90f, 100f, false, stroke)
+            }
+            BubbleState.SPEAKING -> {
+                stroke.color = OnPrimary.toArgb()
+                // Two arcs on each side of the mark, brightening from the inner one outwards.
+                for (wave in 0..1) {
+                    val radius = context.dp(20 + 6 * wave).toFloat()
+                    val swell = phase?.let { sin((it - wave * 0.25f) * 2 * Math.PI).toFloat() } ?: 1f
+                    stroke.alpha = (150 + 105 * swell).toInt()
+                    shape.set(centre - radius, markY - radius, centre + radius, markY + radius)
+                    canvas.drawArc(shape, -28f, 56f, false, stroke)
+                    canvas.drawArc(shape, 152f, 56f, false, stroke)
+                }
+            }
+            BubbleState.WAITING -> {
+                stroke.color = Amber500.toArgb()
+                canvas.drawCircle(centre, height / 2f, edge, stroke)
+            }
+        }
+    }
+
+    /** Runs only while attached, in a moving state, with system animations on; redraws only. */
+    private fun updateAnimation() {
+        val moving = state == BubbleState.LISTENING || state == BubbleState.THINKING || state == BubbleState.SPEAKING
+        val scale = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        if (!moving || !isAttachedToWindow || !SpotlightGeometry.pulseEnabled(scale)) {
+            cycle?.cancel()
+            cycle = null
+        } else if (cycle == null) {
+            cycle = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = CYCLE_MS
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                addUpdateListener { invalidate() }
+                start()
+            }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateAnimation()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -134,6 +206,8 @@ internal class BubbleView(
 
     override fun onDetachedFromWindow() {
         removeCallbacks(longPress)
+        cycle?.cancel()
+        cycle = null
         super.onDetachedFromWindow()
     }
 }

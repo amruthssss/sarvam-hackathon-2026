@@ -9,22 +9,31 @@ import app.nativeguide.core.contract.UiElement
  *
  * For matching only, invisible format characters (Cf) are removed and digits of any script are
  * read as ASCII digits; a kept label is sent unchanged. A group is a maximal run of digits. Groups
- * joined by exactly one space-like or hyphen-like separator form a chain. Text holds a code when a
- * group, or consecutive groups of a chain, have 4 to 8 digits in all. A group of 9 or more digits
- * holds no code on its own.
+ * joined by a run of 1 or 2 separators (space-like, hyphen-like, punctuation or line break) form a
+ * chain. Text holds a code when a group, or consecutive groups of a chain, have 4 to 8 digits in
+ * all. A group of 9 or more digits holds no code on its own.
  *
  * Any element whose label holds a code is dropped, whatever its role, and a title that holds one is
  * removed. A run of non-clickable text elements of 1 to 3 digits each is dropped when it has 4 or
  * more digits in all; clickable keypad keys are kept. Other fields, and the ids of kept elements,
- * are unchanged. Years, prices, build numbers and phone numbers may be dropped too (accepted).
+ * are unchanged. Years, dates, prices, version and build numbers, IP and phone numbers may be
+ * dropped too (accepted).
  */
 object OtpFilter {
     private val codeLength = 4..8
     private val splitPartLength = 1..3
     private const val MIN_SPLIT_DIGITS = 4
 
-    /** U+0020, U+00A0, U+202F, U+002D, U+2010, U+2011, U+2012, U+2013 and U+2212. */
-    private val separators = setOf(' ', '\u00A0', '\u202F', '-', '\u2010', '\u2011', '\u2012', '\u2013', '\u2212')
+    private const val MAX_SEPARATOR_RUN = 2
+
+    /**
+     * U+0020, U+00A0, U+202F, U+002D, U+2010, U+2011, U+2012, U+2013, U+2212, U+002E, U+002F,
+     * U+002C, U+005F, U+000A, U+000D, U+0009, U+2009 and U+2014.
+     */
+    private val separators = setOf(
+        ' ', '\u00A0', '\u202F', '-', '\u2010', '\u2011', '\u2012', '\u2013', '\u2212',
+        '.', '/', ',', '_', '\n', '\r', '\t', '\u2009', '\u2014',
+    )
 
     fun apply(snapshot: ScreenSnapshot): ScreenSnapshot {
         val elements = snapshot.elements
@@ -85,9 +94,11 @@ object OtpFilter {
             val start = i
             while (i < text.length && isAsciiDigit(text[i])) i++
             chain.add(i - start)
-            // Exactly one separator followed by a digit carries the chain on to the next group.
-            if (i + 1 < text.length && text[i] in separators && isAsciiDigit(text[i + 1])) {
-                i++
+            // A run of 1 or 2 separators followed by a digit carries the chain on to the next group.
+            var next = i
+            while (next < text.length && next - i < MAX_SEPARATOR_RUN && text[next] in separators) next++
+            if (next > i && next < text.length && isAsciiDigit(text[next])) {
+                i = next
             } else {
                 chains.add(chain)
                 chain = mutableListOf()

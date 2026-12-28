@@ -5,8 +5,9 @@ The second line of defence behind the phone's OtpFilter, with the same rule;
 
 For matching only, invisible format characters (Cf) are removed and digits of any script are
 read as ASCII digits; a kept label is unchanged. A group is a maximal run of digits. Groups
-joined by exactly one space-like or hyphen-like separator form a chain. Text holds a code when a
-group, or consecutive groups of a chain, have 4 to 8 digits in all.
+joined by a run of 1 or 2 separators (space-like, hyphen-like, punctuation or line break) form a
+chain. Text holds a code when a group, or consecutive groups of a chain, have 4 to 8 digits in all.
+Years, dates, prices, version and build numbers, IP and phone numbers may be dropped too (accepted).
 
 An element whose label holds a code is dropped, whatever its role, and a title that holds one is
 removed. A run of non-clickable text elements of 1 to 3 digits each is dropped when it has 4 or
@@ -23,9 +24,13 @@ _MIN_CODE_DIGITS = 4
 _MAX_CODE_DIGITS = 8
 _MAX_SPLIT_PART_DIGITS = 3
 
-# U+0020, U+00A0, U+202F, U+002D, U+2010, U+2011, U+2012, U+2013 and U+2212, as in OtpFilter.
-_SEPARATOR = r"[\u0020\u00a0\u202f\u002d\u2010\u2011\u2012\u2013\u2212]"
-_CHAIN = re.compile(rf"[0-9]+(?:{_SEPARATOR}[0-9]+)*")
+# U+0020, U+00A0, U+202F, U+002D, U+2010, U+2011, U+2012, U+2013, U+2212, U+002E, U+002F,
+# U+002C, U+005F, U+000A, U+000D, U+0009, U+2009 and U+2014, as in OtpFilter.
+_SEPARATOR = (
+    r"[\u0020\u00a0\u202f\u002d\u2010\u2011\u2012\u2013\u2212"
+    r"\u002e\u002f\u002c\u005f\u000a\u000d\u0009\u2009\u2014]"
+)
+_CHAIN = re.compile(rf"[0-9]+(?:{_SEPARATOR}{{1,2}}[0-9]+)*")
 _DIGITS = re.compile(r"[0-9]+")
 
 

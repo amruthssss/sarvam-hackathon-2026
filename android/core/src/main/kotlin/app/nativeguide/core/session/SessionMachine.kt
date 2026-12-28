@@ -19,8 +19,9 @@ enum class Phase { IDLE, LISTENING, THINKING, SPEAKING, WAITING, DONE, NEED_USER
  * read was not possible. [targetId] is the step's element in [snapshot]: ids are renumbered on
  * every read. [waitingSinceMs] is null while the instruction is still being spoken.
  * [blockedSinceMs] is set while a protected window covers the screen (P0-1a), null otherwise.
- * [baselinePending] is set while the step has no usable baseline (its read at arrival was blocked
- * or empty); [snapshot] is then the sent screen, and the first non-empty read replaces it.
+ * [baselinePending] is set while the step has no usable baseline (its read at arrival was blocked,
+ * empty or another app's); [snapshot] is then the sent screen, and the first non-empty read of the
+ * step's app replaces it.
  */
 data class ActiveStep(
     val response: StepResponse,
@@ -180,13 +181,16 @@ class SessionMachine(private val newStepId: () -> String) {
                 // or a next_step with no target). Its read was blocked, so it starts blocked (P0-1a+):
                 // no spotlight, and the wait is paused until the screen is readable.
                 val blockedSince = if (baseline == null) event.nowMs else null
-                // A blocked or empty read is no baseline. Until the first non-empty read becomes one,
-                // the step keeps the sent screen only to find its target there again.
-                val usable = baseline?.takeIf { it.elements.isNotEmpty() }
+                // A blocked or empty read is no baseline, and neither is another app's (a user_input
+                // has no target to re-plan on, and the user may have switched apps meanwhile). Until
+                // the first non-empty read of the step's app becomes one, the step keeps the sent
+                // screen only to find its target there again. The ring is drawn only over that app.
+                val sameApp = baseline?.packageName == event.sentSnapshot.packageName
+                val usable = baseline?.takeIf { sameApp && it.elements.isNotEmpty() }
                 val waitingSince = if (playable) null else event.nowMs
                 val effects = buildList {
                     add(Effect.ShowInstruction(response.instruction, prominent = !playable))
-                    if (blockedSince == null) response.bounds?.let { add(Effect.Highlight(it)) }
+                    if (sameApp) response.bounds?.let { add(Effect.Highlight(it)) }
                     if (playable && audio != null) add(Effect.PlayAudio(audio))
                 }
                 Transition(
@@ -316,7 +320,12 @@ class SessionMachine(private val newStepId: () -> String) {
      * screen change (fails closed).
      *
      * Another app is no baseline either: adopted, it would make the unchanged task screen look like
-     * a change when the user comes back. An empty read or another app leaves the baseline pending.
+     * a change when the user comes back. An empty read of the step's app (a loading frame) or a
+     * non-empty read of another app leaves the baseline pending.
+     *
+     * An empty read of another app is no loading frame: it is how a deny-listed app reads. The step
+     * ends there as on any other app switch (NOT_DONE, as [VerificationPolicy] gives), so neither its
+     * ring nor its caption stays over that app; the backend refuses a deny-listed app's screen.
      *
      * The ring is drawn only where the target is found on the adopted baseline, at that element's
      * bounds; until then a step that comes back from a block has none, and a step that showed one at
@@ -332,7 +341,11 @@ class SessionMachine(private val newStepId: () -> String) {
         // While pending, the step's snapshot is the sent screen, where the target id was given.
         val sent = unblocked.snapshot
         val instruction = Effect.ShowInstruction(unblocked.response.instruction, prominent = !unblocked.response.playable)
-        if (current.elements.isEmpty() || current.packageName != sent.packageName) {
+        val otherApp = current.packageName != sent.packageName
+        if (otherApp && current.elements.isEmpty()) {
+            return nextStep(state.copy(active = unblocked), unblocked, StepResult.NOT_DONE, stopAudio = state.phase == Phase.SPEAKING)
+        }
+        if (current.elements.isEmpty() || otherApp) {
             val resumed = state.copy(active = unblocked)
             return when {
                 wasBlocked -> Transition(resumed, listOf(instruction))

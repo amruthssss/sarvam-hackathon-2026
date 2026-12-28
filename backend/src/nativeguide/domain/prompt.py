@@ -108,12 +108,25 @@ Result of the last step: not_done
 "done_when":{"kind":"text_visible","value":"Display"}}
 """
 
+# One fixed line for every speech guard: what the planner wrote is never echoed back.
+_SPEECH_FEEDBACK = (
+    "Do not put web addresses, emails, phone numbers or money amounts in the instruction; "
+    "refer to screen items only by their exact ⟦label⟧."
+)
 _FEEDBACK: dict[GuardFailure, str] = {
     GuardFailure.unknown_element: "element_id is not on this screen.",
     GuardFailure.label_not_on_screen: "Text inside ⟦ ⟧ must exactly match a label on this screen.",
     GuardFailure.too_long: "The instruction is too long. Use under 25 words.",
     GuardFailure.sensitive_request: "Do not mention or ask for any secret such as a code.",
     GuardFailure.empty_instruction: "The instruction is empty. Write one short sentence.",
+    GuardFailure.done_when_already_true: (
+        "done_when must describe the screen after the tap: that text is already on this "
+        "screen, that label is already gone, or the switch already has that state."
+    ),
+    GuardFailure.unquoted_url: _SPEECH_FEEDBACK,
+    GuardFailure.unquoted_email: _SPEECH_FEEDBACK,
+    GuardFailure.unquoted_phone_number: _SPEECH_FEEDBACK,
+    GuardFailure.unquoted_money: _SPEECH_FEEDBACK,
 }
 _INVALID_REPLY = "Your previous reply was not valid JSON matching the schema."
 # Always the last lines of the user message: the rules, restated after the long screen data.

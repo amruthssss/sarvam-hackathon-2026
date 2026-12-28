@@ -15,14 +15,16 @@ import app.nativeguide.core.contract.Bounds
 import app.nativeguide.ui.theme.Amber500
 import app.nativeguide.ui.theme.Slate900
 
-private const val DIM_ALPHA = 140 // 55%
+private const val DIM_ALPHA = 102 // 40%
 internal const val SPOTLIGHT_MARGIN_DP = 8
 private const val RING_DP = 4
-private const val CORNER_DP = 8
+private const val HALO_DP = 12
+private const val HALO_ALPHA = 80
+private const val CORNER_DP = 12
 private const val PULSE_MS = 1_200L
 private const val PULSE_LOW_ALPHA = 100
 
-/** Dims the screen except the target, which gets an amber ring. It never takes touches. */
+/** Dims the screen except the target, which gets an amber ring and soft halo. It never takes touches. */
 @SuppressLint("ViewConstructor")
 internal class SpotlightView(context: Context) : View(context) {
     private val location = IntArray(2)
@@ -35,6 +37,13 @@ internal class SpotlightView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = context.dp(RING_DP).toFloat()
         color = Amber500.toArgb()
+    }
+    // A wider faint stroke under the ring, so the edge reads softly on light and dark screens.
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = context.dp(HALO_DP).toFloat()
+        color = Amber500.toArgb()
+        alpha = HALO_ALPHA
     }
     private var pulse: ValueAnimator? = null
 
@@ -82,6 +91,7 @@ internal class SpotlightView(context: Context) : View(context) {
         val corner = context.dp(CORNER_DP).toFloat()
         canvas.drawColor(dim)
         canvas.drawRoundRect(hole, corner, corner, clear)
+        canvas.drawRoundRect(hole, corner, corner, halo)
         canvas.drawRoundRect(hole, corner, corner, ring)
     }
 }

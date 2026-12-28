@@ -29,8 +29,9 @@ object DoneWhenEvaluator {
      * so a condition that rests on one is never met.
      *
      * A condition that already held on [stepSnapshot] proves nothing about the step (CD-17): a
-     * `text_visible` value must be absent there, and an `element_gone` value present. A switch
-     * already in the wanted state is a true state, so `toggle_state` has no such rule.
+     * `text_visible` value must be absent there, and an `element_gone` value present. Likewise a
+     * `toggle_state` is never done while the target on [stepSnapshot] already had the wanted state
+     * (trimmed, any case): only a change to that state counts.
      *
      * An empty read (no root, a secure window or a loading frame) is no proof of anything, so
      * `element_gone` and `screen_changed` need a screen with elements. `element_gone`,
@@ -56,12 +57,12 @@ object DoneWhenEvaluator {
                 sameApp && current.elements.isNotEmpty() && signature(current) != signature(stepSnapshot)
             DoneWhenKind.TOGGLE_STATE -> {
                 // Element ids are renumbered on every read, so the target is found again by its label.
-                val target = stepSnapshot.elements.firstOrNull { it.id == targetElementId }?.label
+                val target = stepSnapshot.elements.firstOrNull { it.id == targetElementId }
                 val wanted = doneWhen.value.trim()
-                sameApp && target != null && isLabel(target) && wanted.isNotEmpty() &&
-                    current.elements.any {
-                        Labels.matches(it.label, target) && it.state?.trim().equals(wanted, ignoreCase = true)
-                    }
+                fun isWanted(state: String?) = state?.trim().equals(wanted, ignoreCase = true)
+                sameApp && target != null && isLabel(target.label) && wanted.isNotEmpty() &&
+                    !isWanted(target.state) &&
+                    current.elements.any { Labels.matches(it.label, target.label) && isWanted(it.state) }
             }
         }
     }

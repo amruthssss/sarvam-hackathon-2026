@@ -12,6 +12,7 @@ import pytest
 from conftest import ScriptedTranscriber, confirm_text, seed_goal_into
 from nativeguide.domain.models import (
     ConfirmedGoal,
+    DoneWhen,
     DoneWhenKind,
     Language,
     LastStep,
@@ -289,6 +290,355 @@ async def test_the_retry_names_the_missing_label_and_logs_none_of_it(
     assert 'Not on this screen: "ZZSENTINEL".' in port.messages[1][-1]["content"]
     assert "guard_failure failures=label_not_on_screen" in caplog.text
     assert "ZZSENTINEL" not in caplog.text
+
+
+ALREADY_TRUE_FEEDBACK = (
+    "- done_when_already_true: done_when must describe the screen after the tap: that text is "
+    "already on this screen, that label is already gone, or the switch already has that state."
+)
+
+
+def _rejection(messages: list[dict[str, str]]) -> str:
+    """The feedback section of a planner prompt, or "" if it has none."""
+    sections = messages[-1]["content"].split("\n\n")
+    return next((s for s in sections if s.startswith("Your previous reply was rejected")), "")
+
+
+async def test_already_true_done_when_is_repaired() -> None:
+    # "Display" is already on the screen; "Font size" is on the page the tap opens.
+    port = RecordingFake(
+        [reply(kind="text_visible", value="Display"), reply(kind="text_visible", value="Font size")]
+    )
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert len(chat_calls(port)) == 2
+    assert response.status is StepStatus.next_step
+    assert response.done_when == DoneWhen(kind=DoneWhenKind.text_visible, value="Font size")
+    assert _rejection(port.messages[0]) == ""
+    assert ALREADY_TRUE_FEEDBACK in _rejection(port.messages[1]).split("\n")
+    assert session.history == ["Tap Display."]
+
+
+async def test_already_true_done_when_on_last_attempt_falls_back_to_screen_changed() -> None:
+    # step-api.md: next_step needs a done_when, and screen_changed's value may be empty.
+    port = FakeSarvam(
+        [reply(kind="text_visible", value="Display"), reply(kind="element_gone", value="Wallpaper")]
+    )
+    service, session = make(port)
+    # The same step accepted at once, for what the session should record.
+    control_service, control = make(FakeSarvam([reply()]))
+    expected = await control_service.handle(request(control))
+
+    response = await service.handle(request(session))
+
+    assert len(chat_calls(port)) == 2
+    assert response.status is StepStatus.next_step
+    assert response.done_when == DoneWhen(kind=DoneWhenKind.screen_changed, value="")
+    assert response.element_id == "e1"
+    assert response.bounds == DISPLAY_BOUNDS
+    assert response.instruction == expected.instruction == "Tap Display."
+    assert session.history == control.history == ["Tap Display."]
+    assert session.given_labels == control.given_labels == {"Display"}
+    assert session.planned_steps == control.planned_steps == 1
+    assert session.last_given == control.last_given
+    assert session.state is control.state is SessionState.SPEAKING
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        reply(element_id="e9", kind="text_visible", value="Display"),  # + unknown_element
+        reply(instruction="Tap ⟦Wallpaper⟧.", kind="element_gone", value="Wallpaper"),  # + label
+    ],
+)
+async def test_already_true_plus_another_failure_on_last_attempt_is_need_user(second: str) -> None:
+    port = FakeSarvam([reply(kind="text_visible", value="Display"), second])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert len(chat_calls(port)) == 2
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert response.element_id is None
+    assert response.done_when is None
+    assert session.state is SessionState.NEED_USER
+    assert session.history == []
+    assert session.planned_steps == 0
+
+
+async def test_already_set_toggle_on_last_attempt_is_need_user(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A switch already on: pointing at it could lead the user to turn it off.
+    caplog.set_level(logging.DEBUG)
+    wifi_on = UiElement(
+        id="e1", role="switch", label="Wi-Fi", state="on", bounds=DISPLAY_BOUNDS, clickable=True
+    )
+    toggle_on = reply(instruction="Turn on ⟦Wi-Fi⟧.", kind="toggle_state", value="on")
+    service, session = make(FakeSarvam([toggle_on, toggle_on]))
+
+    response = await service.handle(request(session, screen=settings_screen(elements=[wifi_on])))
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages.count("guard_failure failures=done_when_already_true") == 2
+    assert "done_when_fallback kind=screen_changed" not in messages
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert response.element_id is None
+    assert response.bounds is None
+    assert response.done_when is None
+    assert session.state is SessionState.NEED_USER
+    assert session.history == []
+    assert session.planned_steps == 0
+
+
+async def test_the_done_when_fallback_logs_no_label(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    screen = settings_screen(
+        elements=[
+            element("e1", "Display", DISPLAY_BOUNDS),
+            element("e2", "ZZSENTINEL", (0, 300, 1080, 450)),
+        ]
+    )
+    already_shown = reply(kind="text_visible", value="ZZSENTINEL")
+    service, session = make(FakeSarvam([already_shown, already_shown]))
+
+    response = await service.handle(request(session, screen=screen))
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert "done_when_fallback kind=screen_changed" in messages
+    assert response.done_when == DoneWhen(kind=DoneWhenKind.screen_changed, value="")
+    assert "ZZSENTINEL" not in caplog.text
+    assert all("ZZSENTINEL" not in str(record.__dict__) for record in caplog.records)
+
+
+async def test_the_already_true_guard_logs_no_label(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    screen = settings_screen(
+        elements=[
+            element("e1", "Display", DISPLAY_BOUNDS),
+            element("e2", "ZZSENTINEL", (0, 300, 1080, 450)),
+        ]
+    )
+    port = RecordingFake(
+        [
+            reply(kind="text_visible", value="ZZSENTINEL"),
+            reply(kind="text_visible", value="Font size"),
+        ]
+    )
+    service, session = make(port)
+
+    response = await service.handle(request(session, screen=screen))
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert "guard_failure failures=done_when_already_true" in messages
+    assert response.status is StepStatus.next_step
+    assert "ZZSENTINEL" not in caplog.text
+    assert all("ZZSENTINEL" not in str(record.__dict__) for record in caplog.records)
+    assert "ZZSENTINEL" not in _rejection(port.messages[1])
+
+
+# --- speech guards (Proposal 3) ---------------------------------------------------
+#
+# The replies hold the kind of text Guard A keeps from the user, around a ZZSENTINEL marker.
+# Assertions name only a case id, so a failure never prints that text or the logs.
+
+SPEECH_FEEDBACK = (
+    "Do not put web addresses, emails, phone numbers or money amounts in the instruction; "
+    "refer to screen items only by their exact \u27e6label\u27e7."
+)
+GUARD_A_REPLIES = {
+    "unquoted_url": reply(instruction="Tap ⟦Display⟧, then visit ZZSENTINEL.com."),
+    "unquoted_email": reply(instruction="Tap ⟦Display⟧, then write to ZZSENTINEL@example.com."),
+    "unquoted_phone_number": reply(instruction="Tap ⟦Display⟧, then call ZZSENTINEL 98765 43210."),
+    "unquoted_money": reply(instruction="Tap ⟦Display⟧, then pay ZZSENTINEL ₹4321."),
+}
+# Parts of the replies above that must never reach a log line or a retry prompt.
+GUARD_A_SECRETS = ("ZZSENTINEL", "example.com", "98765", "43210", "4321", "₹")
+
+
+def leaks(text: str) -> bool:
+    return any(secret in text for secret in GUARD_A_SECRETS)
+
+
+def log_messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records]
+
+
+# The attributes every LogRecord has, plus the two a formatter adds. Their values (times, thread,
+# process and task ids, line numbers, paths) are not content, and can hold a short digit run like
+# "4321" by chance.
+_STANDARD_RECORD_FIELDS = frozenset(logging.LogRecord("", 0, "", 0, "", None, None).__dict__) | {
+    "message",
+    "asctime",
+}
+
+
+def record_content(record: logging.LogRecord) -> str:
+    """The parts of a record that can carry content: the message, its args and any extra fields."""
+    extras = {k: v for k, v in record.__dict__.items() if k not in _STANDARD_RECORD_FIELDS}
+    return "\n".join((record.getMessage(), str(record.msg), repr(record.args), repr(extras)))
+
+
+@pytest.mark.parametrize("code", list(GUARD_A_REPLIES))
+async def test_a_guard_a_failure_is_repaired_and_logs_only_its_code(
+    code: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    port = RecordingFake([GUARD_A_REPLIES[code], reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    retry = port.messages[1] if len(port.messages) > 1 else []
+    rejection = _rejection(retry) if retry else ""
+    retry_prompt = "\n".join(message["content"] for message in retry)
+    checks = {
+        "two calls": len(chat_calls(port)) == 2,
+        "repaired step": response.status is StepStatus.next_step,
+        "spoken repair": response.instruction == "Tap Display.",
+        "history": session.history == ["Tap Display."],
+        "first prompt clean": _rejection(port.messages[0]) == "",
+        "feedback line": f"- {code}: {SPEECH_FEEDBACK}" in rejection.split("\n"),
+        "retry prompt content-free": not leaks(retry_prompt),
+        "code logged": f"guard_failure failures={code}" in log_messages(caplog),
+        "log content-free": not leaks(caplog.text),
+        "records content-free": not any(leaks(record_content(r)) for r in caplog.records),
+    }
+    failed = [name for name, ok in checks.items() if not ok]
+    assert failed == [], f"case {code}"
+
+
+@pytest.mark.parametrize("code", list(GUARD_A_REPLIES))
+async def test_guard_a_failures_on_both_attempts_give_need_user(
+    code: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    bad = GUARD_A_REPLIES[code]
+    service, session = make(FakeSarvam([bad, bad]))
+
+    response = await service.handle(request(session))
+
+    messages = log_messages(caplog)
+    checks = {
+        "need_user": response.status is StepStatus.need_user,
+        "fixed phrase": response.instruction == ENGLISH[PhraseKey.NEED_USER],
+        "no target": response.element_id is None and response.bounds is None,
+        "no done_when": response.done_when is None,
+        "state": session.state is SessionState.NEED_USER,
+        "nothing given": session.history == [] and session.planned_steps == 0,
+        "two failures logged": messages.count(f"guard_failure failures={code}") == 2,
+        "no fallback": "done_when_fallback kind=screen_changed" not in messages,
+        "log content-free": not leaks(caplog.text),
+    }
+    failed = [name for name, ok in checks.items() if not ok]
+    assert failed == [], f"case {code}"
+
+
+ALREADY_TRUE_WITH_MONEY = reply(
+    instruction="Tap ⟦Display⟧ and pay ZZSENTINEL ₹4321.", kind="text_visible", value="Display"
+)
+
+
+async def test_a_guard_a_failure_keeps_an_already_true_step_out_of_the_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Only a lone done_when_already_true falls back to screen_changed on the last attempt.
+    caplog.set_level(logging.DEBUG)
+    port = FakeSarvam([reply(kind="text_visible", value="Display"), ALREADY_TRUE_WITH_MONEY])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    messages = log_messages(caplog)
+    checks = {
+        "two calls": len(chat_calls(port)) == 2,
+        "need_user": response.status is StepStatus.need_user,
+        "fixed phrase": response.instruction == ENGLISH[PhraseKey.NEED_USER],
+        "no done_when": response.done_when is None,
+        "nothing given": session.history == [] and session.planned_steps == 0,
+        "both codes": "guard_failure failures=done_when_already_true,unquoted_money" in messages,
+        "no fallback": "done_when_fallback kind=screen_changed" not in messages,
+        "log content-free": not leaks(caplog.text),
+    }
+    failed = [name for name, ok in checks.items() if not ok]
+    assert failed == [], "case already-true-plus-money"
+
+
+def screen_with_heading() -> ScreenSnapshot:
+    return settings_screen(
+        elements=[
+            element("e1", "Display", DISPLAY_BOUNDS),
+            element("e2", "ZZSENTINEL", (0, 300, 1080, 450)),
+        ]
+    )
+
+
+HEADING_REPLY = reply(instruction="Under ⟦ZZSENTINEL⟧, tap ⟦Display⟧.")
+
+
+async def test_a_label_mismatch_is_logged_with_its_count_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    port = RecordingFake([HEADING_REPLY])
+    service, session = make(port)
+
+    response = await service.handle(request(session, screen=screen_with_heading()))
+
+    messages = log_messages(caplog)
+    checks = {
+        # Log-only: the step is answered as planned, with no repair call.
+        "planned step": response.status is StepStatus.next_step and response.element_id == "e1",
+        "one call": len(chat_calls(port)) == 1,
+        "count logged once": messages.count("label_element_mismatch count=1") == 1,
+        "no guard failure": not any(message.startswith("guard_failure") for message in messages),
+        "log content-free": "ZZSENTINEL" not in caplog.text,
+        "records content-free": all("ZZSENTINEL" not in str(r.__dict__) for r in caplog.records),
+    }
+    failed = [name for name, ok in checks.items() if not ok]
+    assert failed == [], "case heading-label"
+
+
+async def test_a_label_mismatch_is_logged_after_the_done_when_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    already_shown = reply(
+        instruction="Under ⟦ZZSENTINEL⟧, tap ⟦Display⟧.", kind="text_visible", value="Display"
+    )
+    service, session = make(FakeSarvam([already_shown, already_shown]))
+
+    response = await service.handle(request(session, screen=screen_with_heading()))
+
+    messages = log_messages(caplog)
+    fallback = "done_when_fallback kind=screen_changed"
+    after_fallback = messages[messages.index(fallback) + 1 :] if fallback in messages else []
+    checks = {
+        "fallback": response.done_when == DoneWhen(kind=DoneWhenKind.screen_changed, value=""),
+        "mismatch after the fallback": "label_element_mismatch count=1" in after_fallback,
+        "log content-free": "ZZSENTINEL" not in caplog.text,
+    }
+    failed = [name for name, ok in checks.items() if not ok]
+    assert failed == [], "case heading-label-fallback"
+
+
+async def test_no_label_mismatch_is_logged_for_a_rejected_or_matching_step(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    rejected = reply(instruction="Under ⟦ZZSENTINEL⟧, tap ⟦Display⟧ and pay ₹4321.")
+    service, session = make(FakeSarvam([rejected, reply()]))
+
+    response = await service.handle(request(session, screen=screen_with_heading()))
+
+    messages = log_messages(caplog)
+    assert response.status is StepStatus.next_step
+    assert "guard_failure failures=unquoted_money" in messages
+    assert not any(message.startswith("label_element_mismatch") for message in messages)
 
 
 async def test_two_bad_replies_give_need_user() -> None:

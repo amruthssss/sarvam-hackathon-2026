@@ -258,24 +258,53 @@ async def test_translate_sends_the_request(sarvam: SarvamHttp, api: respx.Router
     }
 
 
-@pytest.mark.parametrize("speaker", [None, "test-speaker"])
-async def test_speak_sends_speaker_only_when_set(api: respx.Router, speaker: str | None) -> None:
+@pytest.mark.parametrize("preprocessing", [True, False])
+@pytest.mark.parametrize(
+    ("settings", "language", "speaker", "pace"),
+    [
+        ({}, Language.KN, "chaitra_kn_narration", 0.85),
+        ({}, Language.ML, "sreejith_ml_customer", 0.77),
+        (
+            {"speakers": {Language.KN: "spoorthi_kn_customer"}},
+            Language.KN,
+            "spoorthi_kn_customer",
+            0.71,
+        ),
+        ({"speaker": "test-speaker"}, Language.ML, "test-speaker", 0.85),
+    ],
+    ids=["default", "slower-pace", "one-language", "every-language"],
+)
+async def test_speak_sends_the_voice_of_the_language(
+    api: respx.Router,
+    settings: dict[str, Any],
+    language: Language,
+    speaker: str,
+    pace: float,
+    preprocessing: bool,
+) -> None:
     route = api.post("/text-to-speech").respond(json={"audios": ["SUQz"]})
-    adapter = SarvamHttp(KEY, speaker=speaker)
+    adapter = SarvamHttp(KEY, preprocessing=preprocessing, **settings)
 
-    assert await adapter.speak("Tap Pay", Language.KN) == b"ID3"
+    assert await adapter.speak("Tap Pay", language) == b"ID3"
     await adapter.aclose()
 
-    expected: dict[str, object] = {
+    assert sent_json(route) == {
         "text": "Tap Pay",
-        "language_code": "kn-IN",
+        "language_code": language.value,
         "model": "bulbul:v4-flash",
-        "pace": 0.85,
+        "speaker": speaker,
+        "pace": pace,
+        "enable_preprocessing": preprocessing,
         "output_audio_codec": "mp3",
     }
-    if speaker:
-        expected["speaker"] = speaker
-    assert sent_json(route) == expected
+
+
+async def test_speak_preprocesses_by_default(sarvam: SarvamHttp, api: respx.Router) -> None:
+    route = api.post("/text-to-speech").respond(json={"audios": ["SUQz"]})
+
+    await sarvam.speak("Tap Pay", Language.EN)
+
+    assert sent_json(route)["enable_preprocessing"] is True
 
 
 async def test_custom_base_url_and_injected_client() -> None:

@@ -103,3 +103,16 @@ async def test_speech_cut_off_by_a_timeout_is_not_cached() -> None:
     assert await speech.speak("Tap Display", Language.EN) == b"ID3fake:Tap Display"
     assert await speech.speak("Tap Display", Language.EN) == b"ID3fake:Tap Display"
     assert port.calls == [("speak", "en-IN")]
+
+
+async def test_a_changed_voice_does_not_reuse_the_old_clip() -> None:
+    port = FakeSarvam([])
+    overrides: dict[Language, str] = {}
+    speech = SpeechService(port, speakers=overrides)
+
+    await speech.speak("Tap Display", Language.EN)
+    overrides[Language.EN] = "another_en_voice"
+    await speech.speak("Tap Display", Language.EN)
+    await speech.speak("Tap Display", Language.EN)
+
+    assert port.calls == [("speak", "en-IN"), ("speak", "en-IN")]

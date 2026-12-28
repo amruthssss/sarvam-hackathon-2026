@@ -113,6 +113,30 @@ class DoneWhenEvaluatorTest {
         assertTrue(isDone(DoneWhenKind.TOGGLE_STATE, "ON", on, step, "e1"), "upper case")
     }
 
+    /** Proposal 2: a switch already in the wanted state when the step arrived proves nothing about the tap. */
+    @Test
+    fun toggleAlreadyInTheWantedStateNeverCompletes() {
+        val step = screen(element("e1", "Wi-Fi", "switch", state = "on"))
+        val reread = screen(element("e1", "Display"), element("e2", "Wi-Fi", "switch", state = "on"))
+
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", step, step, "e1"), "unchanged")
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "ON ", step, step, "e1"), "case and space")
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", reread, step, "e1"), "renumbered ids")
+        val spaced = screen(element("e1", "Wi-Fi", "switch", state = " On "))
+        assertFalse(isDone(DoneWhenKind.TOGGLE_STATE, "on", step, spaced, "e1"), "state with spaces")
+    }
+
+    @Test
+    fun toggleThatChangesToTheWantedStateCompletes() {
+        val on = screen(element("e1", "Wi-Fi", "switch", state = "on"))
+        val off = screen(element("e1", "Wi-Fi", "switch", state = "off"))
+        val stateless = screen(element("e1", "Wi-Fi", "switch"))
+
+        assertTrue(isDone(DoneWhenKind.TOGGLE_STATE, "on", on, off, "e1"), "off to on")
+        assertTrue(isDone(DoneWhenKind.TOGGLE_STATE, "off", off, on, "e1"), "on to off")
+        assertTrue(isDone(DoneWhenKind.TOGGLE_STATE, "on", on, stateless, "e1"), "no state to on")
+    }
+
     @Test
     fun whitespaceOnlyToggleValueIsNeverDone() {
         val step = screen(element("e1", "Wi-Fi", "switch", state = "off"))

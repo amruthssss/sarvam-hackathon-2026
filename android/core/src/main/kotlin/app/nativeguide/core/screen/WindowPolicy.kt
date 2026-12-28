@@ -29,7 +29,9 @@ object WindowPolicy {
             packageName.isNullOrBlank() -> BlockKind.UNKNOWN
             facts.keyguardLocked -> BlockKind.KEYGUARD
             packageName == SYSTEM_UI_PACKAGE -> BlockKind.SYSTEM_UI
-            packageName == facts.ownPackage -> BlockKind.OWN_APP
+            // NativeGuide's own overlays (bubble, caption, card) are not its own screen in front.
+            packageName == facts.ownPackage ->
+                if (facts.windowKind == WindowKind.ACCESSIBILITY_OVERLAY) BlockKind.ACCESSIBILITY_OVERLAY else BlockKind.OWN_APP
             else -> when (facts.windowKind) {
                 WindowKind.APPLICATION -> null
                 WindowKind.INPUT_METHOD -> BlockKind.INPUT_METHOD

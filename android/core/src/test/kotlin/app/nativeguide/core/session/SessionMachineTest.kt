@@ -879,6 +879,147 @@ class SessionMachineTest {
         assertEquals(machine.reduce(blocked, StopRequested), machine.reduce(blocked, ScreenSettled(settings, 5_000 + 120_000)))
     }
 
+    // --- Final review F1: a user_input step takes its baseline and its ring only from its own app ---
+
+    /** The focused password field. Production sends its bounds as a user_input step's bounds. */
+    private val passwordField = Bounds(0, 400, 1080, 500)
+
+    /** The screen a production user_input step is planned from: a focused password field. */
+    private val passwordDialog = ScreenSnapshot(
+        "com.android.settings",
+        "Wi-Fi",
+        hasFocusedPassword = true,
+        focusedPasswordBounds = passwordField,
+        elements = listOf(UiElement("e1", "button", "Connect", null, Bounds(0, 600, 1080, 700), clickable = true)),
+    )
+
+    /**
+     * Core review M5: a user_input step in the shape the backend sends it (`steps.py`): no element
+     * id, the focused password field's bounds, and `screen_changed`.
+     */
+    private fun userInput(spoken: Boolean = false) = StepResponse(
+        status = StepStatus.USER_INPUT,
+        stepId = "s9",
+        elementId = null,
+        bounds = passwordField,
+        instruction = "Type the password yourself",
+        doneWhen = DoneWhen(DoneWhenKind.SCREEN_CHANGED),
+        audioMp3B64 = if (spoken) audio else null,
+        delivery = if (spoken) Delivery.SPOKEN else Delivery.TEXT_ONLY,
+    )
+
+    /** [userInput] arrives for a request that carried [passwordDialog]; [baseline] is the read at arrival. */
+    private fun userInputArrives(baseline: ScreenSnapshot?, spoken: Boolean = false) =
+        machine.reduce(thinking(pending = "s9"), StepReceived(userInput(spoken), passwordDialog, 5_000, baseline = baseline))
+
+    private val typeThePassword = ShowInstruction("Type the password yourself", true)
+    private val messages = screen("Home router", packageName = "com.google.android.apps.messaging")
+
+    /** How the phone reads a deny-listed app: an empty read under its package. */
+    private val bank = ScreenSnapshot("com.example.bank", null, elements = emptyList())
+
+    /** The user switched apps before the step arrived: no ring over that app, and its screen is no baseline. */
+    @Test
+    fun aUserInputStepArrivingOverAnotherAppDrawsNoRingThere() {
+        for (other in listOf(messages, bank)) {
+            val t = userInputArrives(baseline = other)
+            assertEquals(Phase.WAITING, t.state.phase, other.packageName)
+            assertEquals(listOf(typeThePassword), t.effects, other.packageName)
+            assertEquals(passwordDialog, t.state.active?.snapshot, other.packageName)
+            assertEquals(true, t.state.active?.baselinePending, other.packageName)
+            assertNull(t.state.active?.blockedSinceMs, other.packageName)
+        }
+    }
+
+    /** Core review I1(a): a scroll in the other app is no screen change of the step, so never DONE. */
+    @Test
+    fun aChangeInTheAppReadAtArrivalNeverCompletesTheStep() {
+        val arrived = userInputArrives(baseline = messages).state
+        val scrolled = machine.reduce(arrived, ScreenSettled(screen("Mum", "com.google.android.apps.messaging"), 7_000))
+        assertEquals(Phase.WAITING, scrolled.state.phase)
+        assertNull(scrolled.state.lastSentLastStep)
+        assertTrue(scrolled.effects.none { it is SendStep || it is Highlight })
+
+        // Back on the unchanged dialog: that is the baseline, not a change. Only a later change completes the step.
+        val back = machine.reduce(scrolled.state, ScreenSettled(passwordDialog, 8_000))
+        assertEquals(Phase.WAITING, back.state.phase)
+        assertEquals(passwordDialog, back.state.active?.snapshot)
+        assertEquals(false, back.state.active?.baselinePending)
+        val connected = machine.reduce(back.state, ScreenSettled(screen("Connected"), 9_000))
+        assertEquals(LastStep("s9", StepResult.DONE), connected.state.lastSentLastStep)
+    }
+
+    /**
+     * Core review I1(b): an empty read of another app is no loading frame of the step's app. It is how
+     * a deny-listed app reads, so the step ends at once as on any other app switch (NOT_DONE): the
+     * ring goes, the step's caption goes with the step, and the backend refuses that app's screen.
+     */
+    @Test
+    fun anEmptyReadOfAnotherAppEndsAStepWaitingForItsBaseline() {
+        val loading = userInputArrives(baseline = passwordDialog.copy(elements = emptyList()))
+        assertEquals(listOf(typeThePassword, Highlight(passwordField)), loading.effects) // a loading frame: ring kept
+        val left = machine.reduce(loading.state, ScreenSettled(bank, 6_000))
+        assertEquals(Phase.THINKING, left.state.phase)
+        assertEquals(listOf(ClearHighlight, SendStep("s1", LastStep("s9", StepResult.NOT_DONE), withRecording = false)), left.effects)
+
+        val arrivedThere = userInputArrives(baseline = bank)
+        val stillThere = machine.reduce(arrivedThere.state, ScreenSettled(bank, 6_000))
+        assertEquals(Phase.THINKING, stillThere.state.phase)
+        assertEquals(listOf(ClearHighlight, SendStep("s2", LastStep("s9", StepResult.NOT_DONE), withRecording = false)), stillThere.effects)
+    }
+
+    /** After a block, an empty read of another app does not show the step again over that app. */
+    @Test
+    fun anEmptyReadOfAnotherAppAfterABlockDoesNotShowTheStepAgain() {
+        val blocked = userInputArrives(baseline = null)
+        assertEquals(listOf(typeThePassword), blocked.effects)
+        val t = machine.reduce(blocked.state, ScreenSettled(bank, 6_000))
+        assertEquals(Phase.THINKING, t.state.phase)
+        assertEquals(listOf(ClearHighlight, SendStep("s1", LastStep("s9", StepResult.NOT_DONE), withRecording = false)), t.effects)
+    }
+
+    @Test
+    fun anEmptyReadOfAnotherAppWhileSpeakingStopsTheAudio() {
+        val speaking = userInputArrives(baseline = passwordDialog.copy(elements = emptyList()), spoken = true)
+        assertEquals(Phase.SPEAKING, speaking.state.phase)
+        val t = machine.reduce(speaking.state, ScreenSettled(bank, 6_000))
+        assertEquals(Phase.THINKING, t.state.phase)
+        assertEquals(
+            listOf(StopAudio, ClearHighlight, SendStep("s1", LastStep("s9", StepResult.NOT_DONE), withRecording = false)),
+            t.effects,
+        )
+    }
+
+    /** The same-app paths in the production shape are unchanged by F1. */
+    @Test
+    fun aUserInputStepInItsOwnAppIsUnchanged() {
+        val usable = userInputArrives(baseline = passwordDialog)
+        assertEquals(listOf(typeThePassword, Highlight(passwordField)), usable.effects)
+        assertEquals(passwordDialog, usable.state.active?.snapshot)
+        assertEquals(false, usable.state.active?.baselinePending)
+        assertNull(usable.state.active?.targetId)
+        val done = machine.reduce(usable.state, ScreenSettled(screen("Connected"), 7_000))
+        assertEquals(LastStep("s9", StepResult.DONE), done.state.lastSentLastStep)
+
+        // A loading frame of the step's app: the ring stays, empty reads that follow change nothing,
+        // and the first non-empty read of that app is the baseline, with no verdict.
+        val loadingFrame = ScreenSnapshot("com.android.settings", null, elements = emptyList())
+        val loading = userInputArrives(baseline = loadingFrame)
+        assertEquals(listOf(typeThePassword, Highlight(passwordField)), loading.effects)
+        assertEquals(true, loading.state.active?.baselinePending)
+        assertNoOp(loading.state, ScreenSettled(loadingFrame, 6_000))
+        val adopted = machine.reduce(loading.state, ScreenSettled(passwordDialog, 7_000))
+        assertEquals(listOf(ClearHighlight), adopted.effects) // element-less: no located ring (deferred minor 199)
+        assertEquals(false, adopted.state.active?.baselinePending)
+        assertEquals(Phase.WAITING, adopted.state.phase)
+
+        // Ruling 193: a non-empty read of another app leaves the baseline pending and clears the ring.
+        val away = machine.reduce(loading.state, ScreenSettled(messages, 7_000))
+        assertEquals(listOf(ClearHighlight), away.effects)
+        assertEquals(Phase.WAITING, away.state.phase)
+        assertEquals(true, away.state.active?.baselinePending)
+    }
+
     // --- Stop ---
 
     @ParameterizedTest

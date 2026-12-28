@@ -270,6 +270,35 @@ def test_unknown_element_feedback_on_an_empty_screen() -> None:
     assert "Valid element ids: none" in user
 
 
+def test_already_true_done_when_feedback_renders_without_labels() -> None:
+    _, user = _messages(
+        guard_feedback=[GuardFailure.done_when_already_true], unmatched=["Font size"]
+    )
+    assert user.split("\n\n")[-2] == (
+        "Your previous reply was rejected. Fix these problems:\n"
+        "- done_when_already_true: done_when must describe the screen after the tap: that text "
+        "is already on this screen, that label is already gone, or the switch already has that "
+        "state."
+    )
+
+
+SPEECH_FEEDBACK = (
+    "Do not put web addresses, emails, phone numbers or money amounts in the instruction; "
+    "refer to screen items only by their exact \u27e6label\u27e7."
+)
+
+
+@pytest.mark.parametrize(
+    "code", ["unquoted_url", "unquoted_email", "unquoted_phone_number", "unquoted_money"]
+)
+def test_speech_guard_feedback_is_one_fixed_line(code: str) -> None:
+    # Fixed text only: the address, number or amount the planner wrote is never echoed back.
+    _, user = _messages(guard_feedback=[GuardFailure(code)], unmatched=["Font size"])
+    assert user.split("\n\n")[-2] == (
+        f"Your previous reply was rejected. Fix these problems:\n- {code}: {SPEECH_FEEDBACK}"
+    )
+
+
 def test_every_failure_is_explained() -> None:
     _, user = _messages(guard_feedback=list(GuardFailure))
     for failure in GuardFailure:

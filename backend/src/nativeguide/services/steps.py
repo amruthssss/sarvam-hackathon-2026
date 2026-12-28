@@ -28,6 +28,7 @@ from nativeguide.domain.guards import (
     check_decision,
     goal_reveals_secret,
     invalid_reply_fields,
+    label_element_mismatches,
     may_reveal_secret,
     mentions_secret,
     mentions_secret_anywhere,
@@ -92,6 +93,9 @@ RESPONSE_DEADLINE_S = 32.0
 """Each response, speech included, is ready within about this long; the phone waits 35 s."""
 TTS_MIN_S = 0.5
 """Speech is not attempted when no more time than this is left for it."""
+
+_SCREEN_CHANGED = DoneWhen(kind=DoneWhenKind.screen_changed, value="")
+"""The done_when of a last-attempt step whose own done_when was already true."""
 
 _RESULT_EVENTS: dict[StepResult, Event] = {
     StepResult.done: Event.verified_done,
@@ -303,6 +307,8 @@ class StepService:
             turn.failure = "timeout"
             return await self._out_of_time(session, req)
         turn.planned = decision is not None
+        if decision is not None:  # accepted by the guards, perhaps through the fallback
+            _log_label_mismatches(decision, req.screen)
         return await self._respond(session, req, decision, deadline)
 
     def _claim(self, session: Session, record: PendingTranscription, req: StepRequest) -> None:
@@ -334,12 +340,18 @@ class StepService:
     async def _plan(
         self, goal: str, session: Session, req: StepRequest, turn: _Turn
     ) -> PlannerDecision | None:
-        """Ask the planner up to PLANNER_ATTEMPTS times; None if no reply passes the guards."""
+        """Ask the planner up to PLANNER_ATTEMPTS times; None if no reply passes the guards.
+
+        On the last attempt, a next_step whose only failure is an already-true text_visible or
+        element_gone done_when is accepted with done_when screen_changed (value ""), which
+        step-api.md allows. Never a toggle_state: pointing at a switch already in the wanted
+        state could lead the user to flip it back.
+        """
         # What was wrong with the previous reply, for the retry's prompt only; never logged.
         feedback: list[GuardFailure] = []
         unmatched: list[str] = []
         invalid_fields: list[str] | None = None
-        for _ in range(PLANNER_ATTEMPTS):
+        for attempt in range(1, PLANNER_ATTEMPTS + 1):
             messages = build_planner_messages(
                 goal,
                 req.language,
@@ -380,6 +392,14 @@ class StepService:
                 return decision
             unmatched = unmatched_labels(decision.instruction, req.screen, earlier)
             _log.warning("guard_failure failures=%s", ",".join(feedback))
+            if (
+                attempt == PLANNER_ATTEMPTS
+                and decision.status == "next_step"
+                and decision.done_when.kind is not DoneWhenKind.toggle_state
+                and feedback == [GuardFailure.done_when_already_true]
+            ):
+                _log.info("done_when_fallback kind=screen_changed")
+                return decision.model_copy(update={"done_when": _SCREEN_CHANGED})
         return None
 
     async def _respond(
@@ -552,6 +572,15 @@ def _log_outcome(response: StepResponse, turn: _Turn, ms: int) -> None:
         "text_only" if response.audio_mp3_b64 is None else "spoken",
         ms,
     )
+
+
+def _log_label_mismatches(decision: PlannerDecision, screen: ScreenSnapshot) -> None:
+    """Guard B, log-only: the count of quoted labels that are not the target's own, never the
+    labels. It neither blocks the step nor feeds the repair.
+    """
+    count = label_element_mismatches(decision, screen)
+    if count:
+        _log.info("label_element_mismatch count=%d", count)
 
 
 def _claimed(turn: _Turn) -> PendingTranscription | None:

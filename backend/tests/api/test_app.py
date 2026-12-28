@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import respx
 from fastapi import FastAPI
 
 from nativeguide.api import app as app_module
@@ -44,6 +45,8 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "SARVAM_API_KEY",
         "DEMO_TOKEN",
         "TTS_SPEAKER",
+        "TTS_SPEAKERS",
+        "TTS_PREPROCESSING",
         "SARVAM_BASE_URL",
         "PLANNER_TEMPERATURE",
         "PLANNER_REASONING_EFFORT",
@@ -242,6 +245,8 @@ class RecordingHttp:
         api_key: str,
         base_url: str,
         speaker: str | None,
+        speakers: dict[Language, str],
+        preprocessing: bool,
         schema_mode: str,
         temperature: float,
         reasoning_effort: str,
@@ -251,6 +256,7 @@ class RecordingHttp:
         self.api_key = api_key
         self.base_url = base_url
         self.speaker = speaker
+        self.voices = (speakers, preprocessing)
         self.schema_mode = schema_mode
         self.speaks = 0
         self.closed = False
@@ -274,6 +280,8 @@ async def test_a_configured_key_builds_the_http_adapter_and_closes_it_on_shutdow
             sarvam_api_key="placeholder-not-a-key",
             sarvam_base_url="https://sarvam.example",
             tts_speaker="anushka",
+            tts_speakers={"hi-IN": "priya_hi_customer"},
+            tts_preprocessing=False,
             planner_schema_mode="json_object",
         )
     )
@@ -286,6 +294,7 @@ async def test_a_configured_key_builds_the_http_adapter_and_closes_it_on_shutdow
     assert http.api_key == "placeholder-not-a-key"
     assert http.base_url == "https://sarvam.example"
     assert http.speaker == "anushka"
+    assert http.voices == ({Language.HI: "priya_hi_customer"}, False)
     assert http.schema_mode == "json_object"
     assert http.speaks == 27
     assert http.closed
@@ -850,7 +859,68 @@ def test_explain_response_delivery_follows_the_audio() -> None:
     ).model_dump() == {"text": "x", "audio_mp3_b64": None, "delivery": "text_only"}
 
 
+async def test_a_rejected_voice_gives_a_text_only_step() -> None:
+    app = create_app(
+        settings(
+            sarvam_api_key="placeholder-not-a-key",
+            tts_speakers={"en-IN": "no_such_voice"},
+        )
+    )
+    with respx.mock(base_url="https://api.sarvam.ai") as sarvam:
+        sarvam.post("/speech-to-text").respond(json={"transcript": GOAL})
+        sarvam.post("/v2/chat/completions").respond(
+            json={"choices": [{"message": {"content": reply()}}]}
+        )
+        tts = sarvam.post("/text-to-speech").respond(400)
+        async with running(app) as client:
+            await app.state.prewarm
+            body = await confirmed_step(client)
+            response = (await client.post("/v1/step", data={"request": body})).json()
+
+    assert response["instruction"] == "Tap Display."
+    assert response["audio_mp3_b64"] is None
+    assert response["delivery"] == "text_only"
+    assert json.loads(tts.calls.last.request.content)["speaker"] == "no_such_voice"
+
+
 # --- settings -------------------------------------------------------------------
+
+
+def test_voice_settings_defaults() -> None:
+    configured = settings()
+    assert configured.tts_speakers == {}
+    assert configured.tts_preprocessing is True
+
+
+def test_voice_settings_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", TOKEN)
+    monkeypatch.setenv("TTS_SPEAKERS", '{"hi-IN": "priya_hi_customer"}')
+    monkeypatch.setenv("TTS_PREPROCESSING", "false")
+    loaded = load_settings(env_file=None)
+    assert loaded.tts_speakers == {Language.HI: "priya_hi_customer"}
+    assert loaded.tts_preprocessing is False
+
+
+def test_blank_tts_speakers_means_no_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", TOKEN)
+    monkeypatch.setenv("TTS_SPEAKERS", " ")
+    assert load_settings(env_file=None).tts_speakers == {}
+
+
+@pytest.mark.parametrize(
+    "value", ["not json", '["a"]', '{"xx-IN": "a_voice"}', '{"hi-IN": " "}', '{"hi-IN": 3}']
+)
+def test_bad_tts_speakers_fails_naming_it_without_values(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", TOKEN)
+    monkeypatch.setenv("TTS_SPEAKERS", value)
+    with pytest.raises(ConfigError) as caught:
+        load_settings(env_file=None)
+    assert str(caught.value) == "missing or invalid setting(s): TTS_SPEAKERS"
+
+
+# --- the earlier settings tests ---------------------------------------------------
 
 
 def test_a_blank_key_and_speaker_mean_none() -> None:

@@ -5,8 +5,10 @@ import pytest
 from nativeguide.domain.guards import (
     GuardFailure,
     check_decision,
+    done_when_already_true,
     goal_reveals_secret,
     invalid_reply_fields,
+    label_element_mismatches,
     may_reveal_secret,
     mentions_secret,
     mentions_secret_anywhere,
@@ -39,6 +41,7 @@ def decision(
     element_id: str = "e1",
     status: str = "next_step",
     action: str = "tap",
+    done_when: DoneWhen | None = None,
 ) -> PlannerDecision:
     return PlannerDecision.model_validate(
         {
@@ -46,7 +49,7 @@ def decision(
             "element_id": element_id,
             "action": action,
             "instruction": instruction,
-            "done_when": DoneWhen(kind=DoneWhenKind.screen_changed, value=""),
+            "done_when": done_when or DoneWhen(kind=DoneWhenKind.screen_changed, value=""),
         }
     )
 
@@ -317,13 +320,18 @@ def test_blank_instruction_is_rejected(instruction: str) -> None:
 def test_all_failures_are_reported_in_a_stable_order() -> None:
     instruction = "Type your password in ⟦Nowhere⟧ " + "now " * 40
 
-    result = check_decision(decision(instruction, element_id="e9"), snapshot())
+    already_shown = DoneWhen(kind=DoneWhenKind.text_visible, value=WIFI)
+
+    result = check_decision(
+        decision(instruction, element_id="e9", done_when=already_shown), snapshot()
+    )
 
     assert result == [
         GuardFailure.unknown_element,
         GuardFailure.label_not_on_screen,
         GuardFailure.too_long,
         GuardFailure.sensitive_request,
+        GuardFailure.done_when_already_true,
     ]
 
 
@@ -479,3 +487,536 @@ def test_extra_labels_allow_a_label_given_earlier() -> None:
     assert check_decision(decision("You opened ⟦Wifi⟧"), snapshot(), given) == []
     result = check_decision(decision("You opened ⟦Bluetooth⟧"), snapshot(), given)
     assert result == [GuardFailure.label_not_on_screen]
+
+
+# --- done_when_already_true (Proposal 2) ---------------------------------------------
+
+
+def step_with(
+    kind: DoneWhenKind, value: str, element_id: str = "e1", status: str = "next_step"
+) -> PlannerDecision:
+    action = "tap" if status == "next_step" else "none"
+    return decision(
+        element_id=element_id,
+        status=status,
+        action=action,
+        done_when=DoneWhen(kind=kind, value=value),
+    )
+
+
+def switches(*states: str | None) -> ScreenSnapshot:
+    """e1 is the Wi-Fi switch; e2, e3, ... are other switches. One state per switch."""
+    labels = (WIFI, "Bluetooth", "Airplane mode")
+    return ScreenSnapshot(
+        package="com.android.settings",
+        elements=[
+            UiElement(
+                id=f"e{n}",
+                role="switch",
+                label=label,
+                state=state,
+                bounds=(0, 0, 10, 10),
+                clickable=True,
+            )
+            for n, (label, state) in enumerate(zip(labels, states, strict=False), start=1)
+        ],
+    )
+
+
+def test_text_visible_already_on_screen_is_rejected() -> None:
+    step = step_with(DoneWhenKind.text_visible, "Bluetooth")
+    screen = snapshot(WIFI, "Bluetooth")
+
+    assert done_when_already_true(step, screen)
+    assert check_decision(step, screen) == [GuardFailure.done_when_already_true]
+
+
+def test_text_visible_only_after_the_tap_passes() -> None:
+    step = step_with(DoneWhenKind.text_visible, "Saved networks")
+    screen = snapshot(WIFI, "Bluetooth")
+
+    assert not done_when_already_true(step, screen)
+    assert check_decision(step, screen) == []
+
+
+def test_element_gone_label_already_absent_is_rejected() -> None:
+    step = step_with(DoneWhenKind.element_gone, "Connect")
+
+    assert done_when_already_true(step, snapshot(WIFI))
+    assert check_decision(step, snapshot(WIFI)) == [GuardFailure.done_when_already_true]
+
+
+def test_element_gone_label_present_passes() -> None:
+    step = step_with(DoneWhenKind.element_gone, "Connect")
+    screen = snapshot(WIFI, "Connect")
+
+    assert not done_when_already_true(step, screen)
+    assert check_decision(step, screen) == []
+
+
+@pytest.mark.parametrize(
+    ("state", "value"), [("on", "on"), ("off", "off"), ("On", " on "), (" ON ", "On"), ("on", "ON")]
+)
+def test_toggle_already_in_wanted_state_is_rejected(state: str, value: str) -> None:
+    step = step_with(DoneWhenKind.toggle_state, value)
+    screen = switches(state)
+
+    assert done_when_already_true(step, screen)
+    assert check_decision(step, screen) == [GuardFailure.done_when_already_true]
+
+
+@pytest.mark.parametrize(("state", "value"), [("off", "on"), ("on", "off"), ("selected", "on")])
+def test_toggle_in_other_state_passes(state: str, value: str) -> None:
+    step = step_with(DoneWhenKind.toggle_state, value)
+    screen = switches(state)
+
+    assert not done_when_already_true(step, screen)
+    assert check_decision(step, screen) == []
+
+
+def test_toggle_without_state_or_target_is_not_already_true() -> None:
+    no_state = switches(None)
+    toggle_on = step_with(DoneWhenKind.toggle_state, "on")
+    assert not done_when_already_true(toggle_on, no_state)
+    assert check_decision(toggle_on, no_state) == []
+
+    # The other guards report a missing target; this one does not.
+    unknown = step_with(DoneWhenKind.toggle_state, "on", element_id="e9")
+    assert not done_when_already_true(unknown, switches("on"))
+    assert check_decision(unknown, switches("on")) == [GuardFailure.unknown_element]
+
+    # Only the target's own state counts, not another switch already in that state.
+    assert not done_when_already_true(toggle_on, switches("off", "on"))
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\u200c", " \u200d \n"])
+@pytest.mark.parametrize("kind", [DoneWhenKind.text_visible, DoneWhenKind.element_gone])
+def test_blank_values_are_rejected(kind: DoneWhenKind, value: str) -> None:
+    step = step_with(kind, value)
+    screen = snapshot(WIFI, "")  # an unlabelled element names nothing
+
+    assert done_when_already_true(step, screen)
+    assert check_decision(step, screen) == [GuardFailure.done_when_already_true]
+
+
+@pytest.mark.parametrize("value", ["", WIFI, "Saved networks"])
+def test_screen_changed_and_missing_done_when_pass(value: str) -> None:
+    step = step_with(DoneWhenKind.screen_changed, value)
+
+    assert not done_when_already_true(step, snapshot())
+    assert check_decision(step, snapshot()) == []
+    # PlannerDecision requires done_when: a reply without one never reaches the guards.
+    missing = json.dumps({key: v for key, v in VALID_REPLY.items() if key != "done_when"})
+    assert parse_decision(missing) is None
+    assert invalid_reply_fields(missing) == ["done_when"]
+
+
+# Mirrors android/core/src/test/kotlin/app/nativeguide/core/text/LabelsTest.kt: the planner's
+# value (first) is compared with a screen label (second) as the phone's Labels.matches does.
+_PYTHON_WHITESPACE = (
+    "\u0009\u000a\u000b\u000c\u000d\u001c\u001d\u001e\u001f\u0020\u0085\u00a0"
+    "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029"
+    "\u202f\u205f\u3000"
+)
+_KANNADA = "ಕನ್ನಡ" * 80  # 400 code points
+_LABEL_PAIRS = [
+    ("  Network\n&\u00a0internet \t", "Network & internet", True),
+    *((f"a{space}{space}b", "a b", True) for space in _PYTHON_WHITESPACE),
+    *((f"a{kept}b", "ab", False) for kept in "\u180e\u200b\u2060\ufeff"),
+    ("a\u200cb", "ab", True),
+    ("a\u200db", "ab", True),
+    ("e\u0301", "\u00e9", True),
+    ("\u00e9", "e\u0301", True),
+    ("a" * 400, "a" * 300, True),
+    ("a" * 299 + "😀😀", "a" * 299 + "😀", True),
+    ("😀" * 301, "😀" * 300, True),
+    ("e\u0301" * 400, "\u00e9" * 300, True),
+    ("a" * 299 + " b", "a" * 299, True),
+    ("a" * 300, "a" * 299, False),
+    # Cut to 300 code points first, then drop joiners, as Labels does: the cut keeps the joiner
+    # and drops "b"; dropping joiners first would keep "b".
+    ("a" * 299 + "\u200c" + "b", "a" * 299, True),
+    (_KANNADA, _KANNADA[:300], True),
+    ("ಪಾಸ್\u200cವರ್ಡ್", "ಪಾಸ್ವರ್ಡ್", True),
+    ("ಪಾಸ್\u200dವರ್ಡ್", "ಪಾಸ್ವರ್ಡ್", True),
+    ("ಪಾಸ್ವರ್ಡ್", "ಪಾಸ್\u200cವರ್ಡ್", True),
+    ("Font\nsize", "Font size", True),
+    ("Display", "Displays", False),
+    ("display", "Display", False),
+]
+
+
+@pytest.mark.parametrize(("value", "on_screen", "matches"), _LABEL_PAIRS)
+def test_matching_ignores_joiners_spaces_and_nfc(value: str, on_screen: str, matches: bool) -> None:
+    screen = snapshot(WIFI, on_screen)
+    visible = step_with(DoneWhenKind.text_visible, value)
+    gone = step_with(DoneWhenKind.element_gone, value)
+
+    assert done_when_already_true(visible, screen) is matches
+    assert done_when_already_true(gone, screen) is not matches
+
+
+@pytest.mark.parametrize("status", ["task_done", "need_user", "cannot_see"])
+def test_non_next_step_decisions_are_not_checked(status: str) -> None:
+    screen = switches("on")
+    for kind, value in [
+        (DoneWhenKind.text_visible, WIFI),
+        (DoneWhenKind.element_gone, "Connect"),
+        (DoneWhenKind.toggle_state, "on"),
+    ]:
+        step = step_with(kind, value, status=status)
+
+        assert not done_when_already_true(step, screen)
+        assert check_decision(step, screen) == []
+
+
+# --- Guard A: no web address, email, phone number or money amount outside labels (P3) ----
+#
+# Cases are (id, instruction, labels on screen). The instructions hold the kind of text Guard A
+# keeps from the user, so a failure names only the case id: compute the result, then assert on
+# it with the id. Expected failures are codes; GuardFailure is a StrEnum, so they compare equal.
+
+_TLDS = "com in org net io co app link ly me xyz info gov edu".split()  # the brief's list
+
+
+def guard_case(
+    instruction: str, labels: tuple[str, ...] = (), status: str = "next_step"
+) -> list[GuardFailure]:
+    """check_decision for `instruction` on a screen with `labels` (Wi-Fi when none)."""
+    element_id, action = ("e1", "tap") if status == "next_step" else ("", "none")
+    return check_decision(decision(instruction, element_id, status, action), snapshot(*labels))
+
+
+_PLAIN = [
+    ("en", f"Tap ⟦{WIFI}⟧ to see nearby networks.", ()),
+    ("en-two-sentences", f"Tap ⟦{WIFI}⟧. Then go back.", ()),
+    ("kn", f"⟦{WIFI}⟧ ಮೇಲೆ ಒತ್ತಿ.", ()),
+    ("hi", f"⟦{WIFI}⟧ पर टैप करें।", ()),
+    ("app-and-info-words", "Open the Settings app and look for the info icon.", ()),
+    ("abbreviation", "Tap the gear, e.g. the one at the top.", ()),
+    ("at-sign-alone", "Look @ the top of the list.", ()),
+    ("handle-without-domain", "Search for @nativeguide in the list.", ()),
+    ("hours", f"Wait 2 hrs, then tap ⟦{WIFI}⟧.", ()),
+    ("hours-then-number", "Set it to 2 hrs 5 mins.", ()),
+    ("currency-without-number", "Choose INR or Rs as the currency.", ()),
+    ("amount-in-a-label", "Pay ₹⟦500⟧.", ("500",)),
+]
+
+
+@pytest.mark.parametrize(("case", "instruction", "labels"), _PLAIN, ids=[c[0] for c in _PLAIN])
+def test_plain_instruction_passes(case: str, instruction: str, labels: tuple[str, ...]) -> None:
+    result = guard_case(instruction, labels)
+
+    assert result == [], f"case {case}"
+
+
+_SMALL_NUMBERS = [
+    ("label-2", "Tap ⟦2⟧", ("2",)),
+    ("wait-5", "wait 5 seconds", ()),
+    ("android-14", "Android 14", ()),
+    ("page-2-of-3", "Page 2 of 3", ()),
+    ("devanagari-5", "५ सेकंड रुकें", ()),
+    ("kannada-14", "Android ೧೪", ()),
+    ("six-digits", "Scroll to row 123456", ()),  # a phone number needs seven
+    ("version", "Update to version 14.0.1", ()),
+    ("time", "Set the alarm for 10:30", ()),
+    ("percent", "Charge to 80% then unplug", ()),
+    ("keypad-labels", "Tap ⟦1⟧ ⟦2⟧ ⟦3⟧ ⟦4⟧ ⟦5⟧ ⟦6⟧ ⟦7⟧", tuple("1234567")),
+    # A label stands between the numbers around it, as it does when spoken.
+    ("labels-separate", "Set 2026 ⟦Year⟧ 12 ⟦Month⟧ 28", ("Year", "Month")),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "instruction", "labels"), _SMALL_NUMBERS, ids=[c[0] for c in _SMALL_NUMBERS]
+)
+def test_small_numbers_pass(case: str, instruction: str, labels: tuple[str, ...]) -> None:
+    result = guard_case(instruction, labels)
+
+    assert result == [], f"case {case}"
+
+
+_QUOTED_URLS = [
+    ("www", "www.zzsentinel.example"),
+    ("https", "https://zzsentinel.example"),
+    ("domain", "zzsentinel.com"),
+]
+
+
+@pytest.mark.parametrize(("case", "label"), _QUOTED_URLS, ids=[c[0] for c in _QUOTED_URLS])
+def test_quoted_url_label_passes_guard_a(case: str, label: str) -> None:
+    result = guard_case(f"Tap ⟦{label}⟧ to open it.", (label,))
+
+    assert result == [], f"case {case}"
+
+
+_QUOTED_OTHERS = [
+    ("email", "zzsentinel@example.com"),
+    ("phone", "1800 123 4567"),
+    ("money", "₹500"),
+]
+
+
+@pytest.mark.parametrize(("case", "label"), _QUOTED_OTHERS, ids=[c[0] for c in _QUOTED_OTHERS])
+def test_every_kind_passes_inside_a_label(case: str, label: str) -> None:
+    result = guard_case(f"Tap ⟦{label}⟧.", (label,))
+
+    assert result == [], f"case {case}"
+
+
+def test_a_recap_may_quote_an_earlier_url_label() -> None:
+    label = "www.zzsentinel.example"
+    recap = decision(f"You opened ⟦{label}⟧.", "", "task_done", "none")
+
+    result = check_decision(recap, snapshot(), frozenset({label}))
+
+    assert result == [], "case recap-earlier-label"
+
+
+_URLS = [
+    ("https", "Open https://zzsentinel.example/claim"),
+    ("http-upper", "Open HTTP://zzsentinel.example"),
+    ("www", "Visit www.zzsentinel.example"),
+    *((f"tld-{tld}", f"Visit zzsentinel.{tld} now") for tld in _TLDS),
+    ("upper", "Visit ZZSENTINEL.COM"),
+    ("subdomain-and-path", "Go to pay.zzsentinel.co.in/refund"),
+    ("leading-dot", "Visit .zzsentinel.com"),
+    ("kannada-suffix", "zzsentinel.comಗೆ ಹೋಗಿ"),
+    ("hindi-around", "zzsentinel.in पर जाएँ"),
+    ("fullwidth", "Visit ｚｚｓｅｎｔｉｎｅｌ．ｃｏｍ"),
+    ("zero-width", "Visit zzsentinel\u200b.com"),
+    ("stray-marker", "Visit www⟦.zzsentinel.example"),  # speech drops the stray marker
+    ("after-a-label", f"Tap ⟦{WIFI}⟧, then visit zzsentinel.app"),
+]
+
+
+@pytest.mark.parametrize(("case", "instruction"), _URLS, ids=[c[0] for c in _URLS])
+def test_an_unquoted_url_is_rejected(case: str, instruction: str) -> None:
+    result = guard_case(instruction)
+
+    assert result == ["unquoted_url"], f"case {case}"
+
+
+_EMAILS = [
+    ("plain", "Write to zzsentinel@example.com"),
+    ("dots-plus-subdomains", "Mail zz.sentinel+claim@mail.example.co.in"),
+    ("any-tld", "Mail zzsentinel@example.travel"),
+    ("upper", "Write to ZZSENTINEL@EXAMPLE.COM"),
+    ("kannada-suffix", "zzsentinel@example.orgಗೆ ಬರೆಯಿರಿ"),
+    ("fullwidth-at", "Write to zzsentinel＠example.com"),
+]
+
+
+@pytest.mark.parametrize(("case", "instruction"), _EMAILS, ids=[c[0] for c in _EMAILS])
+def test_an_unquoted_email_is_rejected(case: str, instruction: str) -> None:
+    result = guard_case(instruction)
+
+    # Only the email: its domain does not count as a web address too.
+    assert result == ["unquoted_email"], f"case {case}"
+
+
+_PHONES = [
+    ("ten-digits", "Call 9876543210"),
+    ("seven-digits", "Call 1234567"),
+    ("plus-and-spaces", "Call +91 98765 43210"),
+    ("parentheses-and-hyphen", "Call (080) 2345-6789"),
+    ("dots", "Call 1800.123.4567"),
+    ("non-breaking-hyphen", "Call 98765\u201143210"),
+    ("en-dash", "Call 98765\u201343210"),
+    ("double-space", "Call 98765  43210"),  # speech collapses whitespace runs
+    ("line-break", "Call 98765\n43210"),
+    ("fullwidth", "Call ９８７６５４３２１０"),
+    ("zero-width", "Call 98765\u200b43210"),
+    ("stray-marker", "Call 98765⟧43210"),  # speech drops the stray marker
+    ("devanagari", "९८७६५४३२१० पर कॉल करें"),
+    ("devanagari-spaced", "+९१ ९८७६५ ४३२१० पर कॉल करें"),
+    ("kannada", "೯೮೭೬೫೪೩೨೧೦ ಗೆ ಕರೆ ಮಾಡಿ"),
+]
+
+
+@pytest.mark.parametrize(("case", "instruction"), _PHONES, ids=[c[0] for c in _PHONES])
+def test_an_unquoted_phone_number_is_rejected(case: str, instruction: str) -> None:
+    result = guard_case(instruction)
+
+    assert result == ["unquoted_phone_number"], f"case {case}"
+
+
+_MONEY = [
+    ("rupee-sign", "Pay ₹500"),
+    ("rupee-sign-space", "Pay ₹ 500"),
+    ("sign-after", "Pay 500₹"),
+    ("rs", "Pay Rs 500"),
+    ("rs-dot", "Pay Rs.500"),
+    ("rs-dot-space", "Pay Rs. 500"),
+    ("rs-lowercase", "pay rs 500"),
+    ("rs-after", "Pay 500 Rs"),
+    ("rs-dot-glued-after", "Pay 500Rs."),
+    ("inr", "Pay INR 500"),
+    ("inr-after", "Pay 500 INR"),
+    ("dollar", "Send $5"),
+    ("euro", "Send €10"),
+    ("pound-after", "Send 10 £"),
+    ("yen", "Send ¥100"),
+    ("rupee-compat-sign", "Pay \u20a8500"),  # NFKC reads ₨ as "Rs"
+    ("devanagari-digits", "₹५०० भेजें"),
+    ("kannada-digits", "₹೫೦೦ ಕಳುಹಿಸಿ"),
+]
+
+
+@pytest.mark.parametrize(("case", "instruction"), _MONEY, ids=[c[0] for c in _MONEY])
+def test_an_unquoted_money_amount_is_rejected(case: str, instruction: str) -> None:
+    result = guard_case(instruction)
+
+    assert result == ["unquoted_money"], f"case {case}"
+
+
+_KNOWN_OVER_BLOCKS = [
+    # A full stop without a space before "In" reads as a .in domain.
+    ("missing-space-before-in", "Go back.In the list, find it.", ["unquoted_url"]),
+    # Dates written with dots or hyphens are a chain of 8 digits.
+    ("dotted-date", "Choose 29.12.2026 in the calendar.", ["unquoted_phone_number"]),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "instruction", "expected"), _KNOWN_OVER_BLOCKS, ids=[c[0] for c in _KNOWN_OVER_BLOCKS]
+)
+def test_known_accepted_over_blocks(case: str, instruction: str, expected: list[str]) -> None:
+    # Accepted: they fail safe to a retry with the feedback line, then to need_user.
+    result = guard_case(instruction)
+
+    assert result == expected, f"case {case}"
+
+
+_KNOWN_LIMITS = [
+    # A label between digits splits the chain, though "⟦4⟧" is heard as part of the number.
+    ("label-inside-a-number", "Call 98765⟦4⟧3210", ("4",)),
+    # ") " is two separators, so only "23 45 67" (six digits) is one chain.
+    ("close-paren-and-space", "Call (080) 23 45 67", ()),
+    # A TLD after a quoted label: the label's text is not read.
+    ("label-then-tld", "Visit ⟦zzsentinel⟧.com", ("zzsentinel",)),
+    # Currency words are not in the list; only signs, Rs and INR are.
+    ("currency-word", "Pay 1500 rupees", ()),
+    ("kannada-currency-word", "೫೦೦ ರೂಪಾಯಿ ಕಳುಹಿಸಿ", ()),
+    # Spoken spellings of an address.
+    ("spelled-domain", "Visit zzsentinel dot com", ()),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "instruction", "labels"), _KNOWN_LIMITS, ids=[c[0] for c in _KNOWN_LIMITS]
+)
+def test_known_limits_pass_guard_a(case: str, instruction: str, labels: tuple[str, ...]) -> None:
+    result = guard_case(instruction, labels)
+
+    assert result == [], f"case {case}"
+
+
+_ALL_FOUR = "Call 9876543210 or visit www.zzsentinel.example to pay ₹500; mail zz@zzsentinel.org"
+
+
+def test_guard_a_failures_come_after_the_others_in_declaration_order() -> None:
+    already_shown = DoneWhen(kind=DoneWhenKind.text_visible, value=WIFI)
+
+    result = check_decision(decision(_ALL_FOUR, done_when=already_shown), snapshot())
+
+    expected = [
+        "done_when_already_true",
+        "unquoted_url",
+        "unquoted_email",
+        "unquoted_phone_number",
+        "unquoted_money",
+    ]
+    assert result == expected, "case all-four"
+    assert list(GuardFailure)[-5:] == expected
+
+
+_RECAP_WITH_MONEY = "You sent ₹500 to the shop."
+
+
+@pytest.mark.parametrize("status", ["next_step", "task_done", "need_user", "cannot_see"])
+def test_guard_a_reads_the_instruction_of_every_status(status: str) -> None:
+    result = guard_case(_RECAP_WITH_MONEY, status=status)
+
+    assert result == ["unquoted_money"], f"case {status}"
+
+
+# --- Guard B: quoted labels that are not the target's own (log-only, Proposal 3) ----------
+
+
+def test_guard_b_exact_match_is_zero() -> None:
+    assert label_element_mismatches(decision(), snapshot()) == 0
+
+
+@pytest.mark.parametrize(
+    ("on_screen", "quoted"),
+    [
+        (SETTINGS_ZWNJ, SETTINGS_PLAIN),
+        (SETTINGS_PLAIN, SETTINGS_ZWNJ),
+        ("Network  &\ninternet", "Network & internet"),
+        ("e\u0301", "\u00e9"),
+    ],
+)
+def test_guard_b_matches_labels_as_the_phone_does(on_screen: str, quoted: str) -> None:
+    assert label_element_mismatches(decision(f"Tap ⟦{quoted}⟧"), snapshot(on_screen)) == 0
+
+
+def test_guard_b_counts_a_label_of_another_element() -> None:
+    step = decision(f"Tap ⟦{WIFI}⟧", element_id="e2")
+    screen = snapshot(WIFI, "Bluetooth")
+
+    assert label_element_mismatches(step, screen) == 1
+    assert check_decision(step, screen) == []  # log-only: never a guard failure
+
+
+def test_guard_b_counts_every_quoted_label_that_is_not_the_targets() -> None:
+    step = decision("Tap ⟦Bluetooth⟧ or ⟦Airplane mode⟧, not ⟦Bluetooth⟧ twice", element_id="e1")
+
+    assert label_element_mismatches(step, snapshot(WIFI, "Bluetooth", "Airplane mode")) == 3
+
+
+def test_guard_b_pins_a_heading_quoted_beside_the_target() -> None:
+    # Known false positive: the step points at the right element, and the heading only says
+    # where it is. Counted as a mismatch until G0 or device logs give the false-positive rate.
+    screen = snapshot("Network & internet", WIFI)
+    step = decision(f"Under ⟦Network & internet⟧, tap ⟦{WIFI}⟧", element_id="e2")
+
+    assert label_element_mismatches(step, screen) == 1
+    assert check_decision(step, screen) == []
+
+
+def test_guard_b_pins_a_parent_label_that_folds_child_text() -> None:
+    # Known false positive: the clickable row's label folds its children's text ("Wi-Fi,
+    # Connected"), so quoting the child's "Wi-Fi" is the right step but not the row's label.
+    screen = ScreenSnapshot(
+        package="com.android.settings",
+        elements=[
+            UiElement(
+                id="e1",
+                role="button",
+                label=f"{WIFI}, Connected",
+                bounds=(0, 0, 10, 10),
+                clickable=True,
+            ),
+            UiElement(id="e2", role="text", label=WIFI, bounds=(0, 0, 5, 5), clickable=False),
+        ],
+    )
+    step = decision(f"Tap ⟦{WIFI}⟧", element_id="e1")
+
+    assert label_element_mismatches(step, screen) == 1
+    assert check_decision(step, screen) == []
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        decision("Tap the gear at the top"),  # no label quoted
+        decision("Tap ⟦Bluetooth⟧", element_id="e9"),  # no such element: unknown_element's job
+        decision("You opened ⟦Bluetooth⟧.", "", "task_done", "none"),
+        decision("Is ⟦Bluetooth⟧ the one you want?", "", "need_user", "none"),
+        decision("I cannot see ⟦Bluetooth⟧.", "e1", "cannot_see", "none"),
+    ],
+    ids=["no-label", "unknown-element", "task_done", "need_user", "cannot_see"],
+)
+def test_guard_b_counts_only_a_next_step_with_a_target(step: PlannerDecision) -> None:
+    assert label_element_mismatches(step, snapshot(WIFI, "Bluetooth")) == 0

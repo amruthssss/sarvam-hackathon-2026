@@ -1040,8 +1040,8 @@ class GuideControllerTest {
 
     /**
      * Ruling X1 (Task 3): NativeGuide never sends its own window, not even as an empty read. A read
-     * that is still the own package is held like a protected window, with no caption, until the
-     * screen is readable.
+     * that is still the own package is held like a protected window until the screen is readable.
+     * Final review F4: the hold asks the user to open the app they need help with.
      */
     @Test
     fun readAfterConfirmationThatIsStillOwnPackageIsHeld() {
@@ -1050,7 +1050,7 @@ class GuideControllerTest {
         rig.screen.next = screen(OWN, "Tap to speak", "Done")
         rig.confirm()
         assertTrue(rig.api.steps.isEmpty())
-        assertTrue(rig.overlay.instructions.isEmpty())
+        assertEquals(listOf(rig.labels.openTheApp to false), rig.overlay.instructions)
         rig.screen.next = SCREEN_A
         rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
         val request = rig.api.steps.single()
@@ -1175,7 +1175,7 @@ class GuideControllerTest {
         assertEquals(ConfirmedGoal("t-1", "open settings"), rig.controller.heldGoal.goal)
         assertTrue(rig.api.cancels.isEmpty())
         assertTrue(rig.overlay.voiceMessages.isEmpty())
-        assertTrue(rig.overlay.instructions.isEmpty()) // nothing to close in NativeGuide's own window
+        assertEquals(listOf(rig.labels.openTheApp to false), rig.overlay.instructions) // F4: once, not at every recheck
         rig.screen.next = SCREEN_A
         rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
         val request = rig.api.steps.single()
@@ -1458,6 +1458,120 @@ class GuideControllerTest {
             rig.settleOn(SCREEN_B)
             assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep, "$kind")
         }
+    }
+
+    // ---- Final review F1: a user_input step's baseline and ring come only from its own app --------
+
+    /** A user_input step as the backend sends it: no element id, the focused password field's bounds. */
+    private fun passwordStep(stepId: String, audio: String? = null): StepResponse =
+        response(stepId, StepStatus.USER_INPUT, "Type the password", audio = audio).copy(elementId = null)
+
+    /** The user switched to another app while the step was planned: no ring there, and a change there is no DONE. */
+    @Test
+    fun aUserInputStepArrivingOverAnotherAppIsNotCompletedThere() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(passwordStep(it.stepId)) }
+        rig.confirm() // the request carries SCREEN_A
+        rig.screen.next = screen("com.google.android.apps.messaging", "Home router")
+        rig.background.flush()
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        assertTrue(rig.overlay.highlights.isEmpty())
+        rig.settleOn(screen("com.google.android.apps.messaging", "Mum")) // a scroll in that app
+        assertEquals(1, rig.api.steps.size)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        assertTrue(rig.overlay.highlights.isEmpty())
+    }
+
+    /**
+     * A deny-listed app reads as an empty read under its package. A step waiting for its baseline
+     * ends there at once: the ring and the step's caption go, and the backend refuses that app.
+     */
+    @Test
+    fun anEmptyReadOfAnotherAppEndsAStepWaitingForItsBaseline() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(passwordStep(it.stepId, audio = clipB64)) }
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, StepStatus.REFUSED, "Refused here", bounds = null)) }
+        rig.confirm()
+        rig.screen.next = screen(SETTINGS) // a loading frame of the step's app
+        rig.background.flush()
+        assertEquals(Phase.SPEAKING, rig.controller.phase)
+        assertEquals(listOf(TARGET), rig.overlay.highlights)
+        val mark = rig.overlay.log.size
+
+        val bank = screen("com.example.bank")
+        rig.settleOn(bank)
+        val after = rig.overlay.log.drop(mark)
+        assertTrue("clearHighlight" in after)
+        assertTrue("clearInstruction" in after)
+        assertTrue(after.indexOf("clearInstruction") < after.indexOf("instruction"))
+        assertEquals(2, rig.api.steps.size)
+        assertEquals(LastStep("step-1", StepResult.NOT_DONE), rig.api.steps[1].lastStep)
+        assertEquals(bank.snapshot, rig.api.steps[1].screen)
+        assertEquals("Refused here" to true, rig.overlay.instructions.last())
+        assertEquals(Phase.DONE, rig.controller.phase)
+    }
+
+    // ---- Final review F4: a request held on NativeGuide's own screen asks the user to open the app ----
+
+    /** App review I-1: the goal spoken on NativeGuide's home screen is held there, now with a caption. */
+    @Test
+    fun aSendHeldOnNativeGuidesOwnScreenAsksTheUserToOpenTheApp() {
+        assertEquals("Open the app you need help with.", ConfirmationText.forLanguage(Language.EN).openTheApp)
+        for (language in listOf(Language.EN, Language.HI)) {
+            val rig = Rig(language)
+            rig.toConfirmation(wav)
+            rig.screen.next = Blocked(BlockKind.OWN_APP)
+            rig.confirm()
+            assertTrue(rig.api.steps.isEmpty(), "$language")
+            assertEquals(rig.labels.openTheApp to false, rig.overlay.instructions.lastOrNull(), "$language")
+            rig.scheduler.advance(3 * GuideController.BLOCKED_RECHECK_MS)
+            assertEquals(1, rig.overlay.instructions.size, "$language: shown once, not at every recheck")
+        }
+    }
+
+    /** A transient window, a keyboard, or one of NativeGuide's own overlays is not "NativeGuide in front". */
+    @Test
+    fun aSendHeldOnAnUnknownKeyboardOrOverlayWindowStillShowsNoCaption() {
+        for (kind in listOf(BlockKind.UNKNOWN, BlockKind.INPUT_METHOD, BlockKind.ACCESSIBILITY_OVERLAY)) {
+            val rig = Rig()
+            rig.toConfirmation(wav)
+            rig.screen.next = Blocked(kind)
+            rig.confirm()
+            rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
+            assertTrue(rig.api.steps.isEmpty(), "$kind")
+            assertTrue(rig.overlay.instructions.isEmpty(), "$kind")
+        }
+    }
+
+    /** Mid-step, NativeGuide's own screen only pauses the step, with no caption, as before. */
+    @Test
+    fun aMidStepBlockOnNativeGuidesOwnScreenShowsNoCaption() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) } // text-only: WAITING
+        val shown = rig.overlay.instructions.size
+        rig.settleOn(Blocked(BlockKind.OWN_APP))
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        assertEquals(shown, rig.overlay.instructions.size)
+    }
+
+    @Test
+    fun theOpenTheAppCaptionClearsWhenTheHoldEnds() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, instruction = "Tap Wi-Fi")) }
+        rig.screen.next = Blocked(BlockKind.OWN_APP)
+        rig.confirm()
+        assertEquals(rig.labels.openTheApp to false, rig.overlay.instructions.lastOrNull())
+        val mark = rig.overlay.log.size
+        rig.screen.next = SCREEN_A // the user opened Settings
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
+        assertEquals("clearInstruction", rig.overlay.log.drop(mark).firstOrNull { it == "instruction" || it == "clearInstruction" })
+        rig.background.flush()
+        assertEquals(SCREEN_A.snapshot, rig.api.steps.single().screen)
+        assertEquals("Tap Wi-Fi" to true, rig.overlay.instructions.last())
     }
 
     // ---- 59-62: teardown, tone, active flag, cancels ----------------------------------------

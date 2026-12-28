@@ -9,7 +9,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class OtpFilterTest {
@@ -32,12 +34,12 @@ class OtpFilterTest {
 
     @Test
     fun dropsStandaloneFourToEightDigitText() {
-        assertEquals(listOf("Wi-Fi"), keptTexts("482913", "Wi-Fi", "48 29 13", "4829", "48291307"))
+        assertTrue(keptTexts("482913", "Wi-Fi", "48 29 13", "4829", "48291307") == listOf("Wi-Fi"), "standalone")
     }
 
     @Test
     fun dropsNonLatinDigits() {
-        assertEquals(emptyList<String>(), keptTexts("४८२९", "೪೮೨೯"))
+        assertTrue(keptTexts("४८२९", "೪೮೨೯").isEmpty(), "non-Latin")
     }
 
     @Test
@@ -48,8 +50,8 @@ class OtpFilterTest {
 
     @Test
     fun dropsARunOfFourSingleDigitTexts() {
-        assertEquals(listOf("Code", "Next"), keptTexts("Code", "4", "8", "2", "9", "Next"))
-        assertEquals(listOf("4", "8", "2"), keptTexts("4", "8", "2"))
+        assertTrue(keptTexts("Code", "4", "8", "2", "9", "Next") == listOf("Code", "Next"), "four digits")
+        assertTrue(keptTexts("4", "8", "2") == listOf("4", "8", "2"), "three digits")
     }
 
     @Test
@@ -59,7 +61,7 @@ class OtpFilterTest {
             element("5", role = "button", clickable = true),
             element("2"), element("9"),
         )
-        assertEquals(listOf("4", "8", "5", "2", "9"), kept(*elements))
+        assertTrue(kept(*elements) == listOf("4", "8", "5", "2", "9"), "broken run")
     }
 
     @Test
@@ -71,33 +73,90 @@ class OtpFilterTest {
             focusedPasswordBounds = Bounds(1, 2, 3, 4),
             elements = listOf(element("482913")),
         )
-        assertEquals(snapshot.copy(elements = emptyList()), OtpFilter.apply(snapshot))
+        assertTrue(OtpFilter.apply(snapshot) == snapshot.copy(elements = emptyList()), "other fields")
     }
 
     @Test
+    fun everyFixtureKeyIsKnown() {
+        // A new key must be added here, and read by a test, or this fails.
+        val known = setOf("_comment", "drop_text", "keep_text", "drop_runs", "keep_runs", "drop_text_accepted_false_positive")
+        assertEquals(known, cases.keys)
+    }
+
+    // Failure messages give the key and position, never the value.
+    private fun droppedCases() = listOf("drop_text", "drop_text_accepted_false_positive")
+        .flatMap { key -> strings(key).mapIndexed { index, label -> "$key #$index" to label } }
+
+    @Test
     fun dropsEveryFixtureCodeInAnyRole() {
-        for (label in strings("drop_text")) {
+        for ((case, label) in droppedCases()) {
             for (e in listOf(element(label), element(label, role = "button", clickable = true), element(label, role = "switch"))) {
-                assertEquals(emptyList<String>(), kept(e), "${e.role}: ${label.codePoints().toArray().joinToString { "U+%04X".format(it) }}")
+                assertTrue(kept(e).isEmpty(), "$case as ${e.role}")
             }
         }
     }
 
     @Test
     fun keepsOrdinaryLabels() {
-        for (label in strings("keep_text")) assertEquals(listOf(label), keptTexts(label), label)
+        strings("keep_text").forEachIndexed { index, label ->
+            assertTrue(keptTexts(label) == listOf(label), "keep_text #$index")
+        }
     }
 
     @Test
     fun blanksATitleThatHoldsACode() {
-        for (label in strings("drop_text")) assertNull(titled(label), label)
-        for (label in strings("keep_text")) assertEquals(label, titled(label))
+        for ((case, label) in droppedCases()) assertTrue(titled(label) == null, "$case as title")
+        strings("keep_text").forEachIndexed { index, label ->
+            assertTrue(titled(label) == label, "keep_text #$index as title")
+        }
     }
 
     @Test
     fun dropsACodeSplitAcrossTextNodes() {
-        for (run in runs("drop_runs")) assertEquals(listOf("Code", "Next"), keptTexts("Code", *run.toTypedArray(), "Next"), "$run")
-        for (run in runs("keep_runs")) assertEquals(run, keptTexts(*run.toTypedArray()), "$run")
+        runs("drop_runs").forEachIndexed { index, run ->
+            assertTrue(keptTexts("Code", *run.toTypedArray(), "Next") == listOf("Code", "Next"), "drop_runs #$index")
+        }
+        runs("keep_runs").forEachIndexed { index, run ->
+            assertTrue(keptTexts(*run.toTypedArray()) == run, "keep_runs #$index")
+        }
+    }
+
+    private val joining = listOf(
+        ' ', '\u00A0', '\u202F', '-', '\u2010', '\u2011', '\u2012', '\u2013', '\u2212',
+        '.', '/', ',', '_', '\n', '\r', '\t', '\u2009', '\u2014',
+    )
+
+    private fun hex(text: String) = text.map { "U+%04X".format(it.code) }.joinToString(" ")
+
+    private fun joins(between: String) = OtpFilter.hasCode("48${between}29")
+
+    @Test
+    fun oneOrTwoSeparatorsJoinGroups() {
+        for (separator in joining) {
+            assertTrue(joins("$separator"), hex("$separator"))
+            assertTrue(joins("$separator$separator"), "twice ${hex("$separator")}")
+            assertFalse(joins("$separator$separator$separator"), "three times ${hex("$separator")}")
+        }
+    }
+
+    @Test
+    fun twoDifferentSeparatorsJoinGroups() {
+        for (run in listOf(". ", " .", "\r\n", " \u2014", ", ")) assertTrue(joins(run), hex(run))
+    }
+
+    @Test
+    fun threeSeparatorsBreakAChain() {
+        for (run in listOf(" . ", "\r\n\t", "...")) assertFalse(joins(run), hex(run))
+    }
+
+    @Test
+    fun formatCharactersDoNotLengthenASeparatorRun() = assertTrue(joins(" \u200B\u200B "))
+
+    @Test
+    fun nothingElseJoinsGroups() {
+        for (other in listOf(":", ";", "|", "\\", "\u2007", "\u2002", "\u2015", "\u3002")) {
+            assertFalse(joins(other), hex(other))
+        }
     }
 
     @Test
@@ -112,6 +171,6 @@ class OtpFilterTest {
     @Test
     fun findsACodeInPartOfALongerChain() {
         // "48 29 13" has 6 digits, although the whole chain, with "100", has 9.
-        assertEquals(emptyList<String>(), keptTexts("Code 48 29 13 100 minutes"))
+        assertTrue(keptTexts("Code 48 29 13 100 minutes").isEmpty(), "part of a chain")
     }
 }

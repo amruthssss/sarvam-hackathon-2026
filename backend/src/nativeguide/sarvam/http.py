@@ -8,11 +8,13 @@ that no chained exception carries them either.
 
 import base64
 import logging
+from collections.abc import Mapping
 from typing import Any, Literal
 
 import httpx
 
 from nativeguide.domain.models import Language
+from nativeguide.domain.voices import pace_for, speaker_for
 from nativeguide.sarvam.port import SarvamError, SarvamTimeout
 
 # Timeouts in seconds, per attempt.
@@ -39,11 +41,17 @@ class SarvamHttp:
         temperature: float = 0.5,
         reasoning_effort: Literal["off", "low", "medium", "high"] = "low",
         max_tokens: int = 1024,
+        speakers: Mapping[Language, str] | None = None,
+        preprocessing: bool = True,
     ) -> None:
-        """A `client` passed in stays the caller's to close."""
+        """`speakers` replaces the default voice of some languages; `speaker`, if set, is the
+        voice of every language. A `client` passed in stays the caller's to close.
+        """
         self._headers = {"api-subscription-key": api_key}
         self._base_url = base_url.rstrip("/")
         self._speaker = speaker
+        self._speakers: Mapping[Language, str] = {} if speakers is None else speakers
+        self._preprocessing = preprocessing
         self._schema_mode = schema_mode
         self._temperature = temperature
         self._reasoning_effort = reasoning_effort
@@ -120,15 +128,16 @@ class SarvamHttp:
         return _text("translate", reply.get("translated_text"))
 
     async def speak(self, text: str, language: Language) -> bytes:
+        speaker = speaker_for(language, self._speakers, self._speaker)
         body: dict[str, object] = {
             "text": text,
             "language_code": language.value,
             "model": "bulbul:v4-flash",
-            "pace": 0.85,
+            "speaker": speaker,
+            "pace": pace_for(speaker),
+            "enable_preprocessing": self._preprocessing,
             "output_audio_codec": "mp3",
         }
-        if self._speaker:
-            body["speaker"] = self._speaker
         reply = await self._post("speak", "/text-to-speech", _TTS_TIMEOUT, json=body)
         try:
             audio = base64.b64decode(reply["audios"][0], validate=True)

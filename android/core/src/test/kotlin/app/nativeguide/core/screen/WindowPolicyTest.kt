@@ -1,6 +1,7 @@
 package app.nativeguide.core.screen
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
@@ -32,10 +33,15 @@ class WindowPolicyTest {
         assertEquals(BlockKind.UNKNOWN, classify(null, locked = true))
     }
 
+    /**
+     * Final review F4: NativeGuide's own overlays (bubble, caption, card) are blocked as overlays,
+     * not as NativeGuide's own screen, so a held request never asks the user to leave an overlay.
+     */
     @Test
     fun ownWindowsAreBlocked() {
         assertEquals(BlockKind.OWN_APP, classify(own))
-        assertEquals(BlockKind.OWN_APP, classify(own, WindowKind.ACCESSIBILITY_OVERLAY))
+        assertEquals(BlockKind.ACCESSIBILITY_OVERLAY, classify(own, WindowKind.ACCESSIBILITY_OVERLAY))
+        for (kind in WindowKind.values()) assertNotNull(classify(own, kind), "$kind")
     }
 
     @Test

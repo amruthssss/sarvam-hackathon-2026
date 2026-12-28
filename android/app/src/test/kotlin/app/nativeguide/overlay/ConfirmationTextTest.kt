@@ -17,6 +17,7 @@ class ConfirmationTextTest {
         connectionProblem = "Connection problem. Tap the bubble to try again.",
         closePanel = "Close the notification panel to continue.",
         unlockPhone = "Unlock the phone to continue.",
+        openTheApp = "Open the app you need help with.",
     )
 
     private val hindi = ConfirmationLabels(
@@ -28,6 +29,7 @@ class ConfirmationTextTest {
         connectionProblem = "कनेक्शन में समस्या है। फिर से कोशिश करने के लिए बबल पर टैप करें।",
         closePanel = "आगे बढ़ने के लिए सूचना पैनल बंद करें।",
         unlockPhone = "आगे बढ़ने के लिए फ़ोन अनलॉक करें।",
+        openTheApp = "जिस ऐप में मदद चाहिए, उसे खोलें।",
     )
 
     private val kannada = ConfirmationLabels(
@@ -39,6 +41,7 @@ class ConfirmationTextTest {
         connectionProblem = "ಸಂಪರ್ಕ ಸಮಸ್ಯೆ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು ಬಬಲ್ ಅನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ.",
         closePanel = "ಮುಂದುವರಿಯಲು ಅಧಿಸೂಚನೆ ಫಲಕವನ್ನು ಮುಚ್ಚಿ.",
         unlockPhone = "ಮುಂದುವರಿಯಲು ಫೋನ್ ಅನ್‌ಲಾಕ್ ಮಾಡಿ.",
+        openTheApp = "ನಿಮಗೆ ಸಹಾಯ ಬೇಕಾದ ಆ್ಯಪ್ ತೆರೆಯಿರಿ.",
     )
 
     private val fields = listOf<Pair<String, (ConfirmationLabels) -> String>>(
@@ -50,6 +53,7 @@ class ConfirmationTextTest {
         "connectionProblem" to { it.connectionProblem },
         "closePanel" to { it.closePanel },
         "unlockPhone" to { it.unlockPhone },
+        "openTheApp" to { it.openTheApp },
     )
 
     /** The Unicode block a language's labels are written in. English has none to check. */

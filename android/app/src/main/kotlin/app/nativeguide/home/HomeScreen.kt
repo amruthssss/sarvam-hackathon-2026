@@ -89,9 +89,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// The "How it works" copy, exactly as in the approved design.
-private val HOW_IT_WORKS = listOf(
-    "Tap the bubble, say the task",
+// The "How it works" copy, exactly as in the approved design, with one change the owner approved on
+// 28 Dec 2026 (final review F4): the first line was "Tap the bubble, say the task", which invited
+// speaking the task on this screen, where a request is held.
+internal val HOW_IT_WORKS = listOf(
+    "Open the app you need help with, then tap the bubble",
     "Tap the button that glows",
     "NativeGuide checks each step",
 )

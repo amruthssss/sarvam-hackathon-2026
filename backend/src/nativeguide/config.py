@@ -3,16 +3,21 @@
 Environment variables win over the file. Secret values are never logged or put in errors.
 """
 
+import json
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, StringConstraints, ValidationError, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from nativeguide.domain.models import Language
 
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 """backend/.env, wherever the process was started from."""
 
 MIN_DEMO_TOKEN_LENGTH = 16
+
+_SpeakerId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class ConfigError(Exception):
@@ -32,6 +37,11 @@ class Settings(BaseSettings):
     demo_token: SecretStr
     sarvam_base_url: str = "https://api.sarvam.ai"
     tts_speaker: str | None = None
+    """One voice for every language. It bypasses the per-language map and TTS_SPEAKERS."""
+    tts_speakers: Annotated[dict[Language, _SpeakerId], NoDecode] = Field(default_factory=dict)
+    """JSON object, language code to speaker id; replaces the default voice of those languages."""
+    tts_preprocessing: bool = True
+    """Sent to Sarvam as `enable_preprocessing`."""
     planner_schema_mode: Literal["json_schema", "json_object"] = "json_schema"
     planner_temperature: float = Field(default=0.5, ge=0.0, le=2.0)
     planner_reasoning_effort: Literal["off", "low", "medium", "high"] = "low"
@@ -43,6 +53,14 @@ class Settings(BaseSettings):
     @classmethod
     def _blank_is_none(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("tts_speakers", mode="before")
+    @classmethod
+    def _parse_speakers(cls, value: object) -> object:
+        """NoDecode leaves the JSON to us, so that a bad value is reported like any other."""
+        if not isinstance(value, str):
+            return value
+        return json.loads(value) if value.strip() else {}
 
     @field_validator("demo_token")
     @classmethod

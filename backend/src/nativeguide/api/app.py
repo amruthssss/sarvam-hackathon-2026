@@ -173,6 +173,8 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
             api_key=settings.sarvam_api_key.get_secret_value(),
             base_url=settings.sarvam_base_url,
             speaker=settings.tts_speaker,
+            speakers=settings.tts_speakers,
+            preprocessing=settings.tts_preprocessing,
             schema_mode=settings.planner_schema_mode,
             temperature=settings.planner_temperature,
             reasoning_effort=settings.planner_reasoning_effort,
@@ -191,7 +193,12 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     if isinstance(raw, DemoSarvam):
         speech = SilentSpeech()
     else:
-        speech = SpeechService(timed, speaker=settings.tts_speaker)
+        speech = SpeechService(
+            timed,
+            speaker=settings.tts_speaker,
+            speakers=settings.tts_speakers,
+            preprocessing=settings.tts_preprocessing,
+        )
     steps = StepService(
         raw,
         sessions,
