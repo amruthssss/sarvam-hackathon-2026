@@ -124,7 +124,14 @@ class GuideController(
         dispatch(SessionEvent.BubbleTapped)
     }
 
-    fun onStopRequested() = dispatch(SessionEvent.StopRequested)
+    /**
+     * The user's Stop. It also clears a caption that would otherwise stay, a lasting message among
+     * them. A Stop the controller raises itself before showing a message does not come through here.
+     */
+    fun onStopRequested() {
+        dispatch(SessionEvent.StopRequested)
+        enqueue(::clearCaption)
+    }
 
     fun onScreenEvent(packageName: String?) {
         if (!guiding(state.phase) || packageName == ownPackage) return

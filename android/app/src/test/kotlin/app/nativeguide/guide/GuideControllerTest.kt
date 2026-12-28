@@ -1184,6 +1184,26 @@ class GuideControllerTest {
         assertEquals(1, message.overlay.count("clearInstruction"))
     }
 
+    @Test
+    fun longPressStopClearsAnyCaptionLeftOnScreen() {
+        // Checklist row 7: Stop clears the caption too, also one that would otherwise stay.
+        fun FakeOverlay.lastCaptionCall() = log.last { it == "instruction" || it == "clearInstruction" }
+
+        val textOnly = Rig()
+        textOnly.toStep(wav) { response(it, bounds = null) } // no audio: the caption is a lasting message
+        assertEquals(true, textOnly.overlay.instructions.last().second)
+        assertEquals("instruction", textOnly.overlay.lastCaptionCall())
+        textOnly.stop()
+        assertEquals("clearInstruction", textOnly.overlay.lastCaptionCall())
+
+        val message = Rig()
+        message.api.transcribeResults.addLast(transcribeStatus(TranscribeStatus.WITHHELD))
+        message.toConfirmation(wav)
+        assertEquals(0, message.overlay.count("clearInstruction"))
+        message.stop()
+        assertEquals(1, message.overlay.count("clearInstruction"))
+    }
+
     // ---- Fix round 1: a clip still playing never reaches a new recording -------------------
 
     @Test
