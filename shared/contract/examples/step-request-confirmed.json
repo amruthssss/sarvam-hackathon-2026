@@ -1,0 +1,18 @@
+{
+  "session_id": "s-2f6c1a",
+  "step_id": "3e8a1d47-0c2b-4f69-a5d3-9b7e6f1c2a80",
+  "language": "kn-IN",
+  "screen": {
+    "package": "com.android.settings",
+    "title": "Settings",
+    "has_focused_password": false,
+    "focused_password_bounds": null,
+    "elements": [
+      {"id": "e1", "role": "list_item", "label": "Network & internet", "state": null, "bounds": [0, 300, 1080, 450], "clickable": true},
+      {"id": "e2", "role": "list_item", "label": "Display", "state": null, "bounds": [0, 450, 1080, 600], "clickable": true},
+      {"id": "e3", "role": "list_item", "label": "Sound & vibration", "state": null, "bounds": [0, 600, 1080, 750], "clickable": true}
+    ]
+  },
+  "last_step": null,
+  "confirmed_goal": {"transcription_id": "6b1f0e2a-9c4d-4b7e-8f3a-2d5c7e9a1b04", "text": "Make the text bigger"}
+}

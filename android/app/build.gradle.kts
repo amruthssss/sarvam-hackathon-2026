@@ -29,6 +29,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
@@ -42,6 +43,29 @@ kotlin {
     }
 }
 
+// Repository files that unit tests read through `repo.dir`. A test that reads another one must add it
+// here, or a change to that file can leave the test task UP-TO-DATE or FROM-CACHE and unchecked.
+val repoFilesReadByTests = listOf(
+    "android/app/src/main/AndroidManifest.xml",
+    "android/app/src/main/res/xml/network_security_config.xml",
+    "android/app/src/debug/res/xml/network_security_config.xml",
+    "android/app/src/main/res/xml/data_extraction_rules.xml",
+    "android/app/src/main/res/xml/accessibility_service_config.xml",
+    "android/app/src/main/res/values/strings.xml",
+    "shared/contract/examples/step-response.json",
+    "shared/contract/examples/transcribe-response.json",
+    "android/app/src/main/assets/denylist.txt",
+    "backend/src/nativeguide/domain/denylist.txt",
+)
+
+tasks.withType<Test> {
+    val repoDir = rootDir.resolve("..")
+    systemProperty("repo.dir", repoDir.absolutePath)
+    inputs.files(repoFilesReadByTests.map { repoDir.resolve(it) })
+        .withPropertyName("repoFilesReadByTests")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 dependencies {
     implementation(project(":core"))
 
@@ -51,8 +75,10 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.activity.compose)
     debugImplementation(libs.compose.ui.tooling)
+    implementation(libs.okhttp)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
+    testImplementation(libs.okhttp.mockwebserver)
 }

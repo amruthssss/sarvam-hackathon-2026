@@ -3,6 +3,7 @@ package app.nativeguide.core.contract
 import java.io.File
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.serializer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -48,6 +49,71 @@ class ModelsTest {
         assertEquals(DoneWhen(DoneWhenKind.TEXT_VISIBLE, "Font size"), response.doneWhen)
         assertEquals(Delivery.SPOKEN, response.delivery)
         assertTrue(response.playable)
+        assertNull(response.transcript)
+    }
+
+    private inline fun <reified T> assertExampleRoundTrip(name: String) {
+        val json = example(name)
+
+        val encoded = ContractJson.encodeToString(serializer<T>(), decode<T>(json))
+
+        assertEquals(ContractJson.parseToJsonElement(json), ContractJson.parseToJsonElement(encoded), name)
+    }
+
+    @Test
+    fun transcribeExamplesRoundTrip() {
+        assertExampleRoundTrip<TranscribeRequest>("transcribe-request.json")
+        assertExampleRoundTrip<TranscribeResponse>("transcribe-response.json")
+    }
+
+    @Test
+    fun cancelExamplesRoundTrip() {
+        assertExampleRoundTrip<CancelTranscriptionRequest>("transcribe-cancel-request.json")
+        assertExampleRoundTrip<CancelTranscriptionResponse>("transcribe-cancel-response.json")
+    }
+
+    @Test
+    fun confirmedStepRequestExampleDecodes() {
+        val request = decode<StepRequest>(example("step-request-confirmed.json"))
+        val heard = decode<TranscribeResponse>(example("transcribe-response.json"))
+
+        assertEquals(ConfirmedGoal(heard.transcriptionId, "Make the text bigger"), request.confirmedGoal)
+    }
+
+    @Test
+    fun stepRequestWithoutConfirmedGoalOmitsTheField() {
+        val json = ContractJson.encodeToString(StepRequest.serializer(), StepRequest("s-1", "s1", Language.EN, screen))
+
+        assertFalse("confirmed_goal" in json, json)
+    }
+
+    @Test
+    fun transcribeAndSessionRequestsCarryOnlyTheirFields() {
+        fun keys(json: String) = ContractJson.parseToJsonElement(json).jsonObject.keys
+
+        assertEquals(
+            setOf("session_id", "transcription_id", "language"),
+            keys(ContractJson.encodeToString(TranscribeRequest.serializer(), TranscribeRequest("s-1", "t-1", Language.EN))),
+        )
+        assertEquals(
+            setOf("language"),
+            keys(ContractJson.encodeToString(CreateSessionRequest.serializer(), CreateSessionRequest(Language.EN))),
+        )
+    }
+
+    @Test
+    fun encodesTranscriptionStatusesAsContractStrings() {
+        fun <T> wire(serializer: KSerializer<T>, values: List<T>) =
+            values.map { ContractJson.encodeToString(serializer, it).trim('"') }
+
+        assertEquals(
+            listOf("heard", "not_heard", "withheld", "failed"),
+            wire(TranscribeStatus.serializer(), TranscribeStatus.entries),
+        )
+        assertEquals(
+            listOf("cancelled", "already_confirmed", "already_closed"),
+            wire(CancelStatus.serializer(), CancelStatus.entries),
+        )
     }
 
     @Test
@@ -64,7 +130,8 @@ class ModelsTest {
                 DoneWhen(DoneWhenKind.SCREEN_CHANGED), "bXAz", Delivery.SPOKEN, "hello",
             ),
         )
-        assertRoundTrip(CreateSessionRequest(Language.EN, "bigger text"))
+        assertRoundTrip(CreateSessionRequest(Language.EN))
+        assertRoundTrip(StepRequest("s-1", "s1", Language.EN, screen, confirmedGoal = ConfirmedGoal("t-1", "bigger text")))
         assertRoundTrip(CreateSessionResponse("s-1"))
         assertRoundTrip(ExplainRequest("s-1", Language.TA, screen))
         assertRoundTrip(ExplainResponse("A settings screen.", "bXAz", Delivery.SPOKEN))

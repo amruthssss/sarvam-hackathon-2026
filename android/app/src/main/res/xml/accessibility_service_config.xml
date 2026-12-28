@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    NativeGuide reads windows and never acts on them: canPerformGestures is false, and no screenshot
+    capability is requested (P3-E). The event types below are replaced at run time: none while idle,
+    these two only from a session's first confirmed goal until it ends (ServiceEvents).
+    flagRetrieveInteractiveWindows is needed for window titles.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/accessibility_description"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRequestAccessibilityButton|flagRetrieveInteractiveWindows|flagReportViewIds"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="false"
+    android:notificationTimeout="100" />

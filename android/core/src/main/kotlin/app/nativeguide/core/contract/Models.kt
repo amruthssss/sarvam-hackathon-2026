@@ -129,6 +129,13 @@ enum class Delivery {
     @SerialName("text_only") TEXT_ONLY,
 }
 
+/** The transcript the user confirmed, exactly as `/v1/transcribe` returned it. */
+@Serializable
+data class ConfirmedGoal(
+    @SerialName("transcription_id") val transcriptionId: String,
+    val text: String,
+)
+
 @Serializable
 data class StepRequest(
     @SerialName("session_id") val sessionId: String,
@@ -136,6 +143,7 @@ data class StepRequest(
     val language: Language,
     val screen: ScreenSnapshot,
     @SerialName("last_step") val lastStep: LastStep? = null,
+    @SerialName("confirmed_goal") val confirmedGoal: ConfirmedGoal? = null,
 )
 
 @Serializable
@@ -155,13 +163,49 @@ data class StepResponse(
 }
 
 @Serializable
-data class CreateSessionRequest(
-    val language: Language,
-    @SerialName("goal_text") val goalText: String? = null,
-)
+data class CreateSessionRequest(val language: Language)
 
 @Serializable
 data class CreateSessionResponse(@SerialName("session_id") val sessionId: String)
+
+@Serializable
+enum class TranscribeStatus {
+    @SerialName("heard") HEARD,
+    @SerialName("not_heard") NOT_HEARD,
+    @SerialName("withheld") WITHHELD,
+    @SerialName("failed") FAILED,
+}
+
+/** Sent with the recording. It carries no screen. */
+@Serializable
+data class TranscribeRequest(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("transcription_id") val transcriptionId: String,
+    val language: Language,
+)
+
+@Serializable
+data class TranscribeResponse(
+    val status: TranscribeStatus,
+    @SerialName("transcription_id") val transcriptionId: String,
+    val transcript: String? = null,
+)
+
+@Serializable
+data class CancelTranscriptionRequest(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("transcription_id") val transcriptionId: String,
+)
+
+@Serializable
+enum class CancelStatus {
+    @SerialName("cancelled") CANCELLED,
+    @SerialName("already_confirmed") ALREADY_CONFIRMED,
+    @SerialName("already_closed") ALREADY_CLOSED,
+}
+
+@Serializable
+data class CancelTranscriptionResponse(val status: CancelStatus)
 
 @Serializable
 data class ExplainRequest(

@@ -2,9 +2,16 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, computed_field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
-from nativeguide.domain.models import Delivery, Language, ScreenSnapshot, delivery_of
+from nativeguide.domain.models import (
+    MAX_ID_CHARS,
+    Delivery,
+    Language,
+    ScreenSnapshot,
+    delivery_of,
+)
+from nativeguide.domain.models import CancelStatus as CancelStatus
 
 
 class Health(BaseModel):
@@ -13,18 +20,26 @@ class Health(BaseModel):
 
 
 class SessionCreate(BaseModel):
-    language: Language
-    goal_text: str | None = None
+    """Only the language: a goal comes only from a confirmed transcription (contract v0.2)."""
 
-    @field_validator("goal_text")
-    @classmethod
-    def _blank_is_none(cls, value: str | None) -> str | None:
-        """A blank goal means no goal yet, so the user is asked for one."""
-        return None if value is None or not value.strip() else value
+    model_config = ConfigDict(extra="forbid")
+
+    language: Language
 
 
 class SessionCreated(BaseModel):
     session_id: str
+
+
+class CancelTranscription(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    transcription_id: str = Field(min_length=1, max_length=MAX_ID_CHARS)
+
+
+class CancelResult(BaseModel):
+    status: CancelStatus
 
 
 class ExplainRequest(BaseModel):

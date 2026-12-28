@@ -1,4 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">NativeGuide</string>
+    <string name="bubble_listening">Listening</string>
+    <string name="bubble_thinking">Thinking</string>
+    <string name="bubble_speaking">Speaking</string>
+    <string name="bubble_waiting">Waiting</string>
+    <string name="mic_unavailable">Microphone unavailable</string>
+    <string name="connection_problem">Connection problem. Tap the bubble to try again.</string>
+    <string name="voice_unsupported">Voice guidance needs Android 10 or newer.</string>
+    <string name="listen_title">Speak your request</string>
+    <string name="listen_tap_to_speak">Tap to speak</string>
+    <string name="listen_listening">Listening…</string>
+    <string name="listen_done">Done</string>
+    <string name="listen_cancel">Cancel</string>
+    <string name="accessibility_description">Reads the screen only while you ask NativeGuide for help. Never taps for you.</string>
 </resources>

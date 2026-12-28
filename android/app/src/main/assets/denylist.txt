@@ -1,0 +1,18 @@
+# Banking and UPI apps that NativeGuide refuses to guide: starter list, extend as needed.
+# One Android package id per line; `#` starts a comment.
+
+# UPI and wallets
+net.one97.paytm                          # Paytm
+com.phonepe.app                          # PhonePe
+com.google.android.apps.nbu.paisa.user   # Google Pay (India)
+in.org.npci.upiapp                       # BHIM
+
+# Banks
+com.sbi.lotusintouch                     # YONO SBI
+com.snapwork.hdfc                        # HDFC Bank MobileBanking
+com.csam.icici.bank.imobile              # ICICI iMobile
+com.axis.mobile                          # Axis Mobile
+
+# TODO: verify Kotak package id(s)
+# TODO: verify the package id of HDFC Bank's newer app
+# Amazon Pay lives inside the Amazon shopping app, which is deliberately not listed.

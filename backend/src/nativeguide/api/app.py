@@ -1,7 +1,10 @@
 """The FastAPI app and its composition root.
 
 Run with `uvicorn nativeguide.api.app:get_app --factory`. Error bodies never contain screen
-text, transcripts or configuration values.
+text, transcripts, transcription ids or configuration values.
+
+A spoken turn takes two requests (contract v0.2): POST /v1/transcribe only transcribes, and
+POST /v1/step plans only from a goal the user confirmed. /v1/step accepts no audio.
 """
 
 import asyncio
@@ -19,6 +22,8 @@ from pydantic import ValidationError
 
 from nativeguide.api.auth import Unauthorized, demo_token_auth
 from nativeguide.api.schemas import (
+    CancelResult,
+    CancelTranscription,
     ExplainRequest,
     ExplainResponse,
     Health,
@@ -26,17 +31,28 @@ from nativeguide.api.schemas import (
     SessionCreated,
 )
 from nativeguide.config import Settings, load_settings
-from nativeguide.domain.models import Language, StepRequest, StepResponse
+from nativeguide.domain.models import (
+    Language,
+    StepRequest,
+    StepResponse,
+    TranscribeRequest,
+    TranscribeResponse,
+)
 from nativeguide.domain.phrases import PhraseKey
 from nativeguide.domain.policy import load_denylist
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.http import SarvamHttp
 from nativeguide.sarvam.port import SarvamPort
 from nativeguide.services.language import localised_phrase
-from nativeguide.services.sessions import SessionStore
+from nativeguide.services.sessions import SessionNotFound, SessionStore
 from nativeguide.services.speech import Speaker, SpeechService
-from nativeguide.services.steps import SessionNotFound, StepService
+from nativeguide.services.steps import StepService
 from nativeguide.services.timing import TimedPort
+from nativeguide.services.transcriptions import (
+    Transcriber,
+    TranscriptionNotValid,
+    TranscriptionService,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -56,7 +72,30 @@ CANNED_DEMO_REPLY = json.dumps(
         "done_when": {"kind": "screen_changed", "value": ""},
     }
 )
-"""The planner reply in fake mode, so a demo without a key still completes a step."""
+"""The planner reply in fake mode once a session has had its demo step."""
+
+CANNED_DEMO_GOAL = "Show me how this works"
+"""What fake mode hears in every recording; the user still confirms it before any planning."""
+
+CANNED_DEMO_STEP = json.dumps(
+    {
+        "status": "next_step",
+        "element_id": "e1",
+        "action": "tap",
+        "instruction": "Tap the highlighted item.",
+        "done_when": {"kind": "screen_changed", "value": ""},
+    }
+)
+
+CANNED_DEMO_NO_TARGET = json.dumps(
+    {
+        "status": "need_user",
+        "element_id": "",
+        "action": "none",
+        "instruction": "This demo needs a screen with a button to point at.",
+        "done_when": {"kind": "screen_changed", "value": ""},
+    }
+)
 
 CANNED_DEMO_EXPLANATION = (
     "This is a demo without Sarvam, so I cannot describe this screen yet. "
@@ -69,13 +108,31 @@ class AudioTooLarge(Exception):
     """The uploaded audio is over MAX_AUDIO_BYTES."""
 
 
+def demo_plan(req: StepRequest, history: list[str]) -> str:
+    """The planner reply in fake mode: one highlighted step on e1 if it is a labelled,
+    clickable element, else a request for a better screen; task_done once history exists.
+
+    It reads the snapshot because the planner prompt does not say what is clickable.
+    """
+    if history:
+        return CANNED_DEMO_REPLY
+    target = req.screen.element("e1")
+    if target is not None and target.clickable and target.label.strip():
+        return CANNED_DEMO_STEP
+    return CANNED_DEMO_NO_TARGET
+
+
 class DemoSarvam(FakeSarvam):
-    """The port in fake mode: the canned task_done for planner calls, a canned sentence for
-    explanations.
+    """The port in fake mode: it hears the demo goal and explains with a canned sentence.
+    Steps are planned by demo_plan.
     """
 
     def __init__(self) -> None:
         super().__init__(chat_replies=[], default_chat_reply=CANNED_DEMO_REPLY)
+
+    async def transcribe(self, audio_wav: bytes, language: Language, keyterms: list[str]) -> str:
+        await super().transcribe(audio_wav, language, keyterms)  # records the call
+        return CANNED_DEMO_GOAL
 
     async def chat(
         self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
@@ -132,7 +189,16 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
         speech = SilentSpeech()
     else:
         speech = SpeechService(timed, speaker=settings.tts_speaker)
-    steps = StepService(raw, sessions, speech, load_denylist())
+    steps = StepService(
+        raw,
+        sessions,
+        speech,
+        load_denylist(),
+        demo_planner=demo_plan if isinstance(raw, DemoSarvam) else None,
+    )
+    # Recognition goes through the timed port too, so every call is logged with its duration.
+    transcriber: Transcriber = timed
+    transcriptions = TranscriptionService(transcriber, sessions)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -164,24 +230,42 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     @app.post("/v1/sessions", dependencies=auth)
     async def create_session(body: SessionCreate) -> SessionCreated:
         sessions.purge_expired()
-        return SessionCreated(session_id=sessions.create(body.language, body.goal_text).id)
+        return SessionCreated(session_id=sessions.create(body.language).id)
+
+    @app.post("/v1/transcribe", dependencies=auth)
+    async def transcribe(
+        request_json: Annotated[str, Form(alias="request")],
+        audio: Annotated[UploadFile, File()],
+    ) -> TranscribeResponse:
+        try:
+            req = TranscribeRequest.model_validate_json(request_json)
+        except ValidationError as error:
+            raise _form_field_error("request", error) from None
+        # Read one byte past the limit instead of trusting the declared size.
+        audio_wav = await audio.read(MAX_AUDIO_BYTES + 1)
+        if len(audio_wav) > MAX_AUDIO_BYTES:
+            raise AudioTooLarge
+        return await transcriptions.transcribe(req, audio_wav)
+
+    @app.post("/v1/transcribe/cancel", dependencies=auth)
+    async def cancel_transcription(body: CancelTranscription) -> CancelResult:
+        status = await transcriptions.cancel(body.session_id, body.transcription_id)
+        return CancelResult(status=status)
 
     @app.post("/v1/step", dependencies=auth)
     async def step(
         request_json: Annotated[str, Form(alias="request")],
         audio: Annotated[UploadFile | None, File()] = None,
     ) -> StepResponse:
+        if audio is not None:  # audio goes only to /v1/transcribe
+            error = {"loc": ("body", "audio"), "msg": "Not accepted", "type": "extra_forbidden"}
+            raise RequestValidationError([error])
         try:
             req = StepRequest.model_validate_json(request_json)
         except ValidationError as error:
             raise _form_field_error("request", error) from None
-        audio_wav = None
-        if audio is not None:
-            # Read one byte past the limit instead of trusting the declared size.
-            audio_wav = await audio.read(MAX_AUDIO_BYTES + 1)
-            if len(audio_wav) > MAX_AUDIO_BYTES:
-                raise AudioTooLarge
-        return await steps.handle(req, audio_wav or None)
+        # No session lookup here: handle finds a closed session too, so it can replay.
+        return await steps.handle(req)
 
     @app.post("/v1/explain", dependencies=auth)
     async def explain(body: ExplainRequest) -> ExplainResponse:
@@ -238,6 +322,10 @@ def _add_error_handlers(app: FastAPI) -> None:
     async def audio_too_large(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse({"error": "audio_too_large"}, status_code=413)
 
+    async def transcription_invalid(request: Request, exc: Exception) -> JSONResponse:
+        # One fixed body for every reason; never the id or the text.
+        return JSONResponse({"error": "transcription_invalid"}, status_code=409)
+
     async def validation(request: Request, exc: Exception) -> JSONResponse:
         # Only loc, msg and type: Pydantic's input, ctx and url could echo screen text.
         errors = exc.errors() if isinstance(exc, RequestValidationError) else []
@@ -247,6 +335,7 @@ def _add_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(Unauthorized, unauthorized)
     app.add_exception_handler(SessionNotFound, session_not_found)
     app.add_exception_handler(AudioTooLarge, audio_too_large)
+    app.add_exception_handler(TranscriptionNotValid, transcription_invalid)
     app.add_exception_handler(RequestValidationError, validation)
 
 

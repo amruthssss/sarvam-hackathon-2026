@@ -12,12 +12,17 @@ import pytest
 from fastapi import FastAPI
 
 from nativeguide.api import app as app_module
-from nativeguide.api.app import CANNED_DEMO_EXPLANATION, CANNED_DEMO_REPLY, create_app, get_app
+from nativeguide.api.app import (
+    CANNED_DEMO_EXPLANATION,
+    CANNED_DEMO_REPLY,
+    create_app,
+    get_app,
+)
 from nativeguide.api.schemas import ExplainResponse
 from nativeguide.config import ConfigError, Settings, load_settings
 from nativeguide.domain.guards import check_decision, mentions_secret, parse_decision
 from nativeguide.domain.labels import word_count
-from nativeguide.domain.models import Language, ScreenSnapshot
+from nativeguide.domain.models import Language, ScreenSnapshot, StepRequest
 from nativeguide.domain.phrases import PhraseKey
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.port import SarvamError
@@ -28,8 +33,6 @@ from nativeguide.services.steps import StepService
 TOKEN = "test-token-0123456789"
 AUTH = {"X-Demo-Token": TOKEN}
 SECRET_LABEL = "Zebra Lantern 42"
-MAX_AUDIO_BYTES = 960_044
-TRANSCRIPT = "make the letters bigger please"
 WAV = b"RIFF0000WAVEfmt "
 TESTED = (Language.KN, Language.HI, Language.EN)
 
@@ -106,12 +109,34 @@ async def running(app: FastAPI, **headers: str) -> AsyncIterator[httpx.AsyncClie
             yield client
 
 
-async def new_session(client: httpx.AsyncClient, goal_text: str | None = "bigger text") -> str:
-    response = await client.post("/v1/sessions", json={"language": "en-IN", "goal_text": goal_text})
+async def new_session(client: httpx.AsyncClient) -> str:
+    response = await client.post("/v1/sessions", json={"language": "en-IN"})
     assert response.status_code == 200
     session_id = response.json()["session_id"]
     assert isinstance(session_id, str)
     return session_id
+
+
+GOAL = "bigger text"
+
+
+async def confirm_goal(client: httpx.AsyncClient, session_id: str) -> dict[str, str]:
+    """Transcribe a recording (the port hears GOAL) and return the phone's confirmation."""
+    body = {"session_id": session_id, "transcription_id": "t1", "language": "en-IN"}
+    response = await client.post(
+        "/v1/transcribe",
+        data={"request": json.dumps(body)},
+        files={"audio": ("speech.wav", WAV, "audio/wav")},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "heard"
+    return {"transcription_id": "t1", "text": response.json()["transcript"]}
+
+
+async def confirmed_step(client: httpx.AsyncClient, step_id: str = "s1") -> str:
+    """A new session, a confirmed goal, and the step request that carries it."""
+    session_id = await new_session(client)
+    return step_request(session_id, step_id, confirmed_goal=await confirm_goal(client, session_id))
 
 
 class LiveFake(FakeSarvam):
@@ -139,11 +164,10 @@ async def test_without_a_key_create_app_runs_in_fake_mode() -> None:
     app = create_app(settings())
     async with running(app) as client:
         health = await client.get("/healthz")
-        session_id = await new_session(client)
-        step = await client.post("/v1/step", data={"request": step_request(session_id)})
+        step = await client.post("/v1/step", data={"request": await confirmed_step(client)})
     assert health.json()["sarvam"] == "fake"
     assert step.status_code == 200
-    assert step.json()["status"] == "task_done"
+    assert step.json()["status"] == "next_step"
     # Fake audio bytes are not mp3 that a phone could play, so fake mode sends none.
     assert step.json()["audio_mp3_b64"] is None
     assert step.json()["delivery"] == "text_only"
@@ -182,12 +206,11 @@ async def test_an_injected_port_that_declares_itself_live_reports_live() -> None
 
 
 async def test_an_injected_port_wins_over_a_configured_key() -> None:
-    port = FakeSarvam(chat_replies=[reply()])
+    port = FakeSarvam(chat_replies=[reply()], transcript=GOAL)
     app = create_app(settings(sarvam_api_key="placeholder-not-a-key"), port=port)
     async with running(app) as client:
         health = await client.get("/healthz")
-        session_id = await new_session(client)
-        step = await client.post("/v1/step", data={"request": step_request(session_id)})
+        step = await client.post("/v1/step", data={"request": await confirmed_step(client)})
     assert health.json()["sarvam"] == "fake"
     assert step.json()["status"] == "next_step"
     assert ("chat", "schema") in port.calls
@@ -248,6 +271,180 @@ async def test_a_configured_key_builds_the_http_adapter_and_closes_it_on_shutdow
     assert http.schema_mode == "json_object"
     assert http.speaks == 21
     assert http.closed
+
+
+# --- the fake-mode demo step (P3-A) ----------------------------------------------
+
+
+E1_BOUNDS = [0, 450, 1080, 600]
+
+
+def element(id: str = "e1", label: str = "Display", clickable: bool = True) -> dict[str, object]:
+    return {
+        "id": id,
+        "role": "button",
+        "label": label,
+        "bounds": E1_BOUNDS,
+        "clickable": clickable,
+    }
+
+
+def screen_of(*elements: dict[str, object]) -> dict[str, object]:
+    return {"package": "com.android.settings", "title": "Settings", "elements": list(elements)}
+
+
+INELIGIBLE = {
+    "missing": screen_of(element(id="e2")),
+    "not_clickable": screen_of(element(clickable=False)),
+    "empty_label": screen_of(element(label="")),
+    "blank_label": screen_of(element(label="   ")),
+}
+
+
+class DemoSpy:
+    """Counts the demo port's chat calls and the demo hook's calls, leaving both unchanged."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.chats = 0
+        self.plans = 0
+        chat = app_module.DemoSarvam.chat
+        plan = app_module.demo_plan
+
+        async def counting_chat(
+            port: app_module.DemoSarvam,
+            messages: list[dict[str, str]],
+            json_schema: dict[str, object] | None,
+        ) -> str:
+            self.chats += 1
+            return await chat(port, messages, json_schema)
+
+        def counting_plan(req: StepRequest, history: list[str]) -> str:
+            self.plans += 1
+            return plan(req, history)
+
+        monkeypatch.setattr(app_module.DemoSarvam, "chat", counting_chat)
+        monkeypatch.setattr(app_module, "demo_plan", counting_plan)
+
+
+async def demo_step(
+    client: httpx.AsyncClient, screen_: dict[str, object]
+) -> tuple[str, dict[str, object]]:
+    """The whole two-stage turn in a new session: its id and the confirming step's response."""
+    session_id = await new_session(client)
+    confirmation = await confirm_goal(client, session_id)
+    assert confirmation["text"] == app_module.CANNED_DEMO_GOAL
+    form = step_request(session_id, screen=screen_, confirmed_goal=confirmation)
+    response = await client.post("/v1/step", data={"request": form})
+    assert response.status_code == 200
+    return session_id, response.json()
+
+
+async def test_fake_mode_transcription_hears_the_demo_goal_and_does_not_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spy = DemoSpy(monkeypatch)
+    async with running(create_app(settings())) as client:
+        confirmation = await confirm_goal(client, await new_session(client))
+
+    assert app_module.CANNED_DEMO_GOAL == "Show me how this works"
+    assert confirmation["text"] == app_module.CANNED_DEMO_GOAL
+    assert (spy.chats, spy.plans) == (0, 0)
+
+
+async def test_fake_mode_without_confirmation_never_plans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spy = DemoSpy(monkeypatch)
+    async with running(create_app(settings())) as client:
+        session_id = await new_session(client)
+        await confirm_goal(client, session_id)  # heard, but the user has not said yes
+        response = await client.post("/v1/step", data={"request": step_request(session_id)})
+
+    assert response.json()["status"] == "need_user"
+    assert response.json()["element_id"] is None
+    assert (spy.chats, spy.plans) == (0, 0)
+
+
+async def test_fake_mode_valid_clickable_e1_gets_one_highlighted_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spy = DemoSpy(monkeypatch)
+    async with running(create_app(settings())) as client:
+        _, body = await demo_step(client, screen_of(element()))
+
+    assert body["status"] == "next_step"
+    assert body["element_id"] == "e1"
+    assert body["bounds"] == E1_BOUNDS
+    assert body["instruction"] == "Tap the highlighted item."
+    assert body["done_when"] == {"kind": "screen_changed", "value": ""}
+    assert body["delivery"] == "text_only"
+    assert body["transcript"] is None
+    assert (spy.chats, spy.plans) == (0, 1)
+
+
+@pytest.mark.parametrize("case", ["missing", "not_clickable"])
+def test_the_canned_demo_no_target_reply_passes_the_guards(case: str) -> None:
+    decision = parse_decision(app_module.CANNED_DEMO_NO_TARGET)
+    assert decision is not None
+    assert decision.status == "need_user"
+    assert check_decision(decision, ScreenSnapshot.model_validate(INELIGIBLE[case])) == []
+
+
+async def _assert_no_highlight(screen_: dict[str, object]) -> None:
+    async with running(create_app(settings())) as client:
+        _, body = await demo_step(client, screen_)
+
+    assert body["status"] == "need_user"
+    assert body["instruction"] == "This demo needs a screen with a button to point at."
+    assert body["element_id"] is None
+    assert body["bounds"] is None
+
+
+async def test_fake_mode_missing_e1_gives_need_user_without_a_highlight() -> None:
+    await _assert_no_highlight(INELIGIBLE["missing"])
+
+
+async def test_fake_mode_non_clickable_e1_gives_need_user_without_a_highlight() -> None:
+    await _assert_no_highlight(INELIGIBLE["not_clickable"])
+
+
+@pytest.mark.parametrize("case", list(INELIGIBLE))
+async def test_fake_mode_never_highlights_an_ineligible_target(case: str) -> None:
+    async with running(create_app(settings())) as client:
+        _, body = await demo_step(client, INELIGIBLE[case])
+
+    assert body["status"] != "next_step"
+    assert body["element_id"] is None
+    assert body["bounds"] is None
+
+
+async def test_fake_mode_after_the_step_is_done_says_all_done() -> None:
+    async with running(create_app(settings())) as client:
+        session_id, first = await demo_step(client, screen_of(element()))
+        assert first["status"] == "next_step"
+        form = step_request(session_id, "s2", last_step={"id": "s1", "result": "done"})
+        response = await client.post("/v1/step", data={"request": form})
+
+    assert response.json()["status"] == "task_done"
+    assert response.json()["element_id"] is None
+    assert response.json()["bounds"] is None
+
+
+async def test_live_mode_never_uses_the_demo_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    spy = DemoSpy(monkeypatch)
+    port = LiveFake(chat_replies=[reply()], transcript=GOAL)
+    async with running(create_app(settings(), port=port)) as client:
+        step = await client.post("/v1/step", data={"request": await confirmed_step(client)})
+
+    assert step.json()["status"] == "next_step"
+    assert step.json()["instruction"] == "Tap Display."  # the port's reply, not the demo's
+    assert ("chat", "schema") in port.calls
+    assert spy.plans == 0
+
+
+async def test_the_demo_port_answers_a_planner_call_with_the_canned_task_done() -> None:
+    # Steps use demo_plan instead; the port itself stays harmless if asked to plan.
+    assert await app_module.DemoSarvam().chat([], {}) == CANNED_DEMO_REPLY
 
 
 # --- prewarm --------------------------------------------------------------------
@@ -386,6 +583,14 @@ async def test_a_missing_or_wrong_token_gets_401(headers: dict[str, str]) -> Non
             await client.post("/v1/sessions", json={"language": "en-IN"}),
             await client.post("/v1/step", data={"request": step_request("x")}),
             await client.post(
+                "/v1/transcribe",
+                data={"request": "{}"},
+                files={"audio": ("speech.wav", WAV, "audio/wav")},
+            ),
+            await client.post(
+                "/v1/transcribe/cancel", json={"session_id": "x", "transcription_id": "t1"}
+            ),
+            await client.post(
                 "/v1/explain", json={"session_id": "x", "language": "en-IN", "screen": screen()}
             ),
         ]
@@ -404,10 +609,9 @@ async def test_there_are_no_docs_or_schema_routes() -> None:
 
 
 async def test_session_then_step_returns_next_step() -> None:
-    port = FakeSarvam(chat_replies=[reply()])
+    port = FakeSarvam(chat_replies=[reply()], transcript=GOAL)
     async with running(create_app(settings(), port=port)) as client:
-        session_id = await new_session(client)
-        response = await client.post("/v1/step", data={"request": step_request(session_id)})
+        response = await client.post("/v1/step", data={"request": await confirmed_step(client)})
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "next_step"
@@ -435,77 +639,6 @@ async def test_creating_a_session_purges_expired_ones(monkeypatch: pytest.Monkey
     assert purged == [1]
 
 
-async def test_a_step_with_audio_sets_the_transcript() -> None:
-    port = FakeSarvam(chat_replies=[reply()], transcript=TRANSCRIPT)
-    async with running(create_app(settings(), port=port)) as client:
-        session_id = await new_session(client, goal_text=None)
-        response = await client.post(
-            "/v1/step",
-            data={"request": step_request(session_id)},
-            files={"audio": ("speech.wav", WAV, "audio/wav")},
-        )
-    assert response.status_code == 200
-    assert response.json()["transcript"] == TRANSCRIPT
-    assert response.json()["status"] == "next_step"
-
-
-async def test_a_spoken_goal_holding_a_secret_is_not_kept_or_echoed() -> None:
-    port = FakeSarvam(chat_replies=[reply()], transcript="my OTP is 4 8 1 5")
-    async with running(create_app(settings(), port=port)) as client:
-        session_id = await new_session(client, goal_text=None)
-        response = await client.post(
-            "/v1/step",
-            data={"request": step_request(session_id)},
-            files={"audio": ("speech.wav", WAV, "audio/wav")},
-        )
-    body = response.json()
-    assert response.status_code == 200
-    assert body["status"] == "need_user"
-    assert body["transcript"] is None
-    assert "4 8 1 5" not in response.text
-    assert not [call for call in port.calls if call[0] == "chat"]
-
-
-async def test_a_spoken_goal_that_only_mentions_a_code_is_kept_and_echoed() -> None:
-    port = FakeSarvam(chat_replies=[reply()], transcript="scan a QR code")
-    async with running(create_app(settings(), port=port)) as client:
-        session_id = await new_session(client, goal_text=None)
-        response = await client.post(
-            "/v1/step",
-            data={"request": step_request(session_id)},
-            files={"audio": ("speech.wav", WAV, "audio/wav")},
-        )
-    body = response.json()
-    assert body["status"] == "next_step"
-    assert body["transcript"] == "scan a QR code"
-
-
-async def test_audio_at_the_limit_is_accepted() -> None:
-    port = FakeSarvam(chat_replies=[reply()], transcript=TRANSCRIPT)
-    async with running(create_app(settings(), port=port)) as client:
-        session_id = await new_session(client, goal_text=None)
-        response = await client.post(
-            "/v1/step",
-            data={"request": step_request(session_id)},
-            files={"audio": ("speech.wav", b"\0" * MAX_AUDIO_BYTES, "audio/wav")},
-        )
-    assert response.status_code == 200
-
-
-async def test_oversized_audio_gets_413() -> None:
-    port = FakeSarvam(chat_replies=[reply()], transcript=TRANSCRIPT)
-    async with running(create_app(settings(), port=port)) as client:
-        session_id = await new_session(client, goal_text=None)
-        response = await client.post(
-            "/v1/step",
-            data={"request": step_request(session_id)},
-            files={"audio": ("speech.wav", b"\0" * (MAX_AUDIO_BYTES + 1), "audio/wav")},
-        )
-    assert response.status_code == 413
-    assert response.json() == {"error": "audio_too_large"}
-    assert not any(call[0] == "transcribe" for call in port.calls)
-
-
 async def test_an_unknown_session_gets_404() -> None:
     async with running(create_app(settings(), port=FakeSarvam(chat_replies=[]))) as client:
         step = await client.post("/v1/step", data={"request": step_request("no-such-session")})
@@ -513,7 +646,16 @@ async def test_an_unknown_session_gets_404() -> None:
             "/v1/explain",
             json={"session_id": "no-such-session", "language": "en-IN", "screen": screen()},
         )
-    for response in (step, explain):
+        transcribe = await client.post(
+            "/v1/transcribe",
+            data={
+                "request": json.dumps(
+                    {"session_id": "no-such-session", "transcription_id": "t1", "language": "en-IN"}
+                )
+            },
+            files={"audio": ("speech.wav", WAV, "audio/wav")},
+        )
+    for response in (step, explain, transcribe):
         assert response.status_code == 404
         assert response.json() == {"error": "session_not_found"}
 
@@ -619,10 +761,9 @@ async def test_explain_audio_is_null_when_speech_fails() -> None:
 
 
 async def test_a_step_whose_speech_fails_is_text_only() -> None:
-    port = FailingSpeechLiveFake(chat_replies=[reply()])
+    port = FailingSpeechLiveFake(chat_replies=[reply()], transcript=GOAL)
     async with running(create_app(settings(), port=port)) as client:
-        session_id = await new_session(client)
-        response = await client.post("/v1/step", data={"request": step_request(session_id)})
+        response = await client.post("/v1/step", data={"request": await confirmed_step(client)})
     body = response.json()
     assert response.status_code == 200
     assert body["status"] == "next_step"
@@ -642,13 +783,14 @@ async def test_slow_speech_gives_text_only_responses_within_the_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(app_module, "StepService", partial(StepService, tts_budget_s=0.6))
-    port = StalledSpeech(chat_replies=[reply(), "This is the settings screen."])
+    port = StalledSpeech(chat_replies=[reply(), "This is the settings screen."], transcript=GOAL)
     loop = asyncio.get_running_loop()
     start = loop.time()
     async with running(create_app(settings(), port=port)) as client:
-        session_id = await new_session(client)
-        step = await client.post("/v1/step", data={"request": step_request(session_id)})
-        again = await client.post("/v1/step", data={"request": step_request(session_id)})
+        request = await confirmed_step(client)
+        session_id = json.loads(request)["session_id"]
+        step = await client.post("/v1/step", data={"request": request})
+        again = await client.post("/v1/step", data={"request": request})
         explain = await client.post(
             "/v1/explain", json={"session_id": session_id, "language": "en-IN", "screen": screen()}
         )

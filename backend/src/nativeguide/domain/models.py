@@ -132,12 +132,58 @@ class PlannerDecision(_Model):
     done_when: DoneWhen
 
 
+MAX_ID_CHARS = 64
+"""`step_id` and `transcription_id` are 1-64 characters; the phone sends UUIDs."""
+
+MAX_CONFIRMED_GOAL_CHARS = 2000
+
+
+class ConfirmedGoal(_Model):
+    """The transcript the user confirmed on the phone, sent back with its transcription id."""
+
+    transcription_id: str = Field(min_length=1, max_length=MAX_ID_CHARS)
+    text: str = Field(min_length=1, max_length=MAX_CONFIRMED_GOAL_CHARS)
+
+
 class StepRequest(_Model):
     session_id: str
     language: Language
     screen: ScreenSnapshot
     last_step: LastStep | None = None
-    step_id: str
+    step_id: str = Field(min_length=1, max_length=MAX_ID_CHARS)
+    confirmed_goal: ConfirmedGoal | None = None
+
+
+class TranscribeStatus(StrEnum):
+    heard = "heard"
+    not_heard = "not_heard"
+    withheld = "withheld"
+    failed = "failed"
+
+
+class TranscribeRequest(_Model):
+    """Stage 1 of a voice turn: audio only. Unknown fields, such as a screen, are refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    transcription_id: str = Field(min_length=1, max_length=MAX_ID_CHARS)
+    language: Language
+
+
+class TranscribeResponse(_Model):
+    status: TranscribeStatus
+    transcription_id: str
+    transcript: str | None = None
+    """Set only for `heard`."""
+
+
+class CancelStatus(StrEnum):
+    """The answer to POST /v1/transcribe/cancel (re-exported by api.schemas)."""
+
+    cancelled = "cancelled"
+    already_confirmed = "already_confirmed"
+    already_closed = "already_closed"
 
 
 class StepResponse(_Model):

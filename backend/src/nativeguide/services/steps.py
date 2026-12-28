@@ -1,6 +1,10 @@
 """One guidance step: screen policy, goal, planner with guards and one retry, language check
 and speech. Responses are cached by step_id so a retried request is replayed.
 
+Stage 2 of a voice turn. A step plans only from a goal the user confirmed: either the request
+carries a confirmed_goal that validates against its pending transcription and is claimed here,
+or the session holds a goal that such a claim set earlier. There is no audio path.
+
 Speech is bounded: if it is slow, fails or there is no time left, the same text goes alone.
 
 Sarvam failures degrade to a safe response; they never reach the client. Log records carry
@@ -12,6 +16,7 @@ import base64
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from nativeguide.domain.guards import (
     MAX_INSTRUCTION_WORDS,
@@ -36,7 +41,7 @@ from nativeguide.domain.models import (
     StepResult,
     StepStatus,
 )
-from nativeguide.domain.phrases import PhraseKey
+from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
 from nativeguide.domain.policy import ScreenAction, classify_screen
 from nativeguide.domain.prompt import (
     LANGUAGE_NAMES,
@@ -47,14 +52,24 @@ from nativeguide.domain.prompt import (
 from nativeguide.domain.state import Event, IllegalTransition, SessionState, transition
 from nativeguide.sarvam.port import SarvamError, SarvamPort, SarvamTimeout
 from nativeguide.services.language import ensure_language, localised_phrase
-from nativeguide.services.sessions import Session, SessionStore
+from nativeguide.services.sessions import Session, SessionNotFound, SessionStore
 from nativeguide.services.speech import Speaker
 from nativeguide.services.timing import TimedPort
+from nativeguide.services.transcriptions import (
+    PendingState,
+    PendingTranscription,
+    TranscriptionNotValid,
+    check_confirmation,
+    claim,
+    close,
+    expire_due,
+    finish,
+    hold,
+)
 
 _log = logging.getLogger(__name__)
 
 PLANNER_ATTEMPTS = 2
-KEYTERM_LIMIT = 50
 MAX_EXPLAIN_WORDS = 60
 STEP_BUDGET_S = 28.0
 """Hearing, planning and language repair of a step finish within about this long."""
@@ -89,8 +104,21 @@ Rules:
 """
 
 
-class SessionNotFound(Exception):
-    """The session is unknown or has expired."""
+__all__ = ["SessionNotFound", "StepService"]
+
+
+@dataclass
+class _Turn:
+    """What one request did with its confirmation, for the claim's outcome and the guard."""
+
+    record: PendingTranscription | None = None
+    """The record this request claimed."""
+    planned: bool = False
+    """A guarded planner decision was produced."""
+    failure: str = "rejected"
+    """Why planning failed: timeout, sarvam or rejected."""
+    close_session: bool = False
+    """The screen was refused: the session closes once the response is stored."""
 
 
 class StepService:
@@ -104,6 +132,7 @@ class StepService:
         clock: Callable[[], float] = time.monotonic,
         tts_budget_s: float = TTS_BUDGET_S,
         response_deadline_s: float = RESPONSE_DEADLINE_S,
+        demo_planner: Callable[[StepRequest, list[str]], str] | None = None,
     ) -> None:
         """Build `speech` over `TimedPort(raw_port)` and pass the raw port here, so each real
         TTS call is timed exactly once and speech cache hits are not timed at all.
@@ -111,6 +140,10 @@ class StepService:
         `step_budget_s` bounds hearing, planning and language repair of one step. Speech gets
         at most `tts_budget_s`, and never runs past `response_deadline_s`. All are measured by
         `clock` in seconds from the start of the step (or explanation).
+
+        `demo_planner` is for fake mode only: given the request and the session history, its
+        reply stands in for the planner call and is parsed and guarded like one. Live mode
+        never sets it.
         """
         self._port = TimedPort(port)
         self._sessions = sessions
@@ -120,144 +153,155 @@ class StepService:
         self._clock = clock
         self._tts_budget_s = tts_budget_s
         self._response_deadline_s = response_deadline_s
+        self._demo_planner = demo_planner
 
-    async def handle(self, req: StepRequest, audio_wav: bytes | None) -> StepResponse:
-        """Return the step for `req`; the same step_id gets the identical response."""
-        session = self._session(req.session_id)
-        # Held throughout, so a concurrent retry of the same step_id waits and then replays.
+    async def handle(self, req: StepRequest) -> StepResponse:
+        """Return the step for `req`; the same step_id gets the identical response.
+
+        The only planning entry. A closed session (refused) still replays its stored steps.
+        """
+        session = self._sessions.get_for_replay(req.session_id)
+        if session is None:
+            raise SessionNotFound("session not found")
+        # Held throughout, so a concurrent retry of the same step_id waits and then replays,
+        # and a second confirmation of the same record validates only after the first claim.
         async with session.lock:
-            response = session.responses.get(req.step_id)
-            if response is None:
+            stored = session.responses.get(req.step_id)
+            if stored is not None:
+                return stored
+            if session.closed:  # closed by a refusal, perhaps one this request waited behind
+                raise SessionNotFound("session not found")
+            turn = _Turn()
+            try:
                 started = self._clock()
-                response = await self._step(session, req, audio_wav, started)
-                # The one place a step gets its audio; without it, the same step is text only.
-                audio = await self._speak(response.instruction, req.language, started)
-                response = response.model_copy(update={"audio_mp3_b64": _b64(audio)})
+                try:
+                    response = await self._step(session, req, started, turn)
+                    # The one place a step gets its audio; without it, the step is text only.
+                    audio = await self._speak(response.instruction, req.language, started)
+                    response = response.model_copy(update={"audio_mp3_b64": _b64(audio)})
+                except Exception:
+                    if _claimed(turn) is None:
+                        raise
+                    turn.planned, turn.failure = False, "error"
+                    response = _fallback(req)
+                record = _claimed(turn)
+                if record is not None:
+                    if not turn.planned:
+                        _log.warning("confirmation_failed reason=%s", turn.failure)
+                    finish(record, completed=turn.planned)
                 session.responses[req.step_id] = response
-            return response
+                if turn.close_session:
+                    self._sessions.close(session.id)
+                    _log.info("session_closed reason=refused")
+                return response
+            finally:
+                # Cancelled mid-plan: no record stays CONFIRMING once the lock is released.
+                record = _claimed(turn)
+                if record is not None:
+                    _log.warning("confirmation_failed reason=cancelled")
+                    finish(record, completed=False)
+                    session.responses.setdefault(req.step_id, _fallback(req))
 
     async def explain(
         self, session_id: str, language: Language, screen: ScreenSnapshot
     ) -> tuple[str, bytes | None]:
         """Describe the screen in 2-3 sentences: the text and its mp3 (None without speech)."""
         started = self._clock()
-        session = self._session(session_id)
-        async with session.lock:
-            text = await self._explanation(screen, language)
-            return text, await self._speak(text, language, started)
-
-    def _session(self, session_id: str) -> Session:
         session = self._sessions.get(session_id)
         if session is None:
             raise SessionNotFound("session not found")
-        return session
+        async with session.lock:
+            if session.closed:  # closed by a refusal this request waited behind
+                raise SessionNotFound("session not found")
+            text = await self._explanation(screen, language)
+            return text, await self._speak(text, language, started)
 
     async def _step(
-        self, session: Session, req: StepRequest, audio_wav: bytes | None, started: float
+        self, session: Session, req: StepRequest, started: float, turn: _Turn
     ) -> StepResponse:
-        """The step's response, without audio yet."""
+        """The step's response, without audio yet ("Order inside /v1/step", steps 3-9)."""
         deadline = started + self._step_budget_s
-        # Only the response right after the planner's question may be answered by speech.
-        awaiting_answer, session.awaiting_answer = session.awaiting_answer, False
+        expire_due(session, started)
+        record = None
+        if req.confirmed_goal is not None:
+            try:
+                record = check_confirmation(session, req.confirmed_goal, req.step_id, started)
+            except TranscriptionNotValid:
+                _log.warning("transcription_invalid")
+                raise
+        # Any response closes a question the planner asked in the previous one.
+        session.awaiting_answer = False
+        if record is not None and _reveals_secret(record):
+            # Never stored, sent to the planner or echoed back.
+            close(record, PendingState.CANCELLED)
+            if record.purpose == "goal":
+                _log.warning("goal_withheld")
+                return await self._fixed(req, PhraseKey.GOAL_WITHHELD, StepStatus.need_user)
+            _log.warning("answer_withheld")
+            return await self._fixed(req, PhraseKey.USER_INPUT, StepStatus.need_user)
+
         action = classify_screen(req.screen, self._denylist)
         if action is ScreenAction.refuse:
+            if record is not None:
+                close(record, PendingState.CANCELLED)
+            turn.close_session = True
             return await self._fixed(req, PhraseKey.REFUSED, StepStatus.refused)
-        if action is ScreenAction.user_input:
-            return await self._fixed(
-                req,
-                PhraseKey.USER_INPUT,
-                StepStatus.user_input,
-                bounds=req.screen.focused_password_bounds,
-                done_when=DoneWhen(kind=DoneWhenKind.screen_changed, value=""),
-            )
-        if action is ScreenAction.cannot_see:
+        if action is not ScreenAction.plan:
+            # Decided from the screen alone: the confirmation stays usable for the retry.
+            if record is not None:
+                hold(record, started)
+            if action is ScreenAction.user_input:
+                return await self._fixed(
+                    req,
+                    PhraseKey.USER_INPUT,
+                    StepStatus.user_input,
+                    bounds=req.screen.focused_password_bounds,
+                    done_when=DoneWhen(kind=DoneWhenKind.screen_changed, value=""),
+                )
             return await self._fixed(req, PhraseKey.CANNOT_SEE, StepStatus.cannot_see)
 
         if req.last_step is not None:
             result_event = _RESULT_EVENTS[req.last_step.result]
             self._advance(session, Event.speech_done, Event.user_acted, result_event)
-        transcript = None
-        heard_goal: str | None = None  # the first spoken goal, not yet checked
-        answer = ""
-        try:
-            async with asyncio.timeout(self._remaining(deadline)):
-                if audio_wav is not None and session.goal is None:
-                    self._advance(session, Event.start_listening)
-                    heard_goal = await self._hear(req, audio_wav)
-                elif audio_wav is not None and awaiting_answer:
-                    # The user's spoken answer to the planner's question; blank is ignored.
-                    answer = await self._hear(req, audio_wav)
-        except TimeoutError:
-            return await self._out_of_time(session, req)
-        if heard_goal is not None:
-            if goal_reveals_secret(heard_goal):
-                # Never stored, sent to the planner or echoed back; the next goal is the first.
-                _log.warning("goal_withheld")
-                self._advance(session, Event.stop)
-                return await self._fixed(req, PhraseKey.GOAL_WITHHELD, StepStatus.need_user)
-            transcript = self._set_goal(session, heard_goal)
-        if may_reveal_secret(answer):
-            # Never stored, sent to the planner or echoed back.
-            _log.warning("answer_withheld")
-            return await self._fixed(req, PhraseKey.USER_INPUT, StepStatus.need_user)
-        if answer:
-            transcript = answer
-            session.goal = f"{session.goal} | User's answer: {answer}"
-        if session.goal is None:
+        if record is not None:  # no await since check_confirmation
+            self._claim(session, record, req)
+            turn.record = record
+        if session.goal is None:  # how an unconfirmed transcript is refused
             return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
         if session.state in (SessionState.IDLE, SessionState.NEED_USER):
             self._advance(session, Event.goal_text)
 
         try:
             async with asyncio.timeout(self._remaining(deadline)):
-                decision = await self._plan(session.goal, session, req)
+                decision = await self._plan(session.goal, session, req, turn)
         except TimeoutError:
-            response = await self._out_of_time(session, req)
-        else:
-            response = await self._respond(session, req, decision, deadline)
-        return response.model_copy(update={"transcript": transcript})
+            turn.failure = "timeout"
+            return await self._out_of_time(session, req)
+        turn.planned = decision is not None
+        return await self._respond(session, req, decision, deadline)
+
+    def _claim(self, session: Session, record: PendingTranscription, req: StepRequest) -> None:
+        """Claim the validated record for this step_id. The only code that sets a goal."""
+        text = record.transcript or ""  # present: check_confirmation required it
+        claim(record, req.step_id)
+        if record.purpose == "goal":
+            session.goal = text
+        elif record.question_open:  # an answer to the planner's question
+            session.goal = f"{session.goal} | User's answer: {text}"
 
     def _remaining(self, deadline: float) -> float:
         return deadline - self._clock()
 
     async def _out_of_time(self, session: Session, req: StepRequest) -> StepResponse:
-        """The step budget ran out while hearing or planning: the fixed need_user line."""
+        """The step budget ran out while planning: the fixed need_user line."""
         _log.warning("step_budget_exceeded state=%s", session.state.value)
-        if session.state is SessionState.LISTENING:
-            self._advance(session, Event.stop)
-        elif session.state is SessionState.PLANNING:
+        if session.state is SessionState.PLANNING:
             self._advance(session, Event.need_help)
         return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
 
-    def _set_goal(self, session: Session, transcript: str) -> str | None:
-        """Set the session goal from a checked transcript; None (back to IDLE) if it is blank."""
-        if not transcript:
-            self._advance(session, Event.stop)
-            return None
-        session.goal = transcript
-        self._advance(session, Event.audio_received)
-        return transcript
-
-    async def _hear(self, req: StepRequest, audio_wav: bytes) -> str:
-        """Whitespace-normalised transcript; "" if Sarvam failed or heard nothing.
-
-        A failure other than a timeout is retried once without the keyterms, in case they
-        were the cause.
-        """
-        keyterms = list(dict.fromkeys(e.label for e in req.screen.elements if e.label))
-        attempts = [keyterms[:KEYTERM_LIMIT], []] if keyterms else [[]]
-        for terms in attempts:
-            try:
-                heard = await self._port.transcribe(audio_wav, req.language, terms)
-            except SarvamTimeout:
-                break
-            except SarvamError:
-                continue
-            return " ".join(heard.split())
-        _log.warning("transcription_failed language=%s", req.language.value)
-        return ""
-
-    async def _plan(self, goal: str, session: Session, req: StepRequest) -> PlannerDecision | None:
+    async def _plan(
+        self, goal: str, session: Session, req: StepRequest, turn: _Turn
+    ) -> PlannerDecision | None:
         """Ask the planner up to PLANNER_ATTEMPTS times; None if no reply passes the guards."""
         feedback: list[GuardFailure] = []
         invalid_reply = False
@@ -269,13 +313,19 @@ class StepService:
                 messages[-1]["content"] += "\n\n" + _INVALID_REPLY
             feedback, invalid_reply = [], False
             try:
-                raw = await self._port.chat(messages, PLANNER_SCHEMA)
+                if self._demo_planner is None:
+                    raw = await self._port.chat(messages, PLANNER_SCHEMA)
+                else:
+                    raw = self._demo_planner(req, list(session.history))
             except SarvamTimeout:
                 _log.warning("planner_call_timed_out")
+                turn.failure = "sarvam"
                 break  # a second attempt would likely time out too, past the step budget
             except SarvamError:
                 _log.warning("planner_call_failed")
+                turn.failure = "sarvam"
                 continue
+            turn.failure = "rejected"
             decision = parse_decision(raw)
             if decision is None:
                 _log.warning("planner_invalid_reply")
@@ -427,6 +477,26 @@ class StepService:
                     "illegal_transition state=%s event=%s", session.state.value, event.value
                 )
                 return
+
+
+def _claimed(turn: _Turn) -> PendingTranscription | None:
+    """The record this request claimed, while it is still CONFIRMING."""
+    record = turn.record
+    return record if record is not None and record.state is PendingState.CONFIRMING else None
+
+
+def _reveals_secret(record: PendingTranscription) -> bool:
+    """The stage-1 secret filter, applied again to the confirmed text before it is claimed."""
+    text = record.transcript or ""
+    return goal_reveals_secret(text) if record.purpose == "goal" else may_reveal_secret(text)
+
+
+def _fallback(req: StepRequest) -> StepResponse:
+    """The fixed need_user line, text only, for a claimed planning run that ended without a
+    response: it is built without any await, so it can be stored even while cancelled.
+    """
+    text = phrase(PhraseKey.NEED_USER, req.language) or ENGLISH[PhraseKey.NEED_USER]
+    return StepResponse(status=StepStatus.need_user, step_id=req.step_id, instruction=text)
 
 
 def _speakable(text: str, max_words: int) -> bool:
