@@ -24,13 +24,19 @@ object DoneWhenEvaluator {
     }
 
     /**
-     * [targetElementId] is the step's element in [stepSnapshot]; only `toggle_state` needs it.
-     * A blank label names no element, so a condition that rests on one is never met.
+     * [stepSnapshot] is the screen read when the step arrived (P0-2b), and [targetElementId] is the
+     * step's element in it; only `toggle_state` needs the element. A blank label names no element,
+     * so a condition that rests on one is never met.
+     *
+     * A condition that already held on [stepSnapshot] proves nothing about the step (CD-17): a
+     * `text_visible` value must be absent there, and an `element_gone` value present. A switch
+     * already in the wanted state is a true state, so `toggle_state` has no such rule.
      *
      * An empty read (no root, a secure window or a loading frame) is no proof of anything, so
-     * `element_gone` and `screen_changed` need a screen with elements. `element_gone` and
-     * `toggle_state` are also only read from the app the step was given in, since leaving it
-     * proves nothing; `text_visible` and `screen_changed` hold across apps.
+     * `element_gone` and `screen_changed` need a screen with elements. `element_gone`,
+     * `toggle_state` and `screen_changed` are also only read from the app the step was given in,
+     * since leaving it proves nothing (Home is a change of screen too, CD-12); only `text_visible`
+     * holds across apps, which "open the app" steps need.
      */
     fun isDone(
         doneWhen: DoneWhen,
@@ -39,14 +45,15 @@ object DoneWhenEvaluator {
         current: ScreenSnapshot,
     ): Boolean {
         val sameApp = current.packageName == stepSnapshot.packageName
+        fun shows(screen: ScreenSnapshot) = screen.elements.any { Labels.matches(it.label, doneWhen.value) }
         return when (doneWhen.kind) {
             DoneWhenKind.TEXT_VISIBLE ->
-                isLabel(doneWhen.value) && current.elements.any { Labels.matches(it.label, doneWhen.value) }
+                isLabel(doneWhen.value) && !shows(stepSnapshot) && shows(current)
             DoneWhenKind.ELEMENT_GONE ->
                 sameApp && current.elements.isNotEmpty() && isLabel(doneWhen.value) &&
-                    current.elements.none { Labels.matches(it.label, doneWhen.value) }
+                    shows(stepSnapshot) && !shows(current)
             DoneWhenKind.SCREEN_CHANGED ->
-                current.elements.isNotEmpty() && signature(current) != signature(stepSnapshot)
+                sameApp && current.elements.isNotEmpty() && signature(current) != signature(stepSnapshot)
             DoneWhenKind.TOGGLE_STATE -> {
                 // Element ids are renumbered on every read, so the target is found again by its label.
                 val target = stepSnapshot.elements.firstOrNull { it.id == targetElementId }?.label

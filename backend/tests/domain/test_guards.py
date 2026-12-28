@@ -6,10 +6,12 @@ from nativeguide.domain.guards import (
     GuardFailure,
     check_decision,
     goal_reveals_secret,
+    invalid_reply_fields,
     may_reveal_secret,
     mentions_secret,
     mentions_secret_anywhere,
     parse_decision,
+    unmatched_labels,
 )
 from nativeguide.domain.models import (
     DoneWhen,
@@ -412,3 +414,68 @@ def test_mentions_secret_anywhere_reads_quoted_labels_too(text: str) -> None:
 )
 def test_mentions_secret_anywhere_passes_ordinary_text(text: str) -> None:
     assert not mentions_secret_anywhere(text)
+
+
+def test_unmatched_labels_ignore_joiners() -> None:
+    screen = snapshot("\u0c93\u200c\u0c95\u0cc6")
+
+    assert unmatched_labels("Tap \u27e6\u0c93\u0c95\u0cc6\u27e7.", screen) == []
+
+
+def test_unmatched_labels_keep_order_without_duplicates() -> None:
+    text = (
+        "\u27e6Zoom\u27e7 \u27e6Display\u27e7 \u27e6Apps\u27e7 "
+        "\u27e6Zo\u200dom\u27e7 \u27e6Apps\u27e7"
+    )
+
+    assert unmatched_labels(text, snapshot("Display")) == ["Zoom", "Apps"]
+
+
+VALID_REPLY = {
+    "status": "next_step",
+    "element_id": "e1",
+    "action": "tap",
+    "instruction": "Tap it.",
+    "done_when": {"kind": "screen_changed", "value": ""},
+}
+
+
+def reply_with(**changes: object) -> str:
+    return json.dumps(VALID_REPLY | changes)
+
+
+@pytest.mark.parametrize("raw", ["this is not json", "{not json", "", "\ud800"])
+def test_invalid_reply_fields_of_a_reply_that_is_not_json(raw: str) -> None:
+    assert invalid_reply_fields(raw) == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "fields"),
+    [
+        (reply_with(), []),
+        (reply_with(status="ZZSENTINEL"), ["status"]),
+        (reply_with(done_when={"value": ""}), ["done_when.kind"]),
+        (reply_with(ZZSENTINEL=1), ["unexpected field"]),
+        (
+            reply_with(done_when={"kind": "screen_changed", "value": "", "ZZSENTINEL": 1}),
+            ["unexpected field"],
+        ),
+        ('["ZZSENTINEL"]', ["unexpected field"]),
+        (
+            reply_with(ZZSENTINEL=1, ZZOTHER=2, done_when=3, action="ZZSENTINEL", status=None),
+            ["status", "action", "done_when", "unexpected field"],
+        ),
+    ],
+)
+def test_invalid_reply_fields_names_only_allowed_paths(raw: str, fields: list[str]) -> None:
+    result = invalid_reply_fields(raw)
+
+    assert result == fields
+    assert not any("ZZSENTINEL" in field for field in result)
+
+
+def test_extra_labels_allow_a_label_given_earlier() -> None:
+    given = frozenset({"Wifi"})
+    assert check_decision(decision("You opened ⟦Wifi⟧"), snapshot(), given) == []
+    result = check_decision(decision("You opened ⟦Bluetooth⟧"), snapshot(), given)
+    assert result == [GuardFailure.label_not_on_screen]

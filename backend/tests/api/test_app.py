@@ -40,7 +40,15 @@ TESTED = (Language.KN, Language.HI, Language.EN)
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """No developer environment leaks in, and the app's logging setup does not leak out."""
-    for name in ("SARVAM_API_KEY", "DEMO_TOKEN", "TTS_SPEAKER", "SARVAM_BASE_URL"):
+    for name in (
+        "SARVAM_API_KEY",
+        "DEMO_TOKEN",
+        "TTS_SPEAKER",
+        "SARVAM_BASE_URL",
+        "PLANNER_TEMPERATURE",
+        "PLANNER_REASONING_EFFORT",
+        "PLANNER_MAX_TOKENS",
+    ):
         monkeypatch.delenv(name, raising=False)
     logger = logging.getLogger("nativeguide")
     level = logger.level
@@ -229,7 +237,17 @@ class RecordingHttp:
 
     instances: list["RecordingHttp"] = []
 
-    def __init__(self, api_key: str, base_url: str, speaker: str | None, schema_mode: str) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        speaker: str | None,
+        schema_mode: str,
+        temperature: float,
+        reasoning_effort: str,
+        max_tokens: int,
+    ) -> None:
+        self.decoding = (temperature, reasoning_effort, max_tokens)
         self.api_key = api_key
         self.base_url = base_url
         self.speaker = speaker
@@ -269,8 +287,25 @@ async def test_a_configured_key_builds_the_http_adapter_and_closes_it_on_shutdow
     assert http.base_url == "https://sarvam.example"
     assert http.speaker == "anushka"
     assert http.schema_mode == "json_object"
-    assert http.speaks == 21
+    assert http.speaks == 27
     assert http.closed
+
+
+async def test_live_mode_passes_the_planner_decoding_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    RecordingHttp.instances.clear()
+    monkeypatch.setattr(app_module, "SarvamHttp", RecordingHttp)
+    create_app(
+        settings(
+            sarvam_api_key="placeholder-not-a-key",
+            planner_temperature=0.2,
+            planner_reasoning_effort="off",
+            planner_max_tokens=2048,
+        )
+    )
+    (http,) = RecordingHttp.instances
+    assert http.decoding == (0.2, "off", 2048)
 
 
 # --- the fake-mode demo step (P3-A) ----------------------------------------------
@@ -456,7 +491,7 @@ async def test_startup_prewarms_fixed_phrases_in_live_mode_only() -> None:
     async with running(app):
         await app.state.prewarm
     speaks = [call for call in live.calls if call[0] == "speak"]
-    assert len(speaks) == len(PhraseKey) * len(TESTED) == 21
+    assert len(speaks) == len(PhraseKey) * len(TESTED) == 27
     assert sorted(set(speaks)) == sorted(("speak", lang.value) for lang in TESTED)
 
     fake = FakeSarvam(chat_replies=[])
@@ -493,7 +528,7 @@ async def test_a_prewarm_failure_is_logged_and_does_not_stop_startup(
         await app.state.prewarm
     assert response.status_code == 200
     failures = [r for r in caplog.records if r.getMessage().startswith("prewarm_failed")]
-    assert len(failures) == 21
+    assert len(failures) == 27
     assert "All done" not in caplog.text
 
 
@@ -536,7 +571,7 @@ async def test_prewarm_runs_at_most_three_syntheses_at_once() -> None:
     async with running(app):
         await app.state.prewarm
     assert port.most_active == 3
-    assert len([call for call in port.calls if call[0] == "speak"]) == 21
+    assert len([call for call in port.calls if call[0] == "speak"]) == 27
 
 
 async def test_prewarm_stops_at_its_time_cap(
@@ -867,6 +902,65 @@ def test_a_missing_demo_token_fails_naming_it_without_values(
 def test_a_demo_token_of_16_characters_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEMO_TOKEN", "x" * 16)
     assert load_settings(env_file=None).demo_token.get_secret_value() == "x" * 16
+
+
+def test_planner_decoding_defaults_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", TOKEN)
+    loaded = load_settings(env_file=None)
+    assert loaded.planner_temperature == 0.5
+    assert loaded.planner_reasoning_effort == "low"
+    assert loaded.planner_max_tokens == 1024
+
+
+def test_planner_temperature_and_the_other_decoding_settings_are_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", TOKEN)
+    monkeypatch.setenv("PLANNER_TEMPERATURE", "0.2")
+    monkeypatch.setenv("PLANNER_REASONING_EFFORT", "off")
+    monkeypatch.setenv("PLANNER_MAX_TOKENS", "2048")
+    loaded = load_settings(env_file=None)
+    assert loaded.planner_temperature == 0.2
+    assert loaded.planner_reasoning_effort == "off"
+    assert loaded.planner_max_tokens == 2048
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("PLANNER_TEMPERATURE", "0"),
+        ("PLANNER_TEMPERATURE", "2"),
+        ("PLANNER_MAX_TOKENS", "64"),
+        ("PLANNER_MAX_TOKENS", "8192"),
+    ],
+)
+def test_planner_decoding_range_ends_are_accepted(
+    name: str, value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", TOKEN)
+    monkeypatch.setenv(name, value)
+    assert getattr(load_settings(env_file=None), name.lower()) == float(value)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("PLANNER_TEMPERATURE", "3"),
+        ("PLANNER_TEMPERATURE", "-0.1"),
+        ("PLANNER_TEMPERATURE", "nan"),
+        ("PLANNER_REASONING_EFFORT", "max"),
+        ("PLANNER_MAX_TOKENS", "63"),
+        ("PLANNER_MAX_TOKENS", "8193"),
+    ],
+)
+def test_an_invalid_planner_decoding_setting_is_named_without_its_value(
+    name: str, value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", TOKEN)
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigError) as caught:
+        load_settings(env_file=None)
+    assert str(caught.value) == f"missing or invalid setting(s): {name}"
 
 
 def test_get_app_builds_settings_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -13,6 +13,8 @@ class PhraseKey(StrEnum):
     WELL_DONE = "well_done"
     TASK_DONE = "task_done"
     GOAL_WITHHELD = "goal_withheld"
+    STEP_CAP = "step_cap"
+    TRY_ALONE = "try_alone"
 
 
 ENGLISH: dict[PhraseKey, str] = {
@@ -28,6 +30,10 @@ ENGLISH: dict[PhraseKey, str] = {
     PhraseKey.GOAL_WITHHELD: (
         "For your safety, I did not keep that. Please say only what you want to do."
     ),
+    PhraseKey.STEP_CAP: (
+        "This is taking many steps. Let's start again: tap me and tell me your task."
+    ),
+    PhraseKey.TRY_ALONE: "Next time, try it yourself; tap the bubble if you need me.",
 }
 """Source texts. Untested languages are translated from these."""
 
@@ -44,6 +50,8 @@ _KANNADA: dict[PhraseKey, str] = {
     PhraseKey.GOAL_WITHHELD: (
         "ನಿಮ್ಮ ಸುರಕ್ಷತೆಗಾಗಿ ನಾನು ಅದನ್ನು ಇಟ್ಟುಕೊಂಡಿಲ್ಲ. ದಯವಿಟ್ಟು ನೀವು ಏನು ಮಾಡಬೇಕು ಎಂಬುದನ್ನು ಮಾತ್ರ ಹೇಳಿ."
     ),
+    PhraseKey.STEP_CAP: ("ಇದಕ್ಕೆ ತುಂಬಾ ಹಂತಗಳು ಆಗುತ್ತಿವೆ. ಮತ್ತೆ ಶುರು ಮಾಡೋಣ: ನನ್ನನ್ನು ಒತ್ತಿ, ನಿಮ್ಮ ಕೆಲಸವನ್ನು ಹೇಳಿ."),
+    PhraseKey.TRY_ALONE: "ಮುಂದಿನ ಬಾರಿ ನೀವೇ ಪ್ರಯತ್ನಿಸಿ; ಸಹಾಯ ಬೇಕಾದರೆ ಬಬಲ್ ಮೇಲೆ ಟ್ಯಾಪ್ ಮಾಡಿ.",
 }
 
 # translation: unreviewed
@@ -63,6 +71,10 @@ _HINDI: dict[PhraseKey, str] = {
     PhraseKey.GOAL_WITHHELD: (
         "आपकी सुरक्षा के लिए मैंने वह नहीं रखा। कृपया सिर्फ़ बताइए कि आप क्या करना चाहते हैं।"
     ),
+    PhraseKey.STEP_CAP: (
+        "इसमें बहुत सारे कदम हो रहे हैं। चलिए फिर से शुरू करते हैं: मुझे दबाइए और अपना काम बताइए।"
+    ),
+    PhraseKey.TRY_ALONE: "अगली बार इसे खुद करके देखें; ज़रूरत हो तो बबल पर टैप करें।",
 }
 
 _FIXED: dict[Language, dict[PhraseKey, str]] = {

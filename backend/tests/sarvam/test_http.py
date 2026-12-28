@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
 from email.message import Message
@@ -190,6 +191,7 @@ async def test_chat_sends_the_request(
 
     expected: dict[str, object] = {
         "model": "sarvam-105b",
+        "temperature": 0.5,
         "reasoning_effort": "low",
         "max_tokens": 1024,
         "messages": MESSAGES,
@@ -197,6 +199,39 @@ async def test_chat_sends_the_request(
     if response_format is not None:
         expected["response_format"] = response_format
     assert sent_json(route) == expected
+
+
+async def chat_body(api: respx.Router, **settings: Any) -> Any:
+    route = api.post("/v2/chat/completions").respond(
+        json={"choices": [{"message": {"content": "reply"}}]}
+    )
+    adapter = SarvamHttp(KEY, **settings)
+    await adapter.chat(MESSAGES, None)
+    await adapter.aclose()
+    return sent_json(route)
+
+
+async def test_chat_body_carries_decoding_settings(api: respx.Router) -> None:
+    body = await chat_body(api)
+
+    assert body["temperature"] == 0.5
+    assert body["reasoning_effort"] == "low"
+    assert body["max_tokens"] == 1024
+
+
+async def test_chat_body_carries_non_default_decoding_settings(api: respx.Router) -> None:
+    body = await chat_body(api, temperature=0.2, reasoning_effort="high", max_tokens=2048)
+
+    assert body["temperature"] == 0.2
+    assert body["reasoning_effort"] == "high"
+    assert body["max_tokens"] == 2048
+
+
+async def test_reasoning_off_sends_null(api: respx.Router) -> None:
+    body = await chat_body(api, reasoning_effort="off")
+
+    assert "reasoning_effort" in body
+    assert body["reasoning_effort"] is None
 
 
 async def test_identify_language_truncates_to_1000_characters(
@@ -402,3 +437,77 @@ async def test_unusable_response(
     assert route.call_count == 1
     assert name in str(caught.value)
     assert_safe(caught.value)
+
+
+def usage_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    messages = [r.getMessage() for r in caplog.records]
+    return [message for message in messages if message.startswith("sarvam_usage ")]
+
+
+async def test_chat_logs_usage_without_content(
+    sarvam: SarvamHttp, api: respx.Router, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    api.post("/v2/chat/completions").respond(
+        json={
+            "choices": [{"message": {"content": "ZZSENTINEL"}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 812,
+                "completion_tokens": 95,
+                "completion_tokens_details": {"reasoning_tokens": 60},
+                "prompt_tokens_details": {"cached_tokens": 512},
+            },
+        }
+    )
+
+    await sarvam.chat(MESSAGES, None)
+
+    assert usage_lines(caplog) == [
+        "sarvam_usage name=chat finish_reason=stop prompt_tokens=812 completion_tokens=95 "
+        "reasoning_tokens=60 cached_tokens=512"
+    ]
+    assert "ZZSENTINEL" not in caplog.text
+
+
+async def test_chat_logs_length_truncation_before_raising(
+    sarvam: SarvamHttp, api: respx.Router, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    api.post("/v2/chat/completions").respond(
+        json={
+            "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 812, "completion_tokens": 1024},
+        }
+    )
+
+    with pytest.raises(SarvamError):
+        await sarvam.chat(MESSAGES, None)
+
+    assert usage_lines(caplog) == [
+        "sarvam_usage name=chat finish_reason=length prompt_tokens=812 completion_tokens=1024 "
+        "reasoning_tokens=none cached_tokens=none"
+    ]
+
+
+async def test_chat_usage_never_logs_server_text(
+    sarvam: SarvamHttp, api: respx.Router, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    api.post("/v2/chat/completions").respond(
+        json={
+            "choices": [{"message": {"content": "reply"}, "finish_reason": "ZZSENTINEL text"}],
+            "usage": {
+                "prompt_tokens": "12",
+                "completion_tokens": True,  # a bool is not a count
+                "prompt_tokens_details": None,
+            },
+        }
+    )
+
+    await sarvam.chat(MESSAGES, None)
+
+    assert usage_lines(caplog) == [
+        "sarvam_usage name=chat finish_reason=other prompt_tokens=none completion_tokens=none "
+        "reasoning_tokens=none cached_tokens=none"
+    ]
+    assert "ZZSENTINEL" not in caplog.text

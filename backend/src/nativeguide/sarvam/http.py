@@ -7,6 +7,7 @@ that no chained exception carries them either.
 """
 
 import base64
+import logging
 from typing import Any, Literal
 
 import httpx
@@ -22,6 +23,9 @@ _TEXT_TIMEOUT = 10.0  # language identification and translation
 
 _KEYTERM_LIMIT = 50
 _LID_INPUT_LIMIT = 1000
+_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "content_filter", "function_call"})
+
+_log = logging.getLogger(__name__)
 
 
 class SarvamHttp:
@@ -32,12 +36,18 @@ class SarvamHttp:
         speaker: str | None = None,
         schema_mode: Literal["json_schema", "json_object"] = "json_schema",
         client: httpx.AsyncClient | None = None,
+        temperature: float = 0.5,
+        reasoning_effort: Literal["off", "low", "medium", "high"] = "low",
+        max_tokens: int = 1024,
     ) -> None:
         """A `client` passed in stays the caller's to close."""
         self._headers = {"api-subscription-key": api_key}
         self._base_url = base_url.rstrip("/")
         self._speaker = speaker
         self._schema_mode = schema_mode
+        self._temperature = temperature
+        self._reasoning_effort = reasoning_effort
+        self._max_tokens = max_tokens
         self._client = httpx.AsyncClient() if client is None else client
         self._owns_client = client is None
 
@@ -69,13 +79,16 @@ class SarvamHttp:
     ) -> str:
         body: dict[str, object] = {
             "model": "sarvam-105b",
-            "reasoning_effort": "low",
-            "max_tokens": 1024,
+            "temperature": self._temperature,
+            # JSON null is how Sarvam's model page disables reasoning.
+            "reasoning_effort": None if self._reasoning_effort == "off" else self._reasoning_effort,
+            "max_tokens": self._max_tokens,
             "messages": messages,
         }
         if json_schema is not None:
             body["response_format"] = self._response_format(json_schema)
         reply = await self._post("chat", "/v2/chat/completions", _CHAT_TIMEOUT, json=body)
+        _log_chat_usage(reply)  # before the content, so a truncated empty reply is visible
         try:
             content = reply["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
@@ -164,6 +177,37 @@ class SarvamHttp:
         if timed_out:
             raise SarvamTimeout(f"{operation}: timed out")
         raise SarvamError(f"{operation}: request failed")
+
+
+def _log_chat_usage(reply: dict[str, Any]) -> None:
+    """Token counts and an allow-listed finish reason; never text from the server."""
+    try:
+        reason = reply["choices"][0]["finish_reason"]
+    except (KeyError, IndexError, TypeError):
+        reason = None
+    if not isinstance(reason, str):
+        reason = "none"
+    elif reason not in _FINISH_REASONS:
+        reason = "other"
+    _log.info(
+        "sarvam_usage name=chat finish_reason=%s prompt_tokens=%s completion_tokens=%s "
+        "reasoning_tokens=%s cached_tokens=%s",
+        reason,
+        _count(reply, "usage", "prompt_tokens"),
+        _count(reply, "usage", "completion_tokens"),
+        _count(reply, "usage", "completion_tokens_details", "reasoning_tokens"),
+        _count(reply, "usage", "prompt_tokens_details", "cached_tokens"),
+    )
+
+
+def _count(reply: dict[str, Any], *path: str) -> int | str:
+    """The non-negative integer at `path`, else "none"."""
+    value: object = reply
+    for key in path:
+        value = value.get(key) if isinstance(value, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return "none"
 
 
 def _text(operation: str, value: object) -> str:

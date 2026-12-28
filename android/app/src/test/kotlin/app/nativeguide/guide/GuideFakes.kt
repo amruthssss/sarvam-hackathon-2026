@@ -19,6 +19,7 @@ import app.nativeguide.core.contract.TranscribeRequest
 import app.nativeguide.core.contract.TranscribeResponse
 import app.nativeguide.core.contract.TranscribeStatus
 import app.nativeguide.core.contract.UiElement
+import app.nativeguide.core.screen.ScreenObservation
 import app.nativeguide.core.screen.ScreenRead
 import app.nativeguide.net.ApiResult
 import app.nativeguide.net.GuideApi
@@ -298,12 +299,12 @@ internal class FakeOverlay : OverlayPort {
     }
 }
 
-internal class FakeScreen(var next: ScreenRead) : ScreenPort {
+internal class FakeScreen(var next: ScreenObservation) : ScreenPort {
     var reads = 0
     val readTimes = mutableListOf<Long>()
     var clock: () -> Long = { 0L }
 
-    override fun read(): ScreenRead {
+    override fun read(): ScreenObservation {
         reads += 1
         readTimes += clock()
         return next

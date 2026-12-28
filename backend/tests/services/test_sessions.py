@@ -5,7 +5,7 @@ import pytest
 from conftest import SeedGoal
 from nativeguide.domain.models import Language, StepResponse, StepStatus
 from nativeguide.domain.state import SessionState
-from nativeguide.services.sessions import Session, SessionStore
+from nativeguide.services.sessions import GivenStep, Session, SessionStore
 
 
 class FakeClock:
@@ -182,3 +182,72 @@ def test_closing_an_unknown_session_does_nothing(store: SessionStore) -> None:
     store.close("no-such-session")
 
     assert store.purge_expired() == 0
+
+
+def test_dropping_the_goal_or_closing_forgets_the_given_labels(store: SessionStore) -> None:
+    session = store.create(Language.EN)
+    session.given_labels.add("Display")
+    session.drop_goal()
+    assert session.given_labels == set()
+
+    session.given_labels.add("Display")
+    store.close(session.id)
+    assert session.given_labels == set()
+
+
+# --- a given step, and taking back one the phone never showed (ruling X6) ----------
+
+
+def test_a_given_step_records_only_the_labels_it_added() -> None:
+    session = Session(id="s", language=Language.EN, last_seen=0)
+    assert session.last_given is None
+
+    session.give_step("s1", "Tap Display.", ["Display"])
+    session.give_step("s2", "In Display, tap Dark theme.", ["Display", "Dark theme"])
+
+    assert session.history == ["Tap Display.", "In Display, tap Dark theme."]
+    assert session.given_labels == {"Display", "Dark theme"}
+    assert session.planned_steps == 2
+    assert session.last_given == GivenStep(
+        step_id="s2", text="In Display, tap Dark theme.", labels=frozenset({"Dark theme"})
+    )
+
+
+def test_taking_back_a_step_undoes_exactly_what_it_added() -> None:
+    session = Session(id="s", language=Language.EN, last_seen=0)
+    session.give_step("s1", "Tap Display.", ["Display"])
+    session.give_step("s2", "In Display, tap Dark theme.", ["Display", "Dark theme"])
+    given = session.last_given
+    assert given is not None
+
+    session.take_back(given)
+
+    assert session.history == ["Tap Display."]
+    assert session.given_labels == {"Display"}  # also given by the earlier step: it stays
+    assert session.planned_steps == 1
+    assert session.last_given is None
+
+
+def test_taking_back_a_step_never_counts_below_zero() -> None:
+    session = Session(id="s", language=Language.EN, last_seen=0)
+    session.give_step("s1", "Tap Display.", ["Display"])
+    given = session.last_given
+    assert given is not None
+    session.planned_steps = 0  # test-only: as a claim of a new goal would have
+
+    session.take_back(given)
+
+    assert session.planned_steps == 0
+    assert session.history == []
+    assert session.given_labels == set()
+
+
+def test_dropping_the_goal_or_closing_forgets_the_last_given_step(store: SessionStore) -> None:
+    session = store.create(Language.EN)
+    session.give_step("s1", "Tap Display.", ["Display"])
+    session.drop_goal()
+    assert session.last_given is None
+
+    session.give_step("s2", "Tap Display.", ["Display"])
+    store.close(session.id)
+    assert session.last_given is None

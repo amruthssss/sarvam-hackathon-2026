@@ -7,6 +7,9 @@ or the session holds a goal that such a claim set earlier. There is no audio pat
 
 Speech is bounded: if it is slow, fails or there is no time left, the same text goes alone.
 
+A next_step the phone dropped unseen and re-planned (ruling X6) is taken back before the
+request is answered, so the history, the recap guard and the step cap never count it.
+
 Sarvam failures degrade to a safe response; they never reach the client. Log records carry
 event keys, names and numbers only, never screen text, transcripts or instructions.
 """
@@ -14,6 +17,7 @@ event keys, names and numbers only, never screen text, transcripts or instructio
 import asyncio
 import base64
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,12 +27,14 @@ from nativeguide.domain.guards import (
     GuardFailure,
     check_decision,
     goal_reveals_secret,
+    invalid_reply_fields,
     may_reveal_secret,
     mentions_secret,
     mentions_secret_anywhere,
     parse_decision,
+    unmatched_labels,
 )
-from nativeguide.domain.labels import strip_markers, word_count
+from nativeguide.domain.labels import extract_labels, strip_markers, word_count
 from nativeguide.domain.models import (
     Bounds,
     DoneWhen,
@@ -49,10 +55,11 @@ from nativeguide.domain.prompt import (
     build_planner_messages,
     render_screen,
 )
+from nativeguide.domain.scrub import scrub_snapshot
 from nativeguide.domain.state import Event, IllegalTransition, SessionState, transition
 from nativeguide.sarvam.port import SarvamError, SarvamPort, SarvamTimeout
 from nativeguide.services.language import ensure_language, localised_phrase
-from nativeguide.services.sessions import Session, SessionNotFound, SessionStore
+from nativeguide.services.sessions import GivenStep, Session, SessionNotFound, SessionStore
 from nativeguide.services.speech import Speaker
 from nativeguide.services.timing import TimedPort
 from nativeguide.services.transcriptions import (
@@ -70,7 +77,11 @@ from nativeguide.services.transcriptions import (
 _log = logging.getLogger(__name__)
 
 PLANNER_ATTEMPTS = 2
+MAX_STEPS_PER_SESSION = 15
+"""next_step responses per goal. At the cap the goal and history are dropped without a planner
+call; the count restarts when the user confirms a new goal."""
 MAX_EXPLAIN_WORDS = 60
+MAX_RECAP_SENTENCES = 2
 STEP_BUDGET_S = 28.0
 """Hearing, planning and language repair of a step finish within about this long."""
 REPAIR_MIN_S = 5.0
@@ -81,8 +92,6 @@ RESPONSE_DEADLINE_S = 32.0
 """Each response, speech included, is ready within about this long; the phone waits 35 s."""
 TTS_MIN_S = 0.5
 """Speech is not attempted when no more time than this is left for it."""
-
-_INVALID_REPLY = "Your previous reply was not valid JSON matching the schema. Reply with JSON only."
 
 _RESULT_EVENTS: dict[StepResult, Event] = {
     StepResult.done: Event.verified_done,
@@ -119,6 +128,8 @@ class _Turn:
     """Why planning failed: timeout, sarvam or rejected."""
     close_session: bool = False
     """The screen was refused: the session closes once the response is stored."""
+    planner_attempts: int = 0
+    """Planner calls attempted, for the outcome log."""
 
 
 class StepService:
@@ -189,6 +200,7 @@ class StepService:
                     if not turn.planned:
                         _log.warning("confirmation_failed reason=%s", turn.failure)
                     finish(record, completed=turn.planned)
+                _log_outcome(response, turn, round((self._clock() - started) * 1000))
                 session.responses[req.step_id] = response
                 if turn.close_session:
                     self._sessions.close(session.id)
@@ -213,13 +225,15 @@ class StepService:
         async with session.lock:
             if session.closed:  # closed by a refusal this request waited behind
                 raise SessionNotFound("session not found")
-            text = await self._explanation(screen, language)
+            text = await self._explanation(scrub_snapshot(screen), language)
             return text, await self._speak(text, language, started)
 
     async def _step(
         self, session: Session, req: StepRequest, started: float, turn: _Turn
     ) -> StepResponse:
         """The step's response, without audio yet ("Order inside /v1/step", steps 3-9)."""
+        # First: the screen policy, prompt, guards and element lookup see only this snapshot.
+        req = req.model_copy(update={"screen": scrub_snapshot(req.screen)})
         deadline = started + self._step_budget_s
         expire_due(session, started)
         record = None
@@ -231,6 +245,13 @@ class StepService:
                 raise
         # Any response closes a question the planner asked in the previous one.
         session.awaiting_answer = False
+        unshown = _unshown_step(session, req, record)
+        if unshown is not None:
+            # Before the screen policy, so a re-plan answered cannot_see or user_input takes the
+            # step back too; the phone's retry after it then finds PLANNING and takes nothing.
+            session.take_back(unshown)
+            self._advance(session, Event.stop, Event.goal_text)  # SPEAKING -> IDLE -> PLANNING
+            _log.info("replan_rollback steps=%d", session.planned_steps)
         if record is not None and _reveals_secret(record):
             # Never stored, sent to the planner or echoed back.
             close(record, PendingState.CANCELLED)
@@ -270,6 +291,10 @@ class StepService:
             return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
         if session.state in (SessionState.IDLE, SessionState.NEED_USER):
             self._advance(session, Event.goal_text)
+        if session.planned_steps >= MAX_STEPS_PER_SESSION:
+            _log.warning("step_cap_reached steps=%d", session.planned_steps)
+            session.drop_goal()
+            return await self._need_user(session, req, PhraseKey.STEP_CAP)
 
         try:
             async with asyncio.timeout(self._remaining(deadline)):
@@ -286,6 +311,7 @@ class StepService:
         claim(record, req.step_id)
         if record.purpose == "goal":
             session.goal = text
+            session.planned_steps = 0
         elif record.question_open:  # an answer to the planner's question
             session.goal = f"{session.goal} | User's answer: {text}"
 
@@ -295,23 +321,37 @@ class StepService:
     async def _out_of_time(self, session: Session, req: StepRequest) -> StepResponse:
         """The step budget ran out while planning: the fixed need_user line."""
         _log.warning("step_budget_exceeded state=%s", session.state.value)
+        return await self._need_user(session, req)
+
+    async def _need_user(
+        self, session: Session, req: StepRequest, key: PhraseKey = PhraseKey.NEED_USER
+    ) -> StepResponse:
+        """A fixed need_user line, for a step that ends without a planner decision."""
         if session.state is SessionState.PLANNING:
             self._advance(session, Event.need_help)
-        return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
+        return await self._fixed(req, key, StepStatus.need_user)
 
     async def _plan(
         self, goal: str, session: Session, req: StepRequest, turn: _Turn
     ) -> PlannerDecision | None:
         """Ask the planner up to PLANNER_ATTEMPTS times; None if no reply passes the guards."""
+        # What was wrong with the previous reply, for the retry's prompt only; never logged.
         feedback: list[GuardFailure] = []
-        invalid_reply = False
+        unmatched: list[str] = []
+        invalid_fields: list[str] | None = None
         for _ in range(PLANNER_ATTEMPTS):
             messages = build_planner_messages(
-                goal, req.language, session.history, req.last_step, req.screen, feedback
+                goal,
+                req.language,
+                session.history,
+                req.last_step,
+                req.screen,
+                feedback,
+                unmatched=unmatched,
+                invalid_fields=invalid_fields,
             )
-            if invalid_reply:
-                messages[-1]["content"] += "\n\n" + _INVALID_REPLY
-            feedback, invalid_reply = [], False
+            feedback, unmatched, invalid_fields = [], [], None
+            turn.planner_attempts += 1
             try:
                 if self._demo_planner is None:
                     raw = await self._port.chat(messages, PLANNER_SCHEMA)
@@ -321,19 +361,24 @@ class StepService:
                 _log.warning("planner_call_timed_out")
                 turn.failure = "sarvam"
                 break  # a second attempt would likely time out too, past the step budget
-            except SarvamError:
-                _log.warning("planner_call_failed")
+            except SarvamError as exc:  # its message is content-free (sarvam/http.py)
+                _log.warning("planner_call_failed error=%s", exc)
                 turn.failure = "sarvam"
                 continue
             turn.failure = "rejected"
             decision = parse_decision(raw)
             if decision is None:
                 _log.warning("planner_invalid_reply")
-                invalid_reply = True
+                invalid_fields = invalid_reply_fields(raw)
                 continue
-            feedback = check_decision(decision, req.screen)
+            # A recap may also name what earlier steps named; a step only what is on screen.
+            earlier: frozenset[str] = frozenset()
+            if decision.status == "task_done":
+                earlier = frozenset(session.given_labels)
+            feedback = check_decision(decision, req.screen, earlier)
             if not feedback:
                 return decision
+            unmatched = unmatched_labels(decision.instruction, req.screen, earlier)
             _log.warning("guard_failure failures=%s", ",".join(feedback))
         return None
 
@@ -349,7 +394,7 @@ class StepService:
             return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
         if decision.status == "task_done":
             self._advance(session, Event.task_complete)
-            return await self._fixed(req, PhraseKey.TASK_DONE, StepStatus.task_done)
+            return await self._recap(req, decision.instruction, deadline)
 
         text = await self._spoken_instruction(decision.instruction, req.language, deadline)
         if text is None:
@@ -366,7 +411,7 @@ class StepService:
                 instruction=text,
             )
         self._advance(session, Event.plan_ready)
-        session.history.append(text)
+        session.give_step(req.step_id, text, extract_labels(decision.instruction))
         element = req.screen.element(decision.element_id)  # present: the guards checked it
         return StepResponse(
             status=StepStatus.next_step,
@@ -375,6 +420,23 @@ class StepService:
             bounds=None if element is None else element.bounds,
             instruction=text,
             done_when=decision.done_when,
+        )
+
+    async def _recap(self, req: StepRequest, instruction: str, deadline: float) -> StepResponse:
+        """The task_done line: the planner's recap, then the fixed closing line. The fixed
+        task_done line instead if the recap may not be spoken or is too long with the closing.
+        """
+        recap = await self._spoken_instruction(instruction, req.language, deadline)
+        closing = await localised_phrase(PhraseKey.TRY_ALONE, req.language, self._port)
+        if (
+            recap is None
+            or _sentences(recap) > MAX_RECAP_SENTENCES
+            or word_count(f"{recap} {closing}") > MAX_INSTRUCTION_WORDS
+        ):
+            _log.warning("recap_rejected")
+            return await self._fixed(req, PhraseKey.TASK_DONE, StepStatus.task_done)
+        return StepResponse(
+            status=StepStatus.task_done, step_id=req.step_id, instruction=f"{recap} {closing}"
         )
 
     async def _spoken_instruction(
@@ -463,8 +525,8 @@ class StepService:
                 return await self._speech.speak(text, language)
         except TimeoutError:
             _log.warning("speech_timed_out language=%s", language.value)
-        except SarvamError:
-            _log.warning("speech_failed language=%s", language.value)
+        except SarvamError as exc:
+            _log.warning("speech_failed language=%s error=%s", language.value, exc)
         return None
 
     def _advance(self, session: Session, *events: Event) -> None:
@@ -479,10 +541,48 @@ class StepService:
                 return
 
 
+def _log_outcome(response: StepResponse, turn: _Turn, ms: int) -> None:
+    """One line per computed response: enum values and numbers only."""
+    done_when = response.done_when
+    _log.info(
+        "step_outcome status=%s done_when=%s attempts=%d delivery=%s ms=%d",
+        response.status.value,
+        "none" if done_when is None else done_when.kind.value,
+        turn.planner_attempts,
+        "text_only" if response.audio_mp3_b64 is None else "spoken",
+        ms,
+    )
+
+
 def _claimed(turn: _Turn) -> PendingTranscription | None:
     """The record this request claimed, while it is still CONFIRMING."""
     record = turn.record
     return record if record is not None and record.state is PendingState.CONFIRMING else None
+
+
+def _unshown_step(
+    session: Session, req: StepRequest, record: PendingTranscription | None
+) -> GivenStep | None:
+    """The next_step that `req` re-plans unshown (ruling X6), or None.
+
+    The phone re-plans a step whose target is gone as the response arrives as its very next
+    request, under a new step_id, with no last_step and no confirmed goal. So all of: no
+    last_step, no claimed record, the session SPEAKING, its last answer (the newest entry in
+    `responses`) that next_step, and the last history entry its text. A retry of an answered
+    step_id never gets here: `handle` replays it. Any other case is left alone.
+    """
+    given = session.last_given
+    if (
+        given is None
+        or req.last_step is not None
+        or record is not None
+        or session.state is not SessionState.SPEAKING
+    ):
+        return None
+    last_answered = next(reversed(session.responses), None)
+    if last_answered != given.step_id or session.history[-1:] != [given.text]:
+        return None
+    return given
 
 
 def _reveals_secret(record: PendingTranscription) -> bool:
@@ -502,6 +602,10 @@ def _fallback(req: StepRequest) -> StepResponse:
 def _speakable(text: str, max_words: int) -> bool:
     """The final-text guards: not empty, not over `max_words`, asking for no secret."""
     return 0 < word_count(text) <= max_words and not mentions_secret(text)
+
+
+def _sentences(text: str) -> int:
+    return sum(1 for part in re.split(r"[.!?।]", text) if part.strip())
 
 
 def _clean(text: str) -> str:

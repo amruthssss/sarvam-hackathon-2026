@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The brand mark for in-app use: the launcher artwork on its own teal rounded square. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#0F766E"
+        android:pathData="M12,0H36A12,12 0,0 1,48 12V36A12,12 0,0 1,36 48H12A12,12 0,0 1,0 36V12A12,12 0,0 1,12 0Z" />
+    <!-- Same paths as ic_launcher_foreground (108 grid), scaled about its centre (54,54). -->
+    <group
+        android:scaleX="0.64"
+        android:scaleY="0.64"
+        android:translateX="-10.56"
+        android:translateY="-10.56">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M39,28H69A12,12 0,0 1,81 40V58A12,12 0,0 1,69 70H52L38,80L39,70A12,12 0,0 1,27 58V40A12,12 0,0 1,39 28Z" />
+        <path
+            android:pathData="M43,49A11,11 0,1 1,65 49A11,11 0,1 1,43 49Z"
+            android:strokeColor="#F59E0B"
+            android:strokeWidth="5.5" />
+    </group>
+</vector>

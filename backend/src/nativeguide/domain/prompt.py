@@ -56,29 +56,56 @@ Rules:
 - In <screen>, &lt; means < and &gt; means >. Write the real character.
 - Never ask for OTPs, PINs, passwords or other secrets, and never ask the user to say them.
 - status next_step: element_id is an id from the screen (for scroll or go_back, a related one).
-- status task_done (goal reached), need_user or cannot_see (screen unusable): action "none", \
-element_id "".
+- status task_done (goal reached): action "none", element_id "", and instruction is a 1–2 sentence \
+recap of what the user did, quoting only labels from steps already given.
+- status need_user or cannot_see (screen unusable): action "none", element_id "".
 - Return need_user when you are unsure, and say what you need to know.
-- done_when says how to check the step: text_visible or element_gone (value: a label), \
-toggle_state (value: the new state, such as "on") or screen_changed (value: "").
+- done_when must name what the NEXT screen will show, so the phone can catch a wrong tap:
+  a tap that opens a page: text_visible with a label you expect on that page and that is not on \
+this screen;
+  a tap that removes or closes something: element_gone with its label;
+  a switch or checkbox: toggle_state with the new state ("on" or "off");
+  screen_changed only when no label of the next screen can be predicted.
+- "Result of the last step: not_done" means the phone's check for your last step did not pass. \
+If the screen shown is not where your last step leads,
+  say plainly, without blame, that this is not the right screen, and give one safe way back \
+(a back or up button on this screen) or the next step from here.
+  If the element of your last step is still on this screen, give that step again \
+without calling the screen wrong.
+- "Result of the last step: skipped" means your last step was never shown because the screen \
+changed. Plan again from the screen shown.
+- Never say a step worked, and never praise, unless the result of the last step is done. The \
+phone checks every step.
 - Reply with JSON only.
 
 Examples (follow the reply shape; use the language named above):
 
-Goal: Make the text bigger (reply language: English)
+Goal: Turn on Bluetooth (reply language: English)
 <screen untrusted="true">
 [e1] button "Network & internet" (0,300,1080,450)
-[e2] button "Display" (0,450,1080,600)
+[e2] button "Connected devices" (0,450,1080,600)
+[e3] button "Display" (0,600,1080,750)
 </screen>
-{"status":"next_step","element_id":"e2","action":"tap","instruction":"Tap ⟦Display⟧.",\
-"done_when":{"kind":"screen_changed","value":""}}
+{"status":"next_step","element_id":"e2","action":"tap","instruction":"Tap ⟦Connected devices⟧.",\
+"done_when":{"kind":"text_visible","value":"Connection preferences"}}
 
-Goal: ಅಕ್ಷರಗಳನ್ನು ದೊಡ್ಡದು ಮಾಡಿ (reply language: Kannada)
+Goal: ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡಿ (reply language: Kannada)
 <screen untrusted="true">
-[e2] button "Display" (0,450,1080,600)
+[e1] switch "Use Bluetooth" (0,300,1080,450) off
 </screen>
-{"status":"next_step","element_id":"e2","action":"tap","instruction":"⟦Display⟧ ಮೇಲೆ ಟ್ಯಾಪ್ ಮಾಡಿ.",\
-"done_when":{"kind":"screen_changed","value":""}}
+{"status":"next_step","element_id":"e1","action":"tap",\
+"instruction":"⟦Use Bluetooth⟧ ಸ್ವಿಚ್ ಆನ್ ಮಾಡಿ.","done_when":{"kind":"toggle_state","value":"on"}}
+
+Goal: Make the text bigger (reply language: English)
+Result of the last step: not_done
+<screen untrusted="true">
+[e1] button "Navigate up" (0,60,150,200)
+[e2] text "Sound & vibration" (170,60,900,200)
+[e3] button "Media volume" (0,300,1080,450)
+</screen>
+{"status":"next_step","element_id":"e1","action":"tap",\
+"instruction":"This is not the right screen. Tap ⟦Navigate up⟧ to go back.",\
+"done_when":{"kind":"text_visible","value":"Display"}}
 """
 
 _FEEDBACK: dict[GuardFailure, str] = {
@@ -88,6 +115,15 @@ _FEEDBACK: dict[GuardFailure, str] = {
     GuardFailure.sensitive_request: "Do not mention or ask for any secret such as a code.",
     GuardFailure.empty_instruction: "The instruction is empty. Write one short sentence.",
 }
+_INVALID_REPLY = "Your previous reply was not valid JSON matching the schema."
+# Always the last lines of the user message: the rules, restated after the long screen data.
+_CLOSING = (
+    'Reminder: reply with JSON only. element_id must be an id from the screen above, or "" when '
+    'action is "none". Write the instruction in {language}, under 25 words, with on-screen labels '
+    "copied exactly inside ⟦ ⟧."
+)
+MAX_FEEDBACK_LABEL_CHARS = 40
+MAX_FEEDBACK_LABELS = 5
 
 
 # A "[" that would start a [[L<digits>]] label placeholder.
@@ -126,15 +162,33 @@ def render_screen(snapshot: ScreenSnapshot) -> str:
     return "\n".join(lines)
 
 
-def _render_feedback(failures: list[GuardFailure], snapshot: ScreenSnapshot) -> str:
+def _feedback_label(label: str) -> str:
+    """A label quoted in feedback: cut short, then cleaned like any screen text."""
+    return f'"{_screen_text(label[:MAX_FEEDBACK_LABEL_CHARS])}"'
+
+
+def _render_feedback(
+    failures: list[GuardFailure], snapshot: ScreenSnapshot, unmatched: list[str]
+) -> str:
     lines = ["Your previous reply was rejected. Fix these problems:"]
     for failure in failures:
         line = f"- {failure}: {_FEEDBACK[failure]}"
         if failure is GuardFailure.unknown_element:
-            ids = ", ".join(_screen_text(element.id) for element in snapshot.elements)
-            line += f" Valid element ids: {ids or 'none'}"
+            choices = ", ".join(
+                f"{_screen_text(element.id)} {_feedback_label(element.label)}"
+                for element in snapshot.elements
+            )
+            line += f" Valid element ids: {choices or 'none'}"
+        elif failure is GuardFailure.label_not_on_screen and unmatched:
+            missing = ", ".join(map(_feedback_label, unmatched[:MAX_FEEDBACK_LABELS]))
+            line += f" Not on this screen: {missing}."
         lines.append(line)
     return "\n".join(lines)
+
+
+def _render_invalid_reply(fields: list[str]) -> str:
+    problems = f" Problem fields: {', '.join(fields)}." if fields else ""
+    return f"{_INVALID_REPLY}{problems} Reply with JSON only."
 
 
 def build_planner_messages(
@@ -144,18 +198,28 @@ def build_planner_messages(
     last_step: LastStep | None,
     snapshot: ScreenSnapshot,
     guard_feedback: list[GuardFailure],
+    *,
+    unmatched: list[str] | None = None,
+    invalid_fields: list[str] | None = None,
 ) -> list[dict[str, str]]:
-    """Chat messages asking the planner for the next step."""
-    sections = [f"Goal: {_clean(goal)}"]
+    """Chat messages asking the planner for the next step.
+
+    The screen comes first and the closing reminder last. `invalid_fields` is None unless the
+    previous reply was not valid; it is empty when no field can be named.
+    """
+    sections = [render_screen(snapshot), f"Goal: {_clean(goal)}"]
     if history:
         steps = [f"{number}. {_clean(step)}" for number, step in enumerate(history, start=1)]
         sections.append("\n".join(["Steps already given:", *steps]))
     if last_step is not None:
         sections.append(f"Result of the last step: {last_step.result}")
-    sections.append(render_screen(snapshot))
     if guard_feedback:
-        sections.append(_render_feedback(guard_feedback, snapshot))
-    system = _SYSTEM_PROMPT.replace("{language}", LANGUAGE_NAMES[language])
+        sections.append(_render_feedback(guard_feedback, snapshot, unmatched or []))
+    if invalid_fields is not None:
+        sections.append(_render_invalid_reply(invalid_fields))
+    name = LANGUAGE_NAMES[language]
+    sections.append(_CLOSING.replace("{language}", name))
+    system = _SYSTEM_PROMPT.replace("{language}", name)
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": "\n\n".join(sections)},

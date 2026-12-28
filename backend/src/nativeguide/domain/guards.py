@@ -5,10 +5,26 @@ import unicodedata
 from collections.abc import Iterable
 from enum import StrEnum
 
+from pydantic import ValidationError
+
 from nativeguide.domain.labels import extract_labels, mask_labels, word_count
 from nativeguide.domain.models import PlannerDecision, ScreenSnapshot
 
 MAX_INSTRUCTION_WORDS = 40
+
+# The only reply locations a repair note may name: any other is a key the model made up.
+_REPLY_FIELDS = (
+    "status",
+    "element_id",
+    "action",
+    "instruction",
+    "done_when",
+    "done_when.kind",
+    "done_when.value",
+)
+_UNEXPECTED_FIELD = "unexpected field"
+# Pydantic error types that mean the reply could not be read as JSON at all.
+_NOT_JSON = {"json_invalid", "string_unicode"}
 
 # Strong terms name nothing but a secret. Weak ones also have harmless meanings ("pin this
 # chat", "QR code"), so a spoken goal only counts them next to digits (goal_reveals_secret).
@@ -144,8 +160,32 @@ def _joinerless(labels: Iterable[str]) -> set[str]:
     return {label.translate(_JOINERS) for label in labels}
 
 
-def check_decision(decision: PlannerDecision, snapshot: ScreenSnapshot) -> list[GuardFailure]:
-    """Return every failed guard, in GuardFailure declaration order."""
+def unmatched_labels(
+    instruction: str, snapshot: ScreenSnapshot, extra_labels: frozenset[str] = frozenset()
+) -> list[str]:
+    """The ⟦labels⟧ of `instruction` that are neither on the screen nor in `extra_labels`, in
+    order, without duplicates.
+
+    Zero-width (non-)joiners are optional in Indic spelling, so labels match without them.
+    """
+    known = _joinerless([*snapshot.labels(), *extra_labels])
+    unmatched: dict[str, str] = {}
+    for label in extract_labels(instruction):
+        key = label.translate(_JOINERS)
+        if key not in known:
+            unmatched.setdefault(key, label)
+    return list(unmatched.values())
+
+
+def check_decision(
+    decision: PlannerDecision,
+    snapshot: ScreenSnapshot,
+    extra_labels: frozenset[str] = frozenset(),
+) -> list[GuardFailure]:
+    """Return every failed guard, in GuardFailure declaration order.
+
+    `extra_labels` may be quoted although they are not on the screen (a recap's earlier labels).
+    """
     instruction = decision.instruction
     no_target = (
         decision.status in ("task_done", "need_user", "cannot_see") and decision.action == "none"
@@ -154,9 +194,8 @@ def check_decision(decision: PlannerDecision, snapshot: ScreenSnapshot) -> list[
         GuardFailure.unknown_element: (
             not no_target and snapshot.element(decision.element_id) is None
         ),
-        # Zero-width (non-)joiners are optional in Indic spelling, so labels match without them.
-        GuardFailure.label_not_on_screen: not (
-            _joinerless(extract_labels(instruction)) <= _joinerless(snapshot.labels())
+        GuardFailure.label_not_on_screen: bool(
+            unmatched_labels(instruction, snapshot, extra_labels)
         ),
         GuardFailure.too_long: word_count(instruction) > MAX_INSTRUCTION_WORDS,
         GuardFailure.sensitive_request: mentions_secret(instruction),
@@ -171,3 +210,20 @@ def parse_decision(raw: str) -> PlannerDecision | None:
         return PlannerDecision.model_validate_json(raw)
     except ValueError:  # covers pydantic's ValidationError and unencodable text
         return None
+
+
+def invalid_reply_fields(raw: str) -> list[str]:
+    """Which schema fields made a reply invalid; [] if it is not JSON at all.
+
+    Only known paths are returned, in schema order: a key the model made up is never echoed.
+    """
+    try:
+        PlannerDecision.model_validate_json(raw, extra="forbid")
+    except ValidationError as exc:
+        errors = exc.errors()
+        if any(error["type"] in _NOT_JSON and not error["loc"] for error in errors):
+            return []
+        paths = {".".join(str(part) for part in error["loc"]) for error in errors}
+        fields = [field for field in _REPLY_FIELDS if field in paths]
+        return fields + [_UNEXPECTED_FIELD] if paths - set(_REPLY_FIELDS) else fields
+    return []

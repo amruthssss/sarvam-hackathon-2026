@@ -3,6 +3,8 @@ package app.nativeguide.guide
 import app.nativeguide.audio.StartResult
 import app.nativeguide.core.contract.CancelTranscriptionRequest
 import app.nativeguide.core.contract.ConfirmedGoal
+import app.nativeguide.core.contract.DoneWhen
+import app.nativeguide.core.contract.DoneWhenKind
 import app.nativeguide.core.contract.Language
 import app.nativeguide.core.contract.LastStep
 import app.nativeguide.core.contract.StepResponse
@@ -10,10 +12,12 @@ import app.nativeguide.core.contract.StepResult
 import app.nativeguide.core.contract.StepStatus
 import app.nativeguide.core.contract.TranscribeRequest
 import app.nativeguide.core.contract.TranscribeStatus
-import app.nativeguide.core.screen.ScreenRead
-import app.nativeguide.core.screen.SnapshotBuilder
+import app.nativeguide.core.screen.BlockKind
+import app.nativeguide.core.screen.Blocked
+import app.nativeguide.core.screen.ScreenObservation
 import app.nativeguide.core.session.Phase
 import app.nativeguide.core.session.SessionMachine
+import app.nativeguide.core.verify.VerificationPolicy
 import app.nativeguide.net.ApiResult
 import app.nativeguide.overlay.BubbleState
 import app.nativeguide.overlay.ConfirmationText
@@ -97,7 +101,7 @@ class GuideControllerTest {
             background.flush()
         }
 
-        fun settleOn(read: ScreenRead) {
+        fun settleOn(read: ScreenObservation) {
             screen.next = read
             controller.onScreenEvent(SETTINGS)
             scheduler.advance(GuideController.SETTLE_QUIET_MS)
@@ -326,7 +330,8 @@ class GuideControllerTest {
         rig.background.flush()
         rig.confirm()
         assertEquals(1, rig.api.steps.size)
-        assertEquals(1, rig.screen.reads)
+        // One pre-send read, and one fresh baseline read when the next_step response is accepted (CD-15).
+        assertEquals(2, rig.screen.reads)
     }
 
     @Test
@@ -667,6 +672,15 @@ class GuideControllerTest {
         assertEquals(2, rig.api.steps.size)
         assertEquals(LastStep("step-1", StepResult.NOT_DONE), request.lastStep)
         assertEquals(Phase.THINKING, rig.controller.phase)
+    }
+
+    /** CD-12: Home shows the launcher, another app, which never completes a `screen_changed` step. */
+    @Test
+    fun pressingHomeIsNeverAStepDone() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) } // the default done_when: screen_changed
+        rig.settleOn(screen("com.android.launcher3", "Phone", "Chrome"))
+        assertEquals(StepResult.NOT_DONE, rig.api.steps.last().lastStep?.result)
     }
 
     @Test
@@ -1024,17 +1038,426 @@ class GuideControllerTest {
         assertEquals(1, rig.recorder.stops)
     }
 
+    /**
+     * Ruling X1 (Task 3): NativeGuide never sends its own window, not even as an empty read. A read
+     * that is still the own package is held like a protected window, with no caption, until the
+     * screen is readable.
+     */
     @Test
-    fun readAfterConfirmationThatIsStillOwnPackageSendsAnEmptyRead() {
+    fun readAfterConfirmationThatIsStillOwnPackageIsHeld() {
         val rig = Rig()
         rig.toConfirmation(wav)
         rig.screen.next = screen(OWN, "Tap to speak", "Done")
         rig.confirm()
+        assertTrue(rig.api.steps.isEmpty())
+        assertTrue(rig.overlay.instructions.isEmpty())
+        rig.screen.next = SCREEN_A
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
         val request = rig.api.steps.single()
-        val empty = SnapshotBuilder.build(null, OWN, null, secureWindow = false).snapshot
-        assertEquals(empty, request.screen)
-        assertTrue(request.screen.elements.isEmpty())
+        assertEquals(SCREEN_A.snapshot, request.screen)
         assertEquals(ConfirmedGoal("t-1", "open settings"), request.confirmedGoal)
+    }
+
+    // ---- P0-1a: a protected window is never read into a verdict or a request ----------------
+
+    @Test
+    fun blockedSettleReadIsNeverVerifiedOrSent() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) } // text-only: WAITING
+        val sent = rig.api.steps.size
+        rig.settleOn(Blocked(BlockKind.SYSTEM_UI))
+        rig.scheduler.advance(10_000)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        assertEquals(sent, rig.api.steps.size)
+        assertEquals("Close the notification panel to continue." to false, rig.overlay.instructions.last())
+        assertEquals("clearHighlight", rig.overlay.log.last { it == "clearHighlight" || it == "highlight" })
+    }
+
+    @Test
+    fun lockScreenShowsTheUnlockCaption() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        rig.settleOn(Blocked(BlockKind.KEYGUARD))
+        assertEquals("Unlock the phone to continue." to false, rig.overlay.instructions.last())
+    }
+
+    @Test
+    fun aTransientUnknownWindowShowsNoCaption() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        val shown = rig.overlay.instructions.size
+        rig.settleOn(Blocked(BlockKind.UNKNOWN))
+        assertEquals(shown, rig.overlay.instructions.size)
+    }
+
+    @Test
+    fun aReadableScreenAfterABlockRestoresInstructionAndSpotlight() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        rig.settleOn(Blocked(BlockKind.SYSTEM_UI))
+        rig.settleOn(SCREEN_A)
+        assertEquals("Tap Wi-Fi" to true, rig.overlay.instructions.last()) // text-only steps are prominent
+        assertEquals(TARGET, rig.overlay.highlights.last())
+    }
+
+    @Test
+    fun aBlockedWindowIsReadAgainUntilItCloses() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        rig.settleOn(Blocked(BlockKind.SYSTEM_UI))
+        val reads = rig.screen.reads
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
+        assertEquals(reads + 1, rig.screen.reads)
+        rig.screen.next = SCREEN_A
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
+        assertEquals(TARGET, rig.overlay.highlights.last())
+        val after = rig.screen.reads
+        rig.scheduler.advance(5_000)
+        assertEquals(after, rig.screen.reads) // re-checks stop once readable
+    }
+
+    @Test
+    fun stopWhileBlockedEndsTheRechecks() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        rig.settleOn(Blocked(BlockKind.SYSTEM_UI))
+        rig.stop()
+        val reads = rig.screen.reads
+        rig.scheduler.advance(10_000)
+        assertEquals(Phase.IDLE, rig.controller.phase)
+        assertEquals(reads, rig.screen.reads)
+        assertEquals(0, rig.scheduler.pendingCount)
+    }
+
+    /**
+     * Ruling X1: a blocked read is never sent, not even as the own-package empty read (blueprint
+     * D-23 is not followed). Task 3 holds the request: no step wait runs and the hold does not give
+     * up before its limit, and the request goes once, with the first readable screen.
+     */
+    @Test
+    fun aBlockedReadAtSendTimeIsNeverSent() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        val sent = rig.api.steps.size
+        rig.screen.next = Blocked(BlockKind.SYSTEM_UI)
+        rig.scheduler.advance(45_000) // wait limit: NOT_DONE, the next request is held
+        rig.scheduler.advance(GuideController.BLOCKED_SEND_LIMIT_MS - GuideController.BLOCKED_RECHECK_MS)
+        rig.background.flush()
+        assertEquals(sent, rig.api.steps.size)
+        assertEquals(Phase.THINKING, rig.controller.phase)
+        assertEquals(0, rig.overlay.count("connectionProblem"))
+        assertEquals(1, rig.scheduler.pendingCount) // only the hold's next read: no step wait runs
+        rig.screen.next = SCREEN_B
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS) // readable at the limit: it still sends
+        assertEquals(sent + 1, rig.api.steps.size)
+        val request = rig.api.steps.last()
+        assertEquals(SCREEN_B.snapshot, request.screen)
+        assertEquals(LastStep("step-1", StepResult.NOT_DONE), request.lastStep)
+        // The panel is closed, so its caption goes; the response brings the next one.
+        assertEquals("clearInstruction", rig.overlay.log.last { it == "instruction" || it == "clearInstruction" })
+        val reads = rig.screen.reads
+        rig.scheduler.advance(10_000)
+        assertEquals(reads, rig.screen.reads) // the hold has ended
+        assertEquals(sent + 1, rig.api.steps.size)
+    }
+
+    /** Ruling X1, as above, for the request that carries the confirmed goal: held, never dropped early. */
+    @Test
+    fun aBlockedReadAtConfirmationIsNeverSent() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.screen.next = Blocked(BlockKind.OWN_APP)
+        rig.confirm()
+        rig.scheduler.advance(GuideController.BLOCKED_SEND_LIMIT_MS - GuideController.BLOCKED_RECHECK_MS)
+        rig.background.flush()
+        assertTrue(rig.api.steps.isEmpty())
+        assertEquals(Phase.THINKING, rig.controller.phase)
+        assertEquals(ConfirmedGoal("t-1", "open settings"), rig.controller.heldGoal.goal)
+        assertTrue(rig.api.cancels.isEmpty())
+        assertTrue(rig.overlay.voiceMessages.isEmpty())
+        assertTrue(rig.overlay.instructions.isEmpty()) // nothing to close in NativeGuide's own window
+        rig.screen.next = SCREEN_A
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
+        val request = rig.api.steps.single()
+        assertEquals("step-1", request.stepId)
+        assertEquals(SCREEN_A.snapshot, request.screen)
+        assertEquals(ConfirmedGoal("t-1", "open settings"), request.confirmedGoal)
+    }
+
+    // ---- P0-1a+: blocked-window continuity, the send is held and the wait is paused -----------
+
+    @Test
+    fun aStepRequestIsHeldWhileTheScreenIsBlocked() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        val sent = rig.api.steps.size
+        rig.screen.next = Blocked(BlockKind.SYSTEM_UI)
+        rig.scheduler.advance(45_000) // NOT_DONE, THINKING, send held
+        assertEquals(Phase.THINKING, rig.controller.phase)
+        assertEquals(sent, rig.api.steps.size)
+        assertEquals("Close the notification panel to continue." to false, rig.overlay.instructions.last())
+        rig.screen.next = SCREEN_B
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
+        assertEquals(sent + 1, rig.api.steps.size)
+        assertEquals(SCREEN_B.snapshot, rig.api.steps.last().screen)
+    }
+
+    @Test
+    fun aHeldRequestShowsItsCaptionOnceTheWindowIsKnownAndNotAtEveryRead() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        rig.screen.next = Blocked(BlockKind.UNKNOWN) // a transient window first: no caption
+        rig.scheduler.advance(45_000)
+        val shown = rig.overlay.instructions.size
+        rig.screen.next = Blocked(BlockKind.SYSTEM_UI)
+        rig.scheduler.advance(3 * GuideController.BLOCKED_RECHECK_MS)
+        assertEquals(shown + 1, rig.overlay.instructions.size)
+        assertEquals("Close the notification panel to continue." to false, rig.overlay.instructions.last())
+    }
+
+    @Test
+    fun aHeldRequestGivesUpAfterTheLimit() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        val sent = rig.api.steps.size
+        rig.screen.next = Blocked(BlockKind.SYSTEM_UI)
+        rig.scheduler.advance(45_000 + GuideController.BLOCKED_SEND_LIMIT_MS)
+        assertEquals(Phase.NEED_USER, rig.controller.phase)
+        assertEquals(sent, rig.api.steps.size)
+        assertEquals("connectionProblem", rig.overlay.log.last { !it.startsWith("bubble:") }) // refreshBubble logs last
+    }
+
+    /** The existing give-up path for a request that carries the goal: the session ends and the goal is cancelled. */
+    @Test
+    fun aHeldConfirmationGivesUpAfterTheLimitAndCancelsTheGoal() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.screen.next = Blocked(BlockKind.KEYGUARD)
+        rig.confirm()
+        assertEquals("Unlock the phone to continue." to false, rig.overlay.instructions.last())
+        rig.scheduler.advance(GuideController.BLOCKED_SEND_LIMIT_MS)
+        rig.background.flush()
+        assertTrue(rig.api.steps.isEmpty())
+        assertEquals(Phase.IDLE, rig.controller.phase)
+        assertEquals(DropReason.FAILED, rig.controller.heldGoal.lastDropReason)
+        assertEquals(listOf(CancelTranscriptionRequest("s1", "t-1")), rig.api.cancels)
+        assertEquals(rig.labels.connectionProblem, rig.overlay.voiceMessages.last())
+    }
+
+    @Test
+    fun stopDuringAHeldSendSendsNothing() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) }
+        val sent = rig.api.steps.size
+        rig.screen.next = Blocked(BlockKind.KEYGUARD)
+        rig.scheduler.advance(45_000)
+        rig.stop()
+        rig.screen.next = SCREEN_A
+        rig.scheduler.advance(60_000)
+        assertEquals(Phase.IDLE, rig.controller.phase)
+        assertEquals(sent, rig.api.steps.size)
+    }
+
+    /**
+     * L11: the paused wait is capped. A step blocked for 120 s ends the session as Stop does: every
+     * timer is cancelled, the overlay and the spotlight are cleared, and the subscription ends.
+     * Nothing is said, shown or sent.
+     */
+    @Test
+    fun aStepBlockedForTheLimitEndsTheSessionLikeStop() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) } // text-only: its caption is a lasting message
+        val sent = rig.api.steps.size
+        val plays = rig.player.plays.size
+        rig.scheduler.advance(9_500)
+        rig.settleOn(Blocked(BlockKind.UNKNOWN)) // blocked at 10 s; no caption replaces the step's
+        rig.scheduler.advance(119_000) // the tick at 129 s
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        val stops = rig.player.stops
+        rig.scheduler.advance(1_000) // the tick at 130 s: blocked for 120 s
+        assertEquals(Phase.IDLE, rig.controller.phase)
+        assertEquals(0, rig.scheduler.pendingCount) // re-reads and ticks included
+        assertEquals(listOf(true, false), rig.active)
+        assertEquals("clearInstruction", rig.overlay.log.last { it == "instruction" || it == "clearInstruction" })
+        assertEquals("clearHighlight", rig.overlay.log.last { it == "clearHighlight" || it == "highlight" })
+        assertEquals(BubbleState.IDLE, rig.overlay.bubbles.last())
+        assertTrue(rig.player.stops > stops)
+        assertEquals(plays, rig.player.plays.size)
+        assertTrue(rig.overlay.voiceMessages.isEmpty())
+        assertEquals(0, rig.overlay.count("connectionProblem"))
+        rig.background.flush()
+        assertEquals(sent, rig.api.steps.size)
+        assertTrue(rig.api.cancels.isEmpty())
+        val reads = rig.screen.reads
+        rig.scheduler.advance(60_000)
+        assertEquals(reads, rig.screen.reads)
+    }
+
+    /** Acceptance: the 45 s step wait does not advance while a protected window is open. */
+    @Test
+    fun theStepWaitIsPausedWhileTheScreenIsBlocked() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it) } // text-only: WAITING from 0 s
+        val sent = rig.api.steps.size
+        rig.scheduler.advance(10_000)
+        rig.settleOn(Blocked(BlockKind.SYSTEM_UI)) // blocked at 10.5 s
+        rig.scheduler.advance(60_000)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        assertEquals(sent, rig.api.steps.size)
+        rig.settleOn(SCREEN_A) // readable at 71 s: 10.5 s of the wait had run, so it now ends at 105.5 s
+        rig.scheduler.advance(105_000 - rig.scheduler.now)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        assertEquals(sent, rig.api.steps.size)
+        rig.scheduler.advance(1_000) // the next tick
+        assertEquals(Phase.THINKING, rig.controller.phase)
+        assertEquals(LastStep("step-1", StepResult.NOT_DONE), rig.api.steps.last().lastStep)
+        assertEquals(sent + 1, rig.api.steps.size)
+    }
+
+    // ---- P0-2b: a fresh baseline when the step arrives, and a silent re-plan for a stale target ----
+
+    /** Ruling X6: the re-plan sends no `last_step`, because the backend reads "skipped" as done. */
+    @Test
+    fun aTargetThatMovedWhilePlanningIsReplannedSilentlyOnce() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, instruction = "Tap Wi-Fi", audio = clipB64)) }
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, instruction = "Tap Network name")) }
+        rig.confirm() // request 1 carries SCREEN_A
+        rig.screen.next = SCREEN_B // Wi-Fi gone while thinking
+        rig.background.flush()
+        assertEquals(2, rig.api.steps.size)
+        assertEquals("step-2", rig.api.steps[1].stepId)
+        assertNull(rig.api.steps[1].lastStep)
+        assertEquals(SCREEN_B.snapshot, rig.api.steps[1].screen)
+        assertEquals("Tap Network name" to true, rig.overlay.instructions.last())
+        assertTrue(rig.overlay.instructions.none { it.first == "Tap Wi-Fi" }) // the stale step was never shown
+        assertTrue(rig.player.plays.isEmpty()) // nor spoken
+        assertTrue(rig.overlay.highlights.size <= 1) // only the accepted step's spotlight
+        assertEquals(1, rig.player.tones) // the re-plan is silent: no second thinking tone
+    }
+
+    @Test
+    fun aSecondStaleTargetShowsTheConnectionProblem() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, instruction = "Tap Wi-Fi")) }
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, instruction = "Tap Network name")) }
+        rig.confirm()
+        rig.screen.next = SCREEN_B
+        rig.background.runNext() // request 1's target is gone: re-planned with SCREEN_B
+        rig.screen.next = SCREEN_A
+        rig.background.runNext() // request 2's target is gone too
+        assertEquals(2, rig.api.steps.size)
+        assertEquals(Phase.NEED_USER, rig.controller.phase)
+        assertEquals(1, rig.overlay.count("connectionProblem"))
+        assertTrue(rig.overlay.instructions.isEmpty())
+        assertTrue(rig.overlay.highlights.isEmpty())
+    }
+
+    @Test
+    fun textAlreadyOnScreenWhenTheStepArrivesCannotCompleteIt() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, doneWhen = DoneWhen(DoneWhenKind.TEXT_VISIBLE, "Network name"))) }
+        rig.confirm()
+        val withHint = screen(SETTINGS, "Wi-Fi", "Bluetooth", "Network name") // Wi-Fi unmoved
+        rig.screen.next = withHint
+        rig.background.flush()
+        rig.settleOn(withHint)
+        assertEquals(1, rig.api.steps.size)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+    }
+
+    /**
+     * Carry 1 (Task 3 review): a panel that opened while the request was in flight is seen when the
+     * step arrives. The step starts blocked: its caption, no spotlight, and a paused wait.
+     */
+    @Test
+    fun aStepArrivingUnderAProtectedWindowStartsBlocked() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, StepStatus.USER_INPUT, "Type the name")) }
+        rig.confirm()
+        rig.screen.next = Blocked(BlockKind.SYSTEM_UI) // the shade opened while thinking
+        rig.background.flush()
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        assertTrue(rig.overlay.highlights.isEmpty())
+        assertEquals("Close the notification panel to continue." to false, rig.overlay.instructions.last())
+        rig.scheduler.advance(VerificationPolicy.WAIT_LIMIT_MS + 10_000) // the wait does not run
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        assertEquals(1, rig.api.steps.size)
+        rig.screen.next = SCREEN_A
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS) // the panel is closed
+        assertEquals("Type the name" to true, rig.overlay.instructions.last())
+        // The first readable screen is the baseline: the ring goes where the target is on it.
+        assertEquals(listOf(SCREEN_A.snapshot.elements[0].bounds), rig.overlay.highlights)
+        rig.scheduler.advance(VerificationPolicy.WAIT_LIMIT_MS - GuideController.TICK_MS) // the wait starts now
+        assertEquals(1, rig.api.steps.size)
+        rig.scheduler.advance(GuideController.TICK_MS)
+        assertEquals(LastStep("step-1", StepResult.NOT_DONE), rig.api.steps.last().lastStep)
+    }
+
+    /**
+     * Fix round 1: an empty read when the step arrives (a loading frame) is no baseline. The first
+     * non-empty read becomes it, with no verdict; only a later change completes the step.
+     */
+    @Test
+    fun anEmptyReadWhenTheStepArrivesIsNotItsBaseline() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, StepStatus.USER_INPUT, "Type the name")) }
+        rig.confirm()
+        rig.screen.next = screen(SETTINGS) // a loading frame
+        rig.background.flush()
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        rig.settleOn(SCREEN_B) // the first non-empty read: the baseline, not a screen change
+        assertEquals(1, rig.api.steps.size)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        rig.settleOn(SCREEN_A)
+        assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
+    }
+
+    /** Carry 1, for a step with a target: it cannot be checked, so it is re-planned, and that request is held. */
+    @Test
+    fun aTargetUnderAProtectedWindowWhenTheStepArrivesIsNeverShown() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, instruction = "Tap Wi-Fi")) }
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, instruction = "Tap Wi-Fi to open it")) }
+        rig.confirm()
+        rig.screen.next = Blocked(BlockKind.KEYGUARD) // locked while thinking
+        rig.background.flush()
+        assertEquals(Phase.THINKING, rig.controller.phase)
+        assertEquals(1, rig.api.steps.size) // the re-plan is held: a locked screen is never sent
+        assertTrue(rig.overlay.highlights.isEmpty())
+        assertTrue(rig.overlay.instructions.none { it.first == "Tap Wi-Fi" })
+        assertEquals("Unlock the phone to continue." to false, rig.overlay.instructions.last())
+        rig.screen.next = SCREEN_A
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS)
+        rig.background.flush()
+        assertEquals(2, rig.api.steps.size)
+        assertNull(rig.api.steps[1].lastStep)
+        assertEquals("Tap Wi-Fi to open it" to true, rig.overlay.instructions.last())
+        assertEquals(listOf(TARGET), rig.overlay.highlights)
+    }
+
+    /**
+     * Carry 3 (Task 4 review): a label holding a code is dropped from every read by the code filter, so
+     * a `text_visible` or `element_gone` value holding one can never be checked. Such a step falls back
+     * to `screen_changed`, the condition of a step without `done_when`. Dummy code from otp-cases.json.
+     */
+    @Test
+    fun aDoneWhenValueHoldingACodeFallsBackToScreenChanged() {
+        for (kind in listOf(DoneWhenKind.ELEMENT_GONE, DoneWhenKind.TEXT_VISIBLE)) {
+            val rig = Rig()
+            rig.toStep(wav) { response(it, doneWhen = DoneWhen(kind, "Your code is 482913")) }
+            rig.settleOn(SCREEN_A) // unchanged: never a false DONE
+            assertEquals(1, rig.api.steps.size, "$kind")
+            assertEquals(Phase.WAITING, rig.controller.phase, "$kind")
+            rig.settleOn(SCREEN_B)
+            assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep, "$kind")
+        }
     }
 
     // ---- 59-62: teardown, tone, active flag, cancels ----------------------------------------

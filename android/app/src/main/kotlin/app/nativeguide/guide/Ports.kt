@@ -1,12 +1,12 @@
 package app.nativeguide.guide
 
-import app.nativeguide.core.screen.ScreenRead
+import app.nativeguide.core.screen.ScreenObservation
 
 // The controller's view of the platform. Plain Kotlin: the service (Task 3.7) supplies the Android side.
 
-/** Reads the active window. Called on the controller thread only (P3-I). */
+/** Reads the active window, or says it is protected. Called on the controller thread only (P3-I). */
 interface ScreenPort {
-    fun read(): ScreenRead
+    fun read(): ScreenObservation
 }
 
 interface Cancellable {

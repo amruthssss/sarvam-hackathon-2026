@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A white speech bubble ("voice") with an amber tap-target ring ("points at the next button").
+     Everything stays inside the central 66 dp safe zone (21-87). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Bubble body x 27-81, y 28-70, corner radius 12; the tail ends at (38,80). -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M39,28H69A12,12 0,0 1,81 40V58A12,12 0,0 1,69 70H52L38,80L39,70A12,12 0,0 1,27 58V40A12,12 0,0 1,39 28Z" />
+    <!-- Ring centred in the bubble body at (54,49), radius 11. -->
+    <path
+        android:pathData="M43,49A11,11 0,1 1,65 49A11,11 0,1 1,43 49Z"
+        android:strokeColor="#F59E0B"
+        android:strokeWidth="5.5" />
+</vector>

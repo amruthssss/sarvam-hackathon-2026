@@ -37,8 +37,31 @@ class DoneWhenEvaluatorTest {
 
     @Test
     fun elementGone() {
-        assertTrue(isDone(DoneWhenKind.ELEMENT_GONE, "Connect", screen(element("e1", "Disconnect"))))
+        assertTrue(isDone(DoneWhenKind.ELEMENT_GONE, "Connect", screen(element("e1", "Disconnect")), step = screen(element("e1", "Connect"))))
         assertFalse(isDone(DoneWhenKind.ELEMENT_GONE, "Connect", screen(element("e1", "Connect"))))
+    }
+
+    /** CD-17: the step snapshot is the screen read when the step arrived. */
+    @Test
+    fun textAlreadyVisibleAtTheBaselineNeverCompletesAStep() {
+        val step = screen(element("e1", "Display"), element("e2", "Font size"))
+        assertFalse(isDone(DoneWhenKind.TEXT_VISIBLE, "Font size", step, step))
+        assertFalse(isDone(DoneWhenKind.TEXT_VISIBLE, "Font size", screen(element("e1", "Font size")), step))
+    }
+
+    /** CD-17 */
+    @Test
+    fun anElementAbsentAtTheBaselineCannotBeGone() =
+        assertFalse(isDone(DoneWhenKind.ELEMENT_GONE, "Connect", screen(element("e1", "Disconnect")), screen(element("e1", "Wi-Fi"))))
+
+    /** The baseline checks compare labels as the screen checks do (Review Focus 5). */
+    @Test
+    fun baselineChecksKeepJoinerParity() {
+        val withJoiner = "ಪಾಸ್\u200Cವರ್ಡ್"
+        val baseline = screen(element("e1", "ಪಾಸ್ವರ್ಡ್"))
+        assertFalse(isDone(DoneWhenKind.TEXT_VISIBLE, withJoiner, baseline, baseline), "visible at the baseline")
+        assertTrue(isDone(DoneWhenKind.ELEMENT_GONE, withJoiner, screen(element("e1", "Wi-Fi")), baseline), "gone since the baseline")
+        assertFalse(isDone(DoneWhenKind.ELEMENT_GONE, withJoiner, baseline, baseline), "still there")
     }
 
     @Test
@@ -48,7 +71,7 @@ class DoneWhenEvaluatorTest {
 
         assertTrue(changed(step.copy(title = "Internet")), "title")
         assertTrue(changed(step.copy(title = null)), "title removed")
-        assertTrue(changed(step.copy(packageName = "com.example.other")), "package")
+        assertFalse(changed(step.copy(packageName = "com.example.other")), "another app") // CD-12
         assertTrue(changed(step.copy(elements = step.elements + element("e2", "Saved networks"))), "added element")
         assertFalse(changed(step), "same screen")
         assertFalse(changed(screen(element("e1", "Wi-Fi", state = "off", top = 50))), "bounds only")

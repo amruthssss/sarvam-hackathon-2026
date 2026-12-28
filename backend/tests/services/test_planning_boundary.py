@@ -151,8 +151,9 @@ def test_the_step_service_has_no_audio_entry() -> None:
 
 
 def test_only_a_claim_sets_the_session_goal() -> None:
-    allowed = [["StepService", "_claim"], ["SessionStore", "close"]]
-    found: list[tuple[str, list[str]]] = []
+    setters = [["StepService", "_claim"]]
+    clearers = [["SessionStore", "close"], ["Session", "drop_goal"]]  # may only assign None
+    found: list[tuple[str, list[str], ast.expr | None]] = []
     for path in sorted(SRC.rglob("*.py")):
         tree = parse(path)
         up = parents(tree)
@@ -165,7 +166,8 @@ def test_only_a_claim_sets_the_session_goal() -> None:
             for target in targets:
                 for part in ast.walk(target):
                     if isinstance(part, ast.Attribute) and part.attr == "goal":
-                        found.append((path.name, enclosing(node, up)))
+                        value = node.value  # type: ignore[attr-defined]
+                        found.append((path.name, enclosing(node, up), value))
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
@@ -175,8 +177,11 @@ def test_only_a_claim_sets_the_session_goal() -> None:
                     isinstance(arg, ast.Constant) and arg.value == "goal" for arg in node.args
                 ), path
     assert found, "the claim must set the goal somewhere"
-    for name, where in found:
-        assert where in allowed, (name, where)
+    for name, where, value in found:
+        if where in clearers:
+            assert isinstance(value, ast.Constant) and value.value is None, (name, where)
+        else:
+            assert where in setters, (name, where)
 
 
 def test_only_the_step_route_reaches_the_step_service() -> None:

@@ -8,15 +8,20 @@ import app.nativeguide.audio.RecorderPort
 import app.nativeguide.audio.StartResult
 import app.nativeguide.core.contract.CancelTranscriptionRequest
 import app.nativeguide.core.contract.ConfirmedGoal
+import app.nativeguide.core.contract.DoneWhenKind
 import app.nativeguide.core.contract.Language
 import app.nativeguide.core.contract.LastStep
 import app.nativeguide.core.contract.ScreenSnapshot
 import app.nativeguide.core.contract.StepRequest
 import app.nativeguide.core.contract.StepResponse
+import app.nativeguide.core.contract.StepStatus
 import app.nativeguide.core.contract.TranscribeRequest
 import app.nativeguide.core.contract.TranscribeResponse
 import app.nativeguide.core.contract.TranscribeStatus
-import app.nativeguide.core.screen.SnapshotBuilder
+import app.nativeguide.core.screen.BlockKind
+import app.nativeguide.core.screen.Blocked
+import app.nativeguide.core.screen.ScreenObservation
+import app.nativeguide.core.screen.ScreenRead
 import app.nativeguide.core.session.Effect
 import app.nativeguide.core.session.Phase
 import app.nativeguide.core.session.SessionEvent
@@ -29,6 +34,7 @@ import app.nativeguide.overlay.ConfirmationLabels
 import app.nativeguide.overlay.ConfirmationText
 import app.nativeguide.overlay.OverlayPort
 import app.nativeguide.overlay.bubbleStateFor
+import app.nativeguide.screen.OtpFilter
 import java.util.Base64
 
 /**
@@ -40,7 +46,10 @@ import java.util.Base64
  * the recording goes only to `/v1/transcribe`, with no screen, and the transcript is shown for the
  * user to confirm. Only "Yes" reads the screen and sends that held step, with the confirmed goal.
  * The screen is never read before the session's first confirmation, and audio never goes to a step.
- * Nothing here is logged.
+ * A protected window (P0-1a) is never verified or sent: only the reason it was not read reaches here,
+ * and a step request waits, for a limited time, until the screen is readable (P0-1a+).
+ * When a step arrives the screen is read once more, as its verification baseline (P0-2b); that read
+ * is never sent. Nothing here is logged.
  */
 class GuideController(
     private val machine: SessionMachine,
@@ -60,6 +69,11 @@ class GuideController(
 ) {
     /** What the caption currently shows: a step's spoken instruction, or a message that stays. */
     private enum class Caption { NONE, STEP, MESSAGE }
+
+    /** A step request held back while a protected window covers the screen, and the caption it showed. */
+    private class HeldSend(val stepId: String, val sinceMs: Long) {
+        var caption: String? = null
+    }
 
     private var state = SessionState()
     val phase: Phase get() = state.phase
@@ -99,6 +113,7 @@ class GuideController(
     /** The clip a finished session lets play out; the player is stopped when it ends. */
     private var finalClip: Long? = null
     private var caption = Caption.NONE
+    private var heldSend: HeldSend? = null
 
     private inner class Timer : Cancellable {
         lateinit var posted: Cancellable
@@ -111,6 +126,7 @@ class GuideController(
 
     private val timers = LinkedHashSet<Timer>()
     private var settleTimer: Cancellable? = null
+    private var recheckTimer: Cancellable? = null
     private var tickTimer: Cancellable? = null
     private var watchdog: Cancellable? = null
     private var sheetTimeout: Cancellable? = null
@@ -138,8 +154,49 @@ class GuideController(
         settleTimer?.cancel()
         settleTimer = schedule(SETTLE_QUIET_MS) {
             settleTimer = null
-            if (guiding(state.phase)) dispatch(SessionEvent.ScreenSettled(screen.read().snapshot, clock()))
+            if (guiding(state.phase)) onSettledRead(screen.read())
         }
+    }
+
+    /** Only a readable screen reaches the machine's verdict; a protected one only pauses the step. */
+    private fun onSettledRead(observation: ScreenObservation) {
+        when (observation) {
+            is ScreenRead -> {
+                recheckTimer?.cancel()
+                recheckTimer = null
+                dispatch(SessionEvent.ScreenSettled(observation.snapshot, clock()))
+            }
+            is Blocked -> onBlocked(observation.kind)
+        }
+    }
+
+    private fun onBlocked(kind: BlockKind) {
+        if (state.active?.blockedSinceMs == null) showBlockedCaption(kind)
+        dispatch(SessionEvent.ScreenBlocked(clock()))
+        recheckWhileBlocked()
+    }
+
+    private fun showBlockedCaption(kind: BlockKind) {
+        blockedCaption(kind)?.let { text ->
+            overlay.showInstruction(text, prominent = false)
+            caption = Caption.STEP
+        }
+    }
+
+    /** Closing the panel may raise no event, so the window is read again until it is readable. */
+    private fun recheckWhileBlocked() {
+        recheckTimer?.cancel()
+        recheckTimer = schedule(BLOCKED_RECHECK_MS) {
+            recheckTimer = null
+            if (guiding(state.phase) && state.active?.blockedSinceMs != null) onSettledRead(screen.read())
+        }
+    }
+
+    /** A transient or keyboard window gets no caption: the user has nothing to close. */
+    private fun blockedCaption(kind: BlockKind): String? = when (kind) {
+        BlockKind.SYSTEM_UI, BlockKind.SYSTEM_WINDOW -> labels().closePanel
+        BlockKind.KEYGUARD -> labels().unlockPhone
+        BlockKind.UNKNOWN, BlockKind.OWN_APP, BlockKind.INPUT_METHOD, BlockKind.ACCESSIBILITY_OVERLAY -> null
     }
 
     /** Stops everything and returns without waiting for any thread (Review Focus 3). */
@@ -186,7 +243,9 @@ class GuideController(
         state = transition.state
         val from = before.phase
         val to = state.phase
-        if (guiding(from) && !guiding(to) && caption == Caption.STEP) clearCaption()
+        // A step's spoken caption goes when the step ends. When the session ends with the step (Stop,
+        // or a block that lasts MAX_BLOCKED_MS), every caption goes, a lasting one too.
+        if (guiding(from) && (to == Phase.IDLE || !guiding(to) && caption == Caption.STEP)) clearCaption()
         if (to != Phase.WAITING) {
             tickTimer?.cancel()
             tickTimer = null
@@ -232,6 +291,7 @@ class GuideController(
         sessionId = null
         epoch += 1
         cancelAllTimers()
+        heldSend = null
         recording += 1
         if (recorderBusy) {
             recorderBusy = false
@@ -491,14 +551,53 @@ class GuideController(
             dispatch(SessionEvent.RequestFailed(stepId))
             return
         }
-        issueStep(stepId, lastStep, heldGoal.goal, readForStep())
+        // Ruling X1: a protected window is never sent, not even as an empty read. The request is held.
+        when (val observation = readForStep()) {
+            is Blocked -> holdSend(stepId, lastStep, observation.kind)
+            is ScreenRead -> {
+                endHold()
+                issueStep(stepId, lastStep, heldGoal.goal, observation.snapshot)
+            }
+        }
     }
 
-    /** NativeGuide never sends its own window: an own-package read becomes an empty one. */
-    private fun readForStep(): ScreenSnapshot {
-        val read = screen.read()
-        if (read.snapshot.packageName != ownPackage) return read.snapshot
-        return SnapshotBuilder.build(null, ownPackage, null, secureWindow = false).snapshot
+    /**
+     * The screen for a step request, or why it may not be sent. NativeGuide never sends its own
+     * window, so an own-package read counts as blocked (ruling X1).
+     */
+    private fun readForStep(): ScreenObservation {
+        val observation = screen.read()
+        val own = observation is ScreenRead && observation.snapshot.packageName == ownPackage
+        return if (own) Blocked(BlockKind.OWN_APP) else observation
+    }
+
+    /**
+     * Holds [stepId]'s request while a protected window covers the screen (P0-1a+): the screen is
+     * read again every [BLOCKED_RECHECK_MS], and the request gives up through the existing failure
+     * path once it has been held for [BLOCKED_SEND_LIMIT_MS]. A Stop or a new step ends the hold,
+     * because [sendStep] then returns at once.
+     */
+    private fun holdSend(stepId: String, lastStep: LastStep?, kind: BlockKind) {
+        val hold = heldSend?.takeIf { it.stepId == stepId } ?: HeldSend(stepId, clock()).also { heldSend = it }
+        if (clock() - hold.sinceMs >= BLOCKED_SEND_LIMIT_MS) {
+            heldSend = null
+            onStepFailed(stepId, heldGoal.goal, conflictOrGone = false)
+            return
+        }
+        val text = blockedCaption(kind)
+        if (text != null && text != hold.caption) {
+            overlay.showInstruction(text, prominent = false)
+            caption = Caption.STEP
+            hold.caption = text
+        }
+        schedule(BLOCKED_RECHECK_MS) { sendStep(stepId, lastStep) }
+    }
+
+    /** The held request goes: the window it waited on has closed, so its caption goes too. */
+    private fun endHold() {
+        val hold = heldSend ?: return
+        heldSend = null
+        if (hold.caption != null) clearCaption()
     }
 
     /** [snapshot] belongs to [stepId]: a re-send after a new session carries the same one. */
@@ -535,14 +634,44 @@ class GuideController(
         }
     }
 
-    private fun accept(request: StepRequest, response: StepResponse) {
+    private fun accept(request: StepRequest, received: StepResponse) {
         val stepId = request.stepId
         // The machine's stale filter decides too; the goal and gate change only for a response it takes.
-        if (state.phase != Phase.THINKING || response.stepId != stepId) return
+        if (state.phase != Phase.THINKING || received.stepId != stepId) return
         recreations.remove(stepId)
-        heldGoal.onResponse(response.status)
+        heldGoal.onResponse(received.status)
         if (gate.state == GateState.CONFIRMED && gate.deferredStepId == stepId) gate.reset()
-        dispatch(SessionEvent.StepReceived(response, request.screen, clock()))
+        val response = withCheckableDoneWhen(received)
+        if (response.status != StepStatus.NEXT_STEP && response.status != StepStatus.USER_INPUT) {
+            dispatch(SessionEvent.StepReceived(response, request.screen, clock()))
+            return
+        }
+        // P0-2b: a step is checked against the screen as it is now, not as it was sent. This read
+        // is only a baseline: it is never sent. A protected or own window gives no baseline (X1).
+        val fresh = readForStep()
+        val baseline = (fresh as? ScreenRead)?.snapshot
+        dispatch(SessionEvent.StepReceived(response, request.screen, clock(), baseline))
+        enqueue {
+            // The window opened while the request was in flight, so the step started blocked
+            // (P0-1a+): it gets the caption of a block, and the window is read until it closes.
+            if (fresh is Blocked && guiding(state.phase) && state.active?.blockedSinceMs != null) {
+                showBlockedCaption(fresh.kind)
+                recheckWhileBlocked()
+            }
+        }
+    }
+
+    /**
+     * The code filter drops every label that holds a code from every read, so a `text_visible` or
+     * `element_gone` value holding one names a label that is never seen and cannot be checked
+     * honestly: absent from every read, it would make `element_gone` pass at once if the baseline
+     * rule (P0-2b) were not there, and neither could ever pass with it. Such a step gets the
+     * condition of a step without `done_when` (`screen_changed`, VerificationPolicy).
+     */
+    private fun withCheckableDoneWhen(response: StepResponse): StepResponse {
+        val doneWhen = response.doneWhen ?: return response
+        val label = doneWhen.kind == DoneWhenKind.TEXT_VISIBLE || doneWhen.kind == DoneWhenKind.ELEMENT_GONE
+        return if (label && OtpFilter.hasCode(doneWhen.value)) response.copy(doneWhen = null) else response
     }
 
     /**
@@ -642,6 +771,7 @@ class GuideController(
         timers.clear()
         all.forEach { it.posted.cancel() }
         settleTimer = null
+        recheckTimer = null
         tickTimer = null
         watchdog = null
         sheetTimeout = null
@@ -683,6 +813,12 @@ class GuideController(
     companion object {
         const val SETTLE_QUIET_MS = 500L
         const val TICK_MS = 1_000L
+
+        /** How often a protected window is read again to see whether it has closed. */
+        const val BLOCKED_RECHECK_MS = 1_000L
+
+        /** How long a step request is held while a protected window covers the screen, before it gives up. */
+        const val BLOCKED_SEND_LIMIT_MS = 30_000L
         const val MAX_SESSION_RECREATIONS_PER_STEP = 1
         const val SHEET_SHOW_TIMEOUT_MS = 1_000L
 

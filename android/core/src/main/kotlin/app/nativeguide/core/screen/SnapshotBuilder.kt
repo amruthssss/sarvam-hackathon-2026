@@ -20,7 +20,7 @@ import java.util.IdentityHashMap
  *   root or a secure window, where nothing needed reading. The screenshot fallback (spec 7.4) is
  *   allowed only when `complete && !passwordFieldVisible`.
  */
-data class ScreenRead(val snapshot: ScreenSnapshot, val passwordFieldVisible: Boolean, val complete: Boolean)
+data class ScreenRead(val snapshot: ScreenSnapshot, val passwordFieldVisible: Boolean, val complete: Boolean) : ScreenObservation
 
 /**
  * Turns an accessibility tree into the snapshot sent to the backend.

@@ -26,6 +26,10 @@ def test_english_source_texts() -> None:
         PhraseKey.GOAL_WITHHELD: (
             "For your safety, I did not keep that. Please say only what you want to do."
         ),
+        PhraseKey.STEP_CAP: (
+            "This is taking many steps. Let's start again: tap me and tell me your task."
+        ),
+        PhraseKey.TRY_ALONE: "Next time, try it yourself; tap the bubble if you need me.",
     }
 
 
@@ -69,6 +73,24 @@ def test_goal_withheld_translations() -> None:
     )
     assert phrase(PhraseKey.GOAL_WITHHELD, Language.KN) == (
         "ನಿಮ್ಮ ಸುರಕ್ಷತೆಗಾಗಿ ನಾನು ಅದನ್ನು ಇಟ್ಟುಕೊಂಡಿಲ್ಲ. ದಯವಿಟ್ಟು ನೀವು ಏನು ಮಾಡಬೇಕು ಎಂಬುದನ್ನು ಮಾತ್ರ ಹೇಳಿ."
+    )
+
+
+def test_step_cap_translations() -> None:
+    assert phrase(PhraseKey.STEP_CAP, Language.KN) == (
+        "ಇದಕ್ಕೆ ತುಂಬಾ ಹಂತಗಳು ಆಗುತ್ತಿವೆ. ಮತ್ತೆ ಶುರು ಮಾಡೋಣ: ನನ್ನನ್ನು ಒತ್ತಿ, ನಿಮ್ಮ ಕೆಲಸವನ್ನು ಹೇಳಿ."
+    )
+    assert phrase(PhraseKey.STEP_CAP, Language.HI) == (
+        "इसमें बहुत सारे कदम हो रहे हैं। चलिए फिर से शुरू करते हैं: मुझे दबाइए और अपना काम बताइए।"
+    )
+
+
+def test_try_alone_translations() -> None:
+    assert phrase(PhraseKey.TRY_ALONE, Language.HI) == (
+        "अगली बार इसे खुद करके देखें; ज़रूरत हो तो बबल पर टैप करें।"
+    )
+    assert phrase(PhraseKey.TRY_ALONE, Language.KN) == (
+        "ಮುಂದಿನ ಬಾರಿ ನೀವೇ ಪ್ರಯತ್ನಿಸಿ; ಸಹಾಯ ಬೇಕಾದರೆ ಬಬಲ್ ಮೇಲೆ ಟ್ಯಾಪ್ ಮಾಡಿ."
     )
 
 

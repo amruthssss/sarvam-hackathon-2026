@@ -41,12 +41,26 @@ def _messages(
     last_step: LastStep | None = None,
     snapshot: ScreenSnapshot = SCREEN,
     guard_feedback: list[GuardFailure] | None = None,
+    unmatched: list[str] | None = None,
+    invalid_fields: list[str] | None = None,
 ) -> tuple[str, str]:
     messages = build_planner_messages(
-        goal, language, history or [], last_step, snapshot, guard_feedback or []
+        goal,
+        language,
+        history or [],
+        last_step,
+        snapshot,
+        guard_feedback or [],
+        unmatched=unmatched,
+        invalid_fields=invalid_fields,
     )
     assert [m["role"] for m in messages] == ["system", "user"]
     return messages[0]["content"], messages[1]["content"]
+
+
+def system_text() -> str:
+    system, _ = _messages()
+    return system
 
 
 def _objects(node: object) -> list[dict[str, Any]]:
@@ -101,6 +115,13 @@ def test_system_message_names_the_target_language(language: Language) -> None:
         "need_user when you are unsure",
         "Reply with JSON only",
         "&lt; means < and &gt; means >",
+        "not_done",
+        "skipped",
+        "screen_changed only when",
+        "did not pass",
+        "without calling the screen wrong",
+        "a 1–2 sentence recap of what the user did",
+        "quoting only labels from steps already given",
     ],
 )
 def test_system_message_states_the_rules(rule: str) -> None:
@@ -108,17 +129,48 @@ def test_system_message_states_the_rules(rule: str) -> None:
     assert rule in system
 
 
-def test_few_shot_replies_are_valid_decisions() -> None:
-    system, _ = _messages()
-    replies = [line for line in system.splitlines() if line.startswith("{")]
-    example = _snapshot(_element("e1", "Network & internet"), _element("e2", "Display"))
-    decisions = [parse_decision(reply) for reply in replies]
-    assert len(decisions) == 2
-    for decision in decisions:
+_EXAMPLE = re.compile(
+    r"Goal: (?P<goal>.+?) \(reply language: (?P<lang>\w+)\)\n"
+    r"(?:Result of the last step: (?P<result>\w+)\n)?"
+    r'<screen untrusted="true">\n(?P<screen>.*?)\n</screen>\n(?P<reply>\{.*?\})\n',
+    re.S,
+)
+_ELEMENT = re.compile(r'\[(e\d+)\] (\w+) "(.*)" \((\d+),(\d+),(\d+),(\d+)\)(?: (\w+))?')
+
+
+def test_few_shots_are_valid_and_teach_predictive_checks() -> None:
+    examples = [m.groupdict() for m in _EXAMPLE.finditer(system_text())]
+    assert len(examples) == 3
+    kinds = set()
+    for ex in examples:
+        elements = [
+            UiElement(
+                id=i,
+                role=r,
+                label=name,
+                state=s or None,
+                bounds=(int(a), int(b), int(c), int(d)),
+                clickable=True,
+            )
+            for i, r, name, a, b, c, d, s in _ELEMENT.findall(ex["screen"])
+        ]
+        screen = ScreenSnapshot(package="com.android.settings", elements=elements)
+        decision = parse_decision(ex["reply"])
         assert decision is not None
-        assert "⟦Display⟧" in decision.instruction
-        assert check_decision(decision, example) == []
-    assert re.search("[\u0c80-\u0cff]", replies[1])
+        assert check_decision(decision, screen) == []
+        assert decision.done_when.kind is not DoneWhenKind.screen_changed
+        if decision.done_when.kind is DoneWhenKind.text_visible:
+            assert decision.done_when.value not in screen.labels()
+        kinds.add(decision.done_when.kind)
+        if ex["lang"] == "Kannada":
+            assert re.search("[\u0c80-\u0cff]", decision.instruction)
+    assert {DoneWhenKind.text_visible, DoneWhenKind.toggle_state} <= kinds
+    assert any(ex["lang"] == "Kannada" for ex in examples)
+    assert any(ex["result"] == "not_done" for ex in examples)
+
+
+def test_system_prompt_stays_short() -> None:
+    assert len(system_text().split()) <= 800
 
 
 def test_render_screen_lines() -> None:
@@ -207,10 +259,10 @@ def test_goal_and_history_cannot_open_a_screen_block() -> None:
     assert user.count("<screen") == 1
 
 
-def test_unknown_element_feedback_lists_valid_ids() -> None:
+def test_unknown_element_feedback_lists_ids_with_labels() -> None:
     _, user = _messages(guard_feedback=[GuardFailure.unknown_element])
     assert "unknown_element" in user
-    assert "Valid element ids: e1, e2" in user
+    assert 'Valid element ids: e1 "Font size", e2 "Dark theme"' in user
 
 
 def test_unknown_element_feedback_on_an_empty_screen() -> None:
@@ -222,3 +274,82 @@ def test_every_failure_is_explained() -> None:
     _, user = _messages(guard_feedback=list(GuardFailure))
     for failure in GuardFailure:
         assert re.search(rf"- {failure}: \w+ \w+", user)
+
+
+def _closing(language: str) -> str:
+    return (
+        'Reminder: reply with JSON only. element_id must be an id from the screen above, or "" '
+        f'when action is "none". Write the instruction in {language}, under 25 words, with '
+        "on-screen labels copied exactly inside \u27e6 \u27e7."
+    )
+
+
+def test_screen_comes_first_and_the_closing_line_last() -> None:
+    _, user = _messages(
+        language=Language.EN,
+        history=["Open \u27e6Settings\u27e7."],
+        last_step=LastStep(id="s1", result=StepResult.not_done),
+        guard_feedback=[GuardFailure.too_long],
+    )
+    assert user.split("\n\n") == [
+        render_screen(SCREEN),
+        "Goal: Make the letters bigger",
+        "Steps already given:\n1. Open \u27e6Settings\u27e7.",
+        "Result of the last step: not_done",
+        "Your previous reply was rejected. Fix these problems:\n"
+        "- too_long: The instruction is too long. Use under 25 words.",
+        _closing("English"),
+    ]
+
+
+def test_closing_line_names_the_reply_language() -> None:
+    _, user = _messages(language=Language.KN)
+    assert user.endswith("\n\n" + _closing("Kannada"))
+
+
+@pytest.mark.parametrize(
+    ("fields", "note"),
+    [
+        (
+            ["status", "done_when.kind"],
+            "Your previous reply was not valid JSON matching the schema. "
+            "Problem fields: status, done_when.kind. Reply with JSON only.",
+        ),
+        (
+            [],
+            "Your previous reply was not valid JSON matching the schema. Reply with JSON only.",
+        ),
+    ],
+)
+def test_invalid_reply_note_sits_before_the_closing_line(fields: list[str], note: str) -> None:
+    system, user = _messages(invalid_fields=fields)
+    assert user.split("\n\n")[-2:] == [note, _closing("Kannada")]
+    assert system == system_text()
+
+
+def test_label_feedback_names_the_missing_labels() -> None:
+    _, user = _messages(
+        guard_feedback=[GuardFailure.label_not_on_screen],
+        unmatched=["Wallpaper", "Night light"],
+    )
+    assert 'Not on this screen: "Wallpaper", "Night light".' in user
+
+
+def test_label_feedback_names_at_most_five_labels() -> None:
+    _, user = _messages(
+        guard_feedback=[GuardFailure.label_not_on_screen],
+        unmatched=[f"L-{n}" for n in range(1, 8)],
+    )
+    assert 'Not on this screen: "L-1", "L-2", "L-3", "L-4", "L-5".' in user
+
+
+def test_feedback_labels_are_cut_and_escaped() -> None:
+    long = "<" + "a" * 59
+    cut = "&lt;" + "a" * 39
+    _, user = _messages(
+        snapshot=_snapshot(_element("e1", long)),
+        guard_feedback=[GuardFailure.unknown_element, GuardFailure.label_not_on_screen],
+        unmatched=[long],
+    )
+    assert f'Valid element ids: e1 "{cut}"\n' in user
+    assert f'Not on this screen: "{cut}".' in user

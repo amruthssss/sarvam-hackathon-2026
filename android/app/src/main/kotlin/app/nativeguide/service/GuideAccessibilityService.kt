@@ -10,7 +10,7 @@ import app.nativeguide.audio.AndroidListenSheet
 import app.nativeguide.audio.AndroidPlayer
 import app.nativeguide.audio.AndroidRecorder
 import app.nativeguide.core.contract.Language
-import app.nativeguide.core.screen.ScreenRead
+import app.nativeguide.core.screen.ScreenObservation
 import app.nativeguide.core.session.SessionMachine
 import app.nativeguide.guide.Background
 import app.nativeguide.guide.Cancellable
@@ -66,7 +66,7 @@ class GuideAccessibilityService : AccessibilityService() {
             api = { settings.load()?.let { OkHttpGuideApi(it.baseUrl, it.demoToken, httpClient) } },
             language = { settings.load()?.language ?: Language.EN },
             screen = object : ScreenPort {
-                override fun read(): ScreenRead = reader.read()
+                override fun read(): ScreenObservation = reader.read()
             },
             recorder = AndroidRecorder(this),
             sheet = AndroidListenSheet(this),

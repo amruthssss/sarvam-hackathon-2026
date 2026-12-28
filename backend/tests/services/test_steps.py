@@ -2,6 +2,8 @@ import asyncio
 import base64
 import json
 import logging
+import re
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -261,6 +263,34 @@ async def test_guard_failures_are_fed_back_on_the_retry() -> None:
     assert "unknown_element" in port.messages[1][-1]["content"]
 
 
+async def test_the_retry_after_an_invalid_reply_names_the_problem_fields() -> None:
+    port = RecordingFake(['{"status":"next_step"}', reply()])
+    service, session = make(port)
+
+    await service.handle(request(session))
+
+    first, second = (messages[-1]["content"] for messages in port.messages)
+    assert "Problem fields:" not in first
+    assert "Problem fields: element_id, action, instruction, done_when." in second
+    assert second.split("\n\n")[-1].startswith("Reminder: reply with JSON only.")
+    assert second.endswith("inside \u27e6 \u27e7.")
+
+
+async def test_the_retry_names_the_missing_label_and_logs_none_of_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    port = RecordingFake([reply(instruction="Tap \u27e6ZZSENTINEL\u27e7."), reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert 'Not on this screen: "ZZSENTINEL".' in port.messages[1][-1]["content"]
+    assert "guard_failure failures=label_not_on_screen" in caplog.text
+    assert "ZZSENTINEL" not in caplog.text
+
+
 async def test_two_bad_replies_give_need_user() -> None:
     port = FakeSarvam([reply(element_id="e9"), "{not json"])
     service, session = make(port)
@@ -288,20 +318,152 @@ async def test_chat_errors_count_as_failed_attempts() -> None:
     assert len(chat_calls(port)) == 2
 
 
-async def test_task_done_uses_phrase() -> None:
-    port = FakeSarvam([DONE_REPLY])
+async def test_task_done_speaks_the_recap_and_the_closing_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    recap = "You opened ⟦Display⟧ and turned on Dark theme."
+    port = FakeSarvam(
+        [reply(), reply(status="task_done", element_id="", action="none", instruction=recap)]
+    )
     service, session = make(port)
+    await service.handle(request(session, step_id="s1"))
+    final_screen = settings_screen(elements=[element("e1", "Dark theme", DISPLAY_BOUNDS)])
+
+    response = await service.handle(
+        request(
+            session,
+            step_id="s2",
+            screen=final_screen,
+            last_step=LastStep(id="s1", result=StepResult.done),
+        )
+    )
+
+    expected = "You opened Display and turned on Dark theme. " + ENGLISH[PhraseKey.TRY_ALONE]
+    assert response.status is StepStatus.task_done
+    assert response.instruction == expected
+    assert audio_of(response) == b"ID3fake:" + expected.encode()
+    assert response.element_id is None
+    assert response.bounds is None
+    assert response.done_when is None
+    assert session.state is SessionState.DONE
+    assert len(chat_calls(port)) == 2  # no extra chat call (L7, D-13)
+    assert session.history == ["Tap Display."]  # the recap is not added to history
+    for text in ("Dark theme", "Display", ENGLISH[PhraseKey.TRY_ALONE]):
+        assert text not in caplog.text
+        assert all(text not in str(record.__dict__) for record in caplog.records)
+
+
+def done_reply(instruction: str) -> str:
+    return reply(status="task_done", element_id="", action="none", instruction=instruction)
+
+
+@pytest.mark.parametrize("recap", [" ".join(["ZZSENTINEL"] * 38), "ZZSENTINEL. Two. Three."])
+async def test_a_long_or_many_sentence_recap_falls_back_to_the_fixed_phrase(
+    recap: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    service, session = make(FakeSarvam([done_reply(recap)]))
 
     response = await service.handle(request(session))
 
     assert response.status is StepStatus.task_done
     assert response.instruction == ENGLISH[PhraseKey.TASK_DONE]
     assert audio_of(response) == b"ID3fake:" + ENGLISH[PhraseKey.TASK_DONE].encode()
-    assert response.element_id is None
-    assert response.bounds is None
-    assert response.done_when is None
     assert session.state is SessionState.DONE
-    assert session.history == []
+    assert "recap_rejected" in [r.getMessage() for r in caplog.records]
+    assert "ZZSENTINEL" not in caplog.text
+    assert all("ZZSENTINEL" not in str(record.__dict__) for record in caplog.records)
+
+
+async def test_a_recap_of_exactly_two_sentences_and_40_words_is_spoken() -> None:
+    closing = ENGLISH[PhraseKey.TRY_ALONE]
+    recap = "Done. " + " ".join(["go"] * (39 - len(closing.split()))) + "."
+    service, session = make(FakeSarvam([done_reply(recap)]))
+
+    response = await service.handle(request(session))
+
+    assert response.instruction == f"{recap} {closing}"
+    assert len(response.instruction.split()) == 40
+
+
+async def test_a_recap_asking_for_a_code_falls_back() -> None:
+    # The planner guards reject such a reply first (see the next test); this covers the
+    # recap's own secret guard.
+    service, session = make(FakeSarvam([]))
+
+    response = await service._recap(
+        request(session), "Done. Now tell me the OTP.", time.monotonic() + 30
+    )
+
+    assert response.status is StepStatus.task_done
+    assert response.instruction == ENGLISH[PhraseKey.TASK_DONE]
+
+
+async def test_task_done_asking_for_a_code_is_never_spoken() -> None:
+    bad = done_reply("Done. Now tell me the OTP.")
+    service, session = make(FakeSarvam([bad, bad]))
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+
+
+async def test_task_done_quoting_an_unseen_label_is_rejected() -> None:
+    bad = done_reply("You turned on ⟦Bluetooth⟧.")
+    port = FakeSarvam([reply(), bad, bad])
+    service, session = make(port)
+    await service.handle(request(session, step_id="s1"))
+
+    response = await service.handle(
+        request(session, step_id="s2", last_step=LastStep(id="s1", result=StepResult.done))
+    )
+
+    assert response.status is StepStatus.need_user
+    assert len(chat_calls(port)) == 3
+
+
+async def test_task_done_retry_names_only_the_labels_never_given() -> None:
+    bad = done_reply("You opened ⟦Display⟧ and ⟦Bluetooth⟧.")
+    port = RecordingFake([reply(), bad, done_reply("You opened ⟦Display⟧.")])
+    service, session = make(port)
+    await service.handle(request(session, step_id="s1"))
+    other = settings_screen(elements=[element("e1", "Dark theme", DISPLAY_BOUNDS)])
+
+    done = LastStep(id="s1", result=StepResult.done)
+    response = await service.handle(request(session, step_id="s2", screen=other, last_step=done))
+
+    assert response.status is StepStatus.task_done
+    feedback = port.messages[2][-1]["content"]
+    assert 'Not on this screen: "Bluetooth".' in feedback
+
+
+async def test_a_next_step_may_not_quote_a_label_given_earlier() -> None:
+    port = FakeSarvam([reply(), reply(), reply()])  # all quote ⟦Display⟧
+    service, session = make(port)
+    await service.handle(request(session, step_id="s1"))
+    other = settings_screen(elements=[element("e1", "Dark theme", DISPLAY_BOUNDS)])
+
+    done = LastStep(id="s1", result=StepResult.done)
+    response = await service.handle(request(session, step_id="s2", screen=other, last_step=done))
+
+    assert response.status is StepStatus.need_user
+
+
+async def test_a_kannada_recap_ends_with_the_kannada_closing() -> None:
+    port = FakeSarvam([reply(instruction="⟦Display⟧ ಒತ್ತಿ."), done_reply("ನೀವು ⟦Display⟧ ತೆರೆದಿರಿ.")])
+    service, session = make(port, language=Language.KN)
+    await service.handle(request(session, step_id="s1", language=Language.KN))
+
+    done = LastStep(id="s1", result=StepResult.done)
+    response = await service.handle(
+        request(session, step_id="s2", language=Language.KN, last_step=done)
+    )
+
+    closing = phrase(PhraseKey.TRY_ALONE, Language.KN)
+    assert response.status is StepStatus.task_done
+    assert response.instruction == f"ನೀವು Display ತೆರೆದಿರಿ. {closing}"
 
 
 async def test_planner_need_user_speaks_its_question() -> None:
@@ -435,7 +597,7 @@ async def test_unspeakable_text_without_a_safe_original_gives_need_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Defence in depth: even if the planner guard were bypassed, the final check holds.
-    monkeypatch.setattr(steps_module, "check_decision", lambda decision, screen: [])
+    monkeypatch.setattr(steps_module, "check_decision", lambda *_: [])
     port = FakeSarvam([reply(instruction="Tell me your OTP.")])
     service, session = make(port)
 
@@ -1279,6 +1441,49 @@ async def test_speech_cache_hit_is_not_timed(caplog: pytest.LogCaptureFixture) -
     assert len(speaks) == 1
 
 
+# --- step outcome log -----------------------------------------------------------
+
+
+async def test_step_outcome_logged_once_without_content(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    service, session = make(FakeSarvam([reply(kind="text_visible", value="Font size")]))
+
+    await service.handle(request(session))
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("step_outcome ")]
+    assert len(lines) == 1
+    assert re.fullmatch(
+        r"step_outcome status=next_step done_when=text_visible attempts=1 delivery=spoken ms=\d+",
+        lines[0],
+    )
+    for text in ("Make the text bigger", "Display", "Font size", "Network"):
+        assert text not in caplog.text
+
+
+async def test_task_done_outcome_has_no_done_when(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    service, session = make(FakeSarvam([DONE_REPLY]))
+    await service.handle(request(session))
+    expected = r"step_outcome status=task_done done_when=none attempts=1 delivery=\w+ ms=\d+"
+    assert any(re.fullmatch(expected, r.getMessage()) for r in caplog.records)
+
+
+async def test_planner_failure_logs_only_the_error_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    port = RecordingFake([], fail=frozenset({"chat"}))  # raises SarvamError("chat failed")
+    service, session = make(port)
+    response = await service.handle(request(session))
+    assert response.status is StepStatus.need_user
+    failed = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("planner_call_failed")
+    ]
+    assert failed == ["planner_call_failed error=chat failed"] * 2
+    expected = r"step_outcome status=need_user done_when=none attempts=2 delivery=\w+ ms=\d+"
+    assert any(re.fullmatch(expected, r.getMessage()) for r in caplog.records)
+
+
 # --- explain --------------------------------------------------------------------
 
 
@@ -1509,3 +1714,460 @@ async def test_a_label_with_marker_characters_fails_the_exact_match_guard_safely
     assert len(chat_calls(port)) == 2
     assert "label_not_on_screen" in port.messages[1][-1]["content"]
     assert screen.elements[0].label == "⟦Wi-Fi⟧"
+
+
+# --- handle: step cap per session -------------------------------------------------
+
+
+def done_step(session: Session, step_id: str) -> StepRequest:
+    return request(session, step_id=step_id, last_step=LastStep(id=step_id, result=StepResult.done))
+
+
+async def plan_steps(
+    service: StepService, session: Session, count: int, goal: ConfirmedGoal | None = None
+) -> None:
+    """`count` planned steps; `goal` is confirmed on the first of them."""
+    for number in range(1, count + 1):
+        step_id = f"s{number}"
+        first = request(session, step_id, confirmed_goal=goal)
+        req = first if number == 1 else done_step(session, step_id)
+        response = await service.handle(req)
+        assert response.status is StepStatus.next_step
+
+
+async def test_sixteenth_step_returns_need_user_without_a_chat_call(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    port = FakeSarvam([reply()] * 16)  # a sixteenth call would get a usable reply
+    service, session = make(port)
+    await plan_steps(service, session, 15)
+
+    with caplog.at_level(logging.INFO, logger="nativeguide"):
+        response = await service.handle(done_step(session, "s16"))
+
+    assert steps_module.MAX_STEPS_PER_SESSION == 15
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.STEP_CAP]
+    assert response.element_id is None
+    assert session.goal is None
+    assert session.history == []
+    assert audio_of(response) == b"ID3fake:" + response.instruction.encode()
+    assert len(chat_calls(port)) == 15
+    assert session.state is SessionState.NEED_USER
+    capped = [r for r in caplog.records if r.getMessage().startswith("step_cap_reached")]
+    assert [(r.levelno, r.getMessage()) for r in capped] == [
+        (logging.WARNING, "step_cap_reached steps=15")
+    ]
+    assert not any("illegal_transition" in r.getMessage() for r in caplog.records)
+
+
+async def test_the_step_cap_holds_outside_planning_without_an_illegal_transition(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    port = FakeSarvam([reply()] * 16)
+    service, session = make(port)
+    await plan_steps(service, session, 15)
+    # Task 7b: right after the 15th next_step, a request without last_step is the phone's
+    # re-plan of that step unshown, which is taken back and planned again (see
+    # test_the_step_cap_counts_only_shown_steps_across_a_rollback). A short-circuit answer in
+    # between keeps the session SPEAKING without making the next request such a re-plan.
+    done = LastStep(id="s15", result=StepResult.done)
+    empty = settings_screen(elements=[])
+    await service.handle(request(session, "s16", screen=empty, last_step=done))
+
+    with caplog.at_level(logging.WARNING, logger="nativeguide"):
+        response = await service.handle(request(session, step_id="s17"))  # no last_step
+
+    assert response.status is StepStatus.need_user
+    assert len(chat_calls(port)) == 15
+    assert session.state is SessionState.SPEAKING
+    assert not any("illegal_transition" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_new_goal_resets_the_step_cap() -> None:
+    """The real path: cap, then transcribe, confirm and step in the same session."""
+    port = RecordingFake([reply()] * 16)
+    service, session = make(port, goal=None)
+    await plan_steps(service, session, 15, goal=await confirmed(service, session))
+    capped = await service.handle(done_step(session, "s16"))
+    assert capped.instruction == ENGLISH[PhraseKey.STEP_CAP]
+
+    goal = await confirmed(service, session, "open the wifi settings", tid="t2")
+    response = await service.handle(request(session, step_id="s17", confirmed_goal=goal))
+
+    assert response.status is StepStatus.next_step
+    assert session.planned_steps == 1
+    assert session.goal == "open the wifi settings"
+    assert session.history == ["Tap Display."]
+    assert session.state is SessionState.SPEAKING
+    assert len(chat_calls(port)) == 16
+    assert TRANSCRIPT not in json.dumps(port.messages[-1])
+
+
+async def test_a_step_after_the_cap_without_a_new_goal_makes_no_chat_call() -> None:
+    port = FakeSarvam([reply()] * 16)
+    service, session = make(port)
+    await plan_steps(service, session, 15)
+    await service.handle(done_step(session, "s16"))
+
+    response = await service.handle(request(session, step_id="s17"))
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert len(chat_calls(port)) == 15
+
+
+async def test_replayed_step_id_is_not_counted() -> None:
+    port = FakeSarvam([reply()])
+    service, session = make(port)
+
+    first = await service.handle(request(session))
+    again = await service.handle(request(session))
+
+    assert again == first
+    assert session.planned_steps == 1
+
+
+@pytest.mark.parametrize(
+    "not_a_step",
+    [QUESTION_REPLY, DONE_REPLY, reply(status="cannot_see", element_id="", action="none")],
+    ids=["need_user", "task_done", "cannot_see"],
+)
+async def test_only_next_step_responses_count_toward_the_cap(not_a_step: str) -> None:
+    port = FakeSarvam([not_a_step])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert response.status is not StepStatus.next_step
+    assert session.planned_steps == 0
+
+
+# --- a step the phone re-planned without showing it (ruling X6) ---------------------
+#
+# The phone re-plans silently when a next_step's target is already gone as the response
+# arrives (P0-2b): as its very next request, under a new step_id, with no last_step and no
+# confirmed goal. The backend takes that unshown step back before planning again.
+
+UNSHOWN = "ZZUNSHOWN"
+UNSHOWN_REPLY = reply(element_id="e2", instruction=f"Tap ⟦{UNSHOWN}⟧.")
+
+
+def screen_with(*labels: str) -> ScreenSnapshot:
+    """A settings screen whose elements e1, e2, ... carry `labels`, in that order."""
+    return settings_screen(
+        elements=[
+            element(f"e{number}", label, (0, 100 * number, 1080, 100 * number + 90))
+            for number, label in enumerate(labels, start=1)
+        ]
+    )
+
+
+class SnoopingFake(RecordingFake):
+    """RecordingFake that also copies the session's step records as each planner call starts."""
+
+    def __init__(self, chat_replies: list[str]) -> None:
+        super().__init__(chat_replies)
+        self.session: Session | None = None
+        self.seen: list[tuple[list[str], set[str], int, SessionState]] = []
+
+    async def chat(
+        self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+    ) -> str:
+        session = self.session
+        assert session is not None
+        self.seen.append(
+            (
+                list(session.history),
+                set(session.given_labels),
+                session.planned_steps,
+                session.state,
+            )
+        )
+        return await super().chat(messages, json_schema)
+
+
+async def unshown_step(service: StepService, session: Session, step_id: str = "s2") -> None:
+    """After s1 was shown and done, a next_step quoting UNSHOWN that the phone drops unseen."""
+    done = LastStep(id="s1", result=StepResult.done)
+    screen = screen_with("Display", UNSHOWN)
+    response = await service.handle(request(session, step_id, screen=screen, last_step=done))
+    assert response.status is StepStatus.next_step
+    assert UNSHOWN in session.history[-1]
+    assert session.state is SessionState.SPEAKING
+
+
+def messages_starting(caplog: pytest.LogCaptureFixture, prefix: str) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith(prefix)]
+
+
+async def test_a_replan_takes_back_the_step_the_phone_never_showed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    port = SnoopingFake([reply(), UNSHOWN_REPLY, reply(instruction="Tap ⟦Dark theme⟧.")])
+    service, session = make(port)
+    port.session = session
+    await service.handle(request(session, "s1"))
+    before = (list(session.history), set(session.given_labels), session.planned_steps)
+    await unshown_step(service, session)
+
+    response = await service.handle(request(session, "s3", screen=screen_with("Dark theme")))
+
+    assert before == (["Tap Display."], {"Display"}, 1)
+    assert port.seen[2] == (*before, SessionState.PLANNING)  # restored before planning
+    replan = port.messages[2][-1]["content"]
+    assert "Steps already given:\n1. Tap Display.\n\n" in replan
+    assert UNSHOWN not in json.dumps(port.messages[2])
+    assert "Result of the last step" not in replan
+    assert response.status is StepStatus.next_step
+    assert response.instruction == "Tap Dark theme."
+    assert session.history == ["Tap Display.", "Tap Dark theme."]
+    assert session.given_labels == {"Display", "Dark theme"}
+    assert session.planned_steps == 2
+    assert session.state is SessionState.SPEAKING
+    assert messages_starting(caplog, "illegal_transition") == []
+    assert messages_starting(caplog, "replan_rollback") == ["replan_rollback steps=1"]
+
+
+async def test_the_rollback_logs_no_content(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    port = FakeSarvam([reply(), UNSHOWN_REPLY, reply(instruction="Tap ⟦Dark theme⟧.")])
+    service, session = make(port)
+    await service.handle(request(session, "s1"))
+    await unshown_step(service, session)
+
+    await service.handle(request(session, "s3", screen=screen_with("Dark theme")))
+
+    rollback = [r for r in caplog.records if r.getMessage().startswith("replan_rollback")]
+    assert [(r.levelno, r.getMessage()) for r in rollback] == [
+        (logging.INFO, "replan_rollback steps=1")
+    ]
+    for text in (UNSHOWN, "Display", "Dark theme", "Make the text bigger"):
+        assert text not in caplog.text
+        assert all(text not in str(record.__dict__) for record in caplog.records)
+
+
+async def test_a_label_an_earlier_shown_step_gave_survives_the_rollback() -> None:
+    port = SnoopingFake(
+        [
+            reply(),  # s1, shown: Tap ⟦Display⟧.
+            reply(element_id="e2", instruction=f"In ⟦Display⟧, tap ⟦{UNSHOWN}⟧."),  # s2, unshown
+            done_reply(f"You opened ⟦{UNSHOWN}⟧."),  # the re-plan's recap may not name it
+            done_reply("You opened ⟦Display⟧."),  # but may name what a shown step named
+        ]
+    )
+    service, session = make(port)
+    port.session = session
+    await service.handle(request(session, "s1"))
+    await unshown_step(service, session)
+    assert session.given_labels == {"Display", UNSHOWN}
+
+    response = await service.handle(request(session, "s3", screen=screen_with("Dark theme")))
+
+    assert port.seen[2][1] == {"Display"}
+    assert f'Not on this screen: "{UNSHOWN}".' in port.messages[3][-1]["content"]
+    assert response.status is StepStatus.task_done
+    assert response.instruction == "You opened Display. " + ENGLISH[PhraseKey.TRY_ALONE]
+    assert len(chat_calls(port)) == 4
+
+
+@pytest.mark.parametrize("result", list(StepResult))
+async def test_a_request_with_a_last_step_takes_nothing_back(
+    result: StepResult, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    port = FakeSarvam([reply(), reply()])
+    service, session = make(port)
+    await service.handle(request(session, "s1"))
+
+    await service.handle(request(session, "s2", last_step=LastStep(id="s1", result=result)))
+
+    assert session.history == ["Tap Display.", "Tap Display."]
+    assert session.planned_steps == 2
+    assert messages_starting(caplog, "replan_rollback") == []
+
+
+async def test_a_request_claiming_a_record_takes_nothing_back(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The first step after a confirmation claims its record. After a connection problem the
+    phone's next request is such a step, even while the backend is still SPEAKING."""
+    caplog.set_level(logging.INFO)
+    port = FakeSarvam([reply(), reply()])
+    service, session = make(port, goal=None)
+    goal = await confirmed(service, session)
+    await service.handle(request(session, "s1", confirmed_goal=goal))
+    assert session.state is SessionState.SPEAKING
+    again = await confirmed(service, session, "the settings app", tid="t2")
+
+    response = await service.handle(request(session, "s2", confirmed_goal=again))
+
+    assert response.status is StepStatus.next_step
+    assert session.transcriptions["t2"].state is PendingState.COMPLETED  # it was claimed
+    assert session.history == ["Tap Display.", "Tap Display."]
+    assert session.planned_steps == 2
+    assert messages_starting(caplog, "replan_rollback") == []
+
+
+async def test_an_exact_retry_of_an_answered_step_id_is_replayed_without_a_rollback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    port = FakeSarvam([reply(), UNSHOWN_REPLY, reply()])
+    service, session = make(port)
+    first = await service.handle(request(session, "s1"))
+
+    assert await service.handle(request(session, "s1")) == first
+    assert session.history == ["Tap Display."]
+    assert session.planned_steps == 1
+    assert messages_starting(caplog, "replan_rollback") == []
+
+    await unshown_step(service, session)
+    replanned = await service.handle(request(session, "s3"))
+    assert await service.handle(request(session, "s3")) == replanned
+    assert session.history == ["Tap Display.", "Tap Display."]
+    assert session.planned_steps == 2
+    assert messages_starting(caplog, "replan_rollback") == ["replan_rollback steps=1"]
+    assert len(chat_calls(port)) == 3
+
+
+async def test_a_cannot_see_retry_after_a_shown_step_takes_nothing_back(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    port = FakeSarvam([reply(), reply()])
+    service, session = make(port)
+    await service.handle(request(session, "s1"))
+    done = LastStep(id="s1", result=StepResult.done)
+    empty = settings_screen(elements=[])
+    await service.handle(request(session, "s2", screen=empty, last_step=done))
+
+    # As the phone retries cannot_see: under a fresh id, with the same last_step again.
+    response = await service.handle(request(session, "s3", last_step=done))
+
+    assert response.status is StepStatus.next_step
+    assert session.history == ["Tap Display.", "Tap Display."]
+    assert session.planned_steps == 2
+    assert messages_starting(caplog, "replan_rollback") == []
+
+
+@pytest.mark.parametrize("status", ["user_input", "cannot_see"])
+async def test_after_a_short_circuit_answer_nothing_is_taken_back(
+    status: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Ambiguous, so no rollback: the step the session last answered is not a next_step.
+    caplog.set_level(logging.INFO)
+    port = FakeSarvam([reply(), reply()])
+    service, session = make(port)
+    await service.handle(request(session, "s1"))
+    done = LastStep(id="s1", result=StepResult.done)
+    screen = SHORT_CIRCUIT_SCREENS[status]
+    await service.handle(request(session, "s2", screen=screen, last_step=done))
+
+    await service.handle(request(session, "s3"))  # no last_step
+
+    assert session.history == ["Tap Display.", "Tap Display."]
+    assert session.planned_steps == 2
+    assert messages_starting(caplog, "replan_rollback") == []
+
+
+async def test_a_history_that_changed_since_the_step_is_left_alone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Defensive: only the step's own entry is ever removed. No path appends to the history
+    # without storing a newer response first; this one is test-only.
+    caplog.set_level(logging.INFO)
+    port = FakeSarvam([reply(), reply()])
+    service, session = make(port)
+    await service.handle(request(session, "s1"))
+    session.history.append("You asked: Which app?")
+
+    await service.handle(request(session, "s2"))
+
+    assert session.history[:2] == ["Tap Display.", "You asked: Which app?"]
+    assert session.planned_steps == 2
+    assert messages_starting(caplog, "replan_rollback") == []
+
+
+async def test_a_replan_answered_cannot_see_takes_the_step_back_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    port = RecordingFake([reply(), UNSHOWN_REPLY, reply()])
+    service, session = make(port)
+    await service.handle(request(session, "s1"))
+    await unshown_step(service, session)
+
+    seen = await service.handle(request(session, "s3", screen=settings_screen(elements=[])))
+    assert seen.status is StepStatus.cannot_see
+    assert session.history == ["Tap Display."]
+    assert session.given_labels == {"Display"}
+    assert session.planned_steps == 1
+    assert session.state is SessionState.PLANNING
+
+    # The phone's cannot_see retry after a re-plan: again no last_step and no recording.
+    response = await service.handle(request(session, "s4"))
+
+    assert response.status is StepStatus.next_step
+    assert session.history == ["Tap Display.", "Tap Display."]
+    assert session.planned_steps == 2
+    assert session.state is SessionState.SPEAKING
+    assert UNSHOWN not in json.dumps(port.messages[2])
+    assert messages_starting(caplog, "replan_rollback") == ["replan_rollback steps=1"]
+    assert messages_starting(caplog, "illegal_transition") == []
+
+
+async def test_the_step_cap_counts_only_shown_steps_across_a_rollback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    port = FakeSarvam([reply()] * 17)  # a seventeenth call would get a usable reply
+    service, session = make(port)
+    await plan_steps(service, session, 15)  # s15 is the step the phone drops unseen
+
+    replanned = await service.handle(request(session, "s16"))  # its re-plan: no last_step
+
+    assert replanned.status is StepStatus.next_step
+    assert session.planned_steps == 15
+    assert len(chat_calls(port)) == 16
+    # 15 steps shown: s1-s14 and s16. The next one is capped without a chat call.
+    capped = await service.handle(done_step(session, "s17"))
+    assert capped.instruction == ENGLISH[PhraseKey.STEP_CAP]
+    assert len(chat_calls(port)) == 16
+    assert session.history == []
+    assert messages_starting(caplog, "replan_rollback") == ["replan_rollback steps=14"]
+    assert messages_starting(caplog, "illegal_transition") == []
+
+
+# --- codes on screen ------------------------------------------------------------
+
+
+def screen_with_codes() -> ScreenSnapshot:
+    otp = element("e3", "Your code is 482913", (0, 600, 1080, 700))
+    return settings_screen(title="Code 482913", elements=[*settings_screen().elements, otp])
+
+
+async def test_planner_never_sees_a_code_from_the_screen() -> None:
+    # The messages, not port.calls: a chat entry there holds no content.
+    port = RecordingFake([reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session, screen=screen_with_codes()))
+
+    assert response.status is StepStatus.next_step
+    assert response.element_id == "e1"
+    assert len(port.messages) == 1
+    assert "Display" in str(port.messages)
+    assert "482913" not in str(port.messages)
+
+
+async def test_explain_never_sees_a_code() -> None:
+    port = RecordingFake(["This is the Settings screen."])
+    service, session = make(port)
+
+    await service.explain(session.id, Language.EN, screen_with_codes())
+
+    assert len(port.messages) == 1
+    assert "Display" in str(port.messages)
+    assert "482913" not in str(port.messages)

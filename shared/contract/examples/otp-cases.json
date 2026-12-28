@@ -1,0 +1,18 @@
+{
+  "_comment": "Dummy values only. Never put a real code, phone number or message here. Read by OtpFilterTest (Android) and backend/tests/domain/test_scrub.py.",
+  "drop_text": [
+    "482913", "4829", "48291307", "48 29 13", "482-913", "482\u2011913", "482\u2013913",
+    "482\u00a0913", "482\u202f913", "4\u200b8\u200b2\u200b9\u200b1\u200b3", "482\u2060913",
+    "\u0664\u0668\u0662\u0669\u0661\u0663", "\u096a\u096e\u0968\u096f", "\u0cea\u0cee\u0ce8\u0cef",
+    "\uff14\uff18\uff12\uff19\uff11\uff13",
+    "Your code is 482913", "482913 is your verification code. Do not share it.", "OTP: 4829",
+    "Code 482-913 expires in 10 minutes", "Use 48 29 13 to sign in", "1234 5678 9012", "Code 48 29 13 100 minutes"
+  ],
+  "keep_text": [
+    "Android 14", "Battery 85%", "5 GHz", "Font size", "2:30 PM", "2:30\u202fPM", "Wi-Fi 6",
+    "123456789", "12:30", "\u20b9500", "100", "Dark theme", "Display", "Network & internet",
+    "Wi-Fi", "Bluetooth", "Sound & vibration", "Battery 100%", "Android version 14"
+  ],
+  "drop_runs": [["4", "8", "2", "9"], ["48", "29", "13"], ["482", "913"], ["4", "82", "9"]],
+  "keep_runs": [["4", "8", "2"], ["12", ":", "30"], ["4", "8", "Next", "2", "9"]]
+}

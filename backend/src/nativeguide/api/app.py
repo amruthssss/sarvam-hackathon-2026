@@ -174,6 +174,9 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
             base_url=settings.sarvam_base_url,
             speaker=settings.tts_speaker,
             schema_mode=settings.planner_schema_mode,
+            temperature=settings.planner_temperature,
+            reasoning_effort=settings.planner_reasoning_effort,
+            max_tokens=settings.planner_max_tokens,
         )
         raw = http
         live = True

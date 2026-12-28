@@ -3,6 +3,8 @@ package app.nativeguide.overlay
 import app.nativeguide.core.contract.Language
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ConfirmationTextTest {
@@ -13,6 +15,8 @@ class ConfirmationTextTest {
         tryAgain = "Tap the bubble and say it again.",
         sayOnlyTheTask = "Please say only what you want to do. Never say a code or password.",
         connectionProblem = "Connection problem. Tap the bubble to try again.",
+        closePanel = "Close the notification panel to continue.",
+        unlockPhone = "Unlock the phone to continue.",
     )
 
     private val hindi = ConfirmationLabels(
@@ -22,6 +26,8 @@ class ConfirmationTextTest {
         tryAgain = "बबल पर टैप करें और फिर से बोलें।",
         sayOnlyTheTask = "सिर्फ़ बताइए कि आप क्या करना चाहते हैं। कोई कोड या पासवर्ड कभी न बोलें।",
         connectionProblem = "कनेक्शन में समस्या है। फिर से कोशिश करने के लिए बबल पर टैप करें।",
+        closePanel = "आगे बढ़ने के लिए सूचना पैनल बंद करें।",
+        unlockPhone = "आगे बढ़ने के लिए फ़ोन अनलॉक करें।",
     )
 
     private val kannada = ConfirmationLabels(
@@ -31,7 +37,34 @@ class ConfirmationTextTest {
         tryAgain = "ಬಬಲ್ ಅನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ ಮತ್ತೆ ಹೇಳಿ.",
         sayOnlyTheTask = "ನೀವು ಏನು ಮಾಡಬೇಕೆಂದಿದ್ದೀರಿ ಎಂಬುದನ್ನು ಮಾತ್ರ ಹೇಳಿ. ಯಾವುದೇ ಕೋಡ್ ಅಥವಾ ಪಾಸ್‌ವರ್ಡ್ ಹೇಳಬೇಡಿ.",
         connectionProblem = "ಸಂಪರ್ಕ ಸಮಸ್ಯೆ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು ಬಬಲ್ ಅನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ.",
+        closePanel = "ಮುಂದುವರಿಯಲು ಅಧಿಸೂಚನೆ ಫಲಕವನ್ನು ಮುಚ್ಚಿ.",
+        unlockPhone = "ಮುಂದುವರಿಯಲು ಫೋನ್ ಅನ್‌ಲಾಕ್ ಮಾಡಿ.",
     )
+
+    private val fields = listOf<Pair<String, (ConfirmationLabels) -> String>>(
+        "heard" to { it.heard },
+        "confirm" to { it.confirm },
+        "reject" to { it.reject },
+        "tryAgain" to { it.tryAgain },
+        "sayOnlyTheTask" to { it.sayOnlyTheTask },
+        "connectionProblem" to { it.connectionProblem },
+        "closePanel" to { it.closePanel },
+        "unlockPhone" to { it.unlockPhone },
+    )
+
+    /** The Unicode block a language's labels are written in. English has none to check. */
+    private fun scriptBlock(language: Language): CharRange? = when (language) {
+        Language.KN -> '\u0C80'..'\u0CFF'
+        Language.HI, Language.MR -> '\u0900'..'\u097F'
+        Language.EN -> null
+        Language.BN -> '\u0980'..'\u09FF'
+        Language.GU -> '\u0A80'..'\u0AFF'
+        Language.ML -> '\u0D00'..'\u0D7F'
+        Language.OD -> '\u0B00'..'\u0B7F'
+        Language.PA -> '\u0A00'..'\u0A7F'
+        Language.TA -> '\u0B80'..'\u0BFF'
+        Language.TE -> '\u0C00'..'\u0C7F'
+    }
 
     @Test
     fun kannadaHindiAndEnglishHaveTheirOwnLabels() {
@@ -41,23 +74,50 @@ class ConfirmationTextTest {
     }
 
     @Test
-    fun everyLabelIsNonBlankAndDistinctAcrossTheThreeLanguages() {
-        val all = listOf(Language.KN, Language.HI, Language.EN).map { ConfirmationText.forLanguage(it) }
-        val fields = listOf<(ConfirmationLabels) -> String>(
-            { it.heard }, { it.confirm }, { it.reject },
-            { it.tryAgain }, { it.sayOnlyTheTask }, { it.connectionProblem },
-        )
-        for (field in fields) {
+    fun everyLabelIsNonBlankAndDistinctAcrossLanguages() {
+        assertEquals(11, Language.entries.size)
+        val all = Language.entries.map { ConfirmationText.forLanguage(it) }
+        for ((name, field) in fields) {
             val values = all.map(field)
-            assertFalse(values.any { it.isBlank() })
-            assertEquals(3, values.toSet().size, "labels must differ: $values")
+            assertFalse(values.any { it.isBlank() }, "$name: no label may be blank: $values")
+            assertEquals(Language.entries.size, values.toSet().size, "$name: labels must differ: $values")
+        }
+        val hindiLabels = ConfirmationText.forLanguage(Language.HI)
+        val marathiLabels = ConfirmationText.forLanguage(Language.MR)
+        for ((name, field) in fields) {
+            assertNotEquals(field(hindiLabels), field(marathiLabels), "$name: Hindi and Marathi must differ")
         }
     }
 
     @Test
-    fun untestedLanguagesUseEnglish() {
-        val untested = Language.entries.filter { !it.tested }
-        assertEquals(8, untested.size)
-        for (language in untested) assertEquals(english, ConfirmationText.forLanguage(language), language.name)
+    fun everyLanguageHasItsOwnLabels() {
+        val nonEnglish = Language.entries.filter { it != Language.EN }
+        assertEquals(10, nonEnglish.size)
+        for (language in nonEnglish) {
+            val labels = ConfirmationText.forLanguage(language)
+            for ((name, field) in fields) {
+                assertNotEquals(field(english), field(labels), "${language.name}.$name must not fall back to English")
+            }
+        }
+    }
+
+    @Test
+    fun labelsAreWrittenInTheLanguageScript() {
+        var checked = 0
+        for (language in Language.entries) {
+            val block = scriptBlock(language) ?: continue
+            checked++
+            val labels = ConfirmationText.forLanguage(language)
+            for ((name, field) in fields) {
+                val letters = field(labels).filter { it.isLetter() }
+                val inBlock = letters.count { it in block }
+                assertTrue(
+                    letters.isNotEmpty() && inBlock * 5 >= letters.length * 4,
+                    "${language.name}.$name: only $inBlock of ${letters.length} letters are in " +
+                        "U+%04X..U+%04X".format(block.first.code, block.last.code),
+                )
+            }
+        }
+        assertEquals(10, checked)
     }
 }

@@ -6,7 +6,7 @@ Environment variables win over the file. Secret values are never logged or put i
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     sarvam_base_url: str = "https://api.sarvam.ai"
     tts_speaker: str | None = None
     planner_schema_mode: Literal["json_schema", "json_object"] = "json_schema"
+    planner_temperature: float = Field(default=0.5, ge=0.0, le=2.0)
+    planner_reasoning_effort: Literal["off", "low", "medium", "high"] = "low"
+    """The value "off" disables the planner's reasoning."""
+    planner_max_tokens: int = Field(default=1024, ge=64, le=8192)
     log_level: str = "INFO"
 
     @field_validator("sarvam_api_key", "tts_speaker", mode="before")

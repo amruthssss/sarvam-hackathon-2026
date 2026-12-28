@@ -11,7 +11,7 @@ can be replayed. Nothing renews a closed session, so it expires `ttl_s` after cl
 import asyncio
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -26,6 +26,18 @@ class SessionNotFound(Exception):
     """The session is unknown, has expired or was closed."""
 
 
+@dataclass(frozen=True)
+class GivenStep:
+    """What one next_step added to its session, so that a step the phone never showed can be
+    taken back (ruling X6)."""
+
+    step_id: str
+    text: str
+    """Its history entry."""
+    labels: frozenset[str]
+    """The labels it added to `given_labels`; not those an earlier step had already given."""
+
+
 @dataclass
 class Session:
     id: str
@@ -36,6 +48,12 @@ class Session:
     awaiting_answer: bool = False
     """True only while the last response was the planner's own question."""
     history: list[str] = field(default_factory=list)
+    planned_steps: int = 0
+    """next_step responses planned for the current goal; StepService caps them."""
+    given_labels: set[str] = field(default_factory=set)
+    """⟦Labels⟧ quoted in the steps given, which a task_done recap may quote again."""
+    last_given: GivenStep | None = None
+    """The most recent next_step; StepService takes it back if the phone re-plans it unshown."""
     responses: dict[str, StepResponse] = field(default_factory=dict)
     transcriptions: "dict[str, PendingTranscription]" = field(default_factory=dict)
     """By transcription id, in insertion order; at most MAX_TRANSCRIPTIONS records."""
@@ -44,6 +62,30 @@ class Session:
     closed: bool = False
     """Set by a refusal: only a replay of a stored step_id is still answered."""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+
+    def drop_goal(self) -> None:
+        """Forget the goal and its history, so the next confirmed words are a new goal."""
+        self.goal = None
+        self.history = []
+        self.given_labels = set()
+        self.last_given = None
+
+    def give_step(self, step_id: str, text: str, labels: Iterable[str]) -> None:
+        """Record a next_step: its text in the history, its labels and one more planned step."""
+        added = frozenset(labels) - self.given_labels
+        self.history.append(text)
+        self.given_labels |= added
+        self.planned_steps += 1
+        self.last_given = GivenStep(step_id=step_id, text=text, labels=added)
+
+    def take_back(self, step: GivenStep) -> None:
+        """Undo `give_step` for `step`, the last step given: its history entry, the labels it
+        added and its count, never below 0. StepService checks that it is the last entry.
+        """
+        self.history.pop()
+        self.given_labels -= step.labels
+        self.planned_steps = max(0, self.planned_steps - 1)
+        self.last_given = None
 
 
 class SessionStore:
@@ -85,6 +127,8 @@ class SessionStore:
         session.goal = None
         session.awaiting_answer = False
         session.history = []
+        session.given_labels = set()
+        session.last_given = None
         session.transcriptions = {}
         session.retired_ids = set()
 

@@ -1,9 +1,15 @@
 package app.nativeguide.screen
 
 import app.nativeguide.core.contract.Bounds
+import app.nativeguide.core.contract.ContractJson
 import app.nativeguide.core.contract.ScreenSnapshot
 import app.nativeguide.core.contract.UiElement
+import java.io.File
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
 class OtpFilterTest {
@@ -16,6 +22,14 @@ class OtpFilterTest {
     private fun keptTexts(vararg labels: String): List<String> =
         kept(*labels.map { element(it) }.toTypedArray())
 
+    // Shared with the backend scrub, so both sides apply the same rule (P0-1b, P0-1c).
+    private val cases = ContractJson.parseToJsonElement(
+        File(System.getProperty("repo.dir"), "shared/contract/examples/otp-cases.json").readText()
+    ).jsonObject
+    private fun strings(key: String) = cases.getValue(key).jsonArray.map { it.jsonPrimitive.content }
+    private fun runs(key: String) = cases.getValue(key).jsonArray.map { r -> r.jsonArray.map { it.jsonPrimitive.content } }
+    private fun titled(title: String) = OtpFilter.apply(ScreenSnapshot("a.b", title = title, elements = emptyList())).title
+
     @Test
     fun dropsStandaloneFourToEightDigitText() {
         assertEquals(listOf("Wi-Fi"), keptTexts("482913", "Wi-Fi", "48 29 13", "4829", "48291307"))
@@ -27,10 +41,9 @@ class OtpFilterTest {
     }
 
     @Test
-    fun keepsShortLongMixedAndClickableNumbers() {
+    fun keepsShortLongAndMixedNumbers() {
         val texts = listOf("100", "123456789", "12:30", "₹500", "Android 14")
-        val elements = texts.map { element(it) } + element("1234", role = "button", clickable = true)
-        assertEquals(texts + "1234", kept(*elements.toTypedArray()))
+        assertEquals(texts, keptTexts(*texts.toTypedArray()))
     }
 
     @Test
@@ -59,5 +72,46 @@ class OtpFilterTest {
             elements = listOf(element("482913")),
         )
         assertEquals(snapshot.copy(elements = emptyList()), OtpFilter.apply(snapshot))
+    }
+
+    @Test
+    fun dropsEveryFixtureCodeInAnyRole() {
+        for (label in strings("drop_text")) {
+            for (e in listOf(element(label), element(label, role = "button", clickable = true), element(label, role = "switch"))) {
+                assertEquals(emptyList<String>(), kept(e), "${e.role}: ${label.codePoints().toArray().joinToString { "U+%04X".format(it) }}")
+            }
+        }
+    }
+
+    @Test
+    fun keepsOrdinaryLabels() {
+        for (label in strings("keep_text")) assertEquals(listOf(label), keptTexts(label), label)
+    }
+
+    @Test
+    fun blanksATitleThatHoldsACode() {
+        for (label in strings("drop_text")) assertNull(titled(label), label)
+        for (label in strings("keep_text")) assertEquals(label, titled(label))
+    }
+
+    @Test
+    fun dropsACodeSplitAcrossTextNodes() {
+        for (run in runs("drop_runs")) assertEquals(listOf("Code", "Next"), keptTexts("Code", *run.toTypedArray(), "Next"), "$run")
+        for (run in runs("keep_runs")) assertEquals(run, keptTexts(*run.toTypedArray()), "$run")
+    }
+
+    @Test
+    fun keepsSingleDigitKeypadKeys() {
+        val keys = (0..9).map { element("$it", role = "button", clickable = true) }
+        assertEquals((0..9).map { "$it" }, kept(*keys.toTypedArray()))
+    }
+
+    @Test
+    fun aKeptLabelIsSentUnchanged() = assertEquals(listOf("Wi\u200B-Fi"), keptTexts("Wi\u200B-Fi"))
+
+    @Test
+    fun findsACodeInPartOfALongerChain() {
+        // "48 29 13" has 6 digits, although the whole chain, with "100", has 9.
+        assertEquals(emptyList<String>(), keptTexts("Code 48 29 13 100 minutes"))
     }
 }
