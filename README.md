@@ -1,3 +1,7 @@
+<div align="center">
+
+<img src="docs/images/logo.png" alt="NativeGuide logo" width="110">
+
 # NativeGuide
 
 **A voice guide that helps first-time smartphone users do everyday tasks on their own phone, in their own language.**
@@ -7,13 +11,20 @@
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB)
 ![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688)
 ![Sarvam AI](https://img.shields.io/badge/AI-Sarvam-F59E0B)
+![Languages](https://img.shields.io/badge/languages-11-0F766E)
 ![Licence](https://img.shields.io/badge/licence-MIT-blue)
+
+[Screenshots](#screenshots) • [Hackathon](#sarvam-year-end-hackathon-2026) • [Features](#features) • [How it works](#how-it-works) • [Use the app](#using-the-app) • [How it is built](#how-it-is-built) • [Privacy](#privacy-and-safety)
+
+</div>
+
+---
 
 You tell NativeGuide what you want to do. It guides you one step at a time, highlights where to tap, waits while you do it, and then looks at the screen again before giving the next step. NativeGuide never taps for you: every action is yours, so you learn your phone as you go.
 
-Built for the Sarvam Year-End Hackathon 2026.
-
 ## Screenshots
+
+**Getting help**
 
 <table>
   <tr>
@@ -24,25 +35,59 @@ Built for the Sarvam Year-End Hackathon 2026.
   </tr>
 </table>
 
-*Screenshots from the Android emulator: asking "What is the temperature now?" on a weather page in Chrome.*
+**Setup and privacy**
 
-## Contents
+<table>
+  <tr>
+    <td align="center" width="25%"><img src="docs/images/consent.png" alt="Privacy summary with an I agree button on first open" width="200"></td>
+    <td align="center" width="25%"><img src="docs/images/key.png" alt="Sarvam key card with the encrypted-storage note" width="200"></td>
+    <td align="center" width="25%"><img src="docs/images/languages.png" alt="Home screen with all 11 languages" width="200"></td>
+    <td align="center" width="25%"><img src="docs/images/privacy-notice.png" alt="Full privacy notice inside the app" width="200"></td>
+  </tr>
+</table>
 
-| | Section | What you will find |
-|---|---|---|
-| **Discover** | [Screenshots](#screenshots) | NativeGuide listening, thinking and highlighting an answer |
-| | [Why NativeGuide](#why-nativeguide) | The problem it solves, and who it is for |
-| | [Features](#features) | Everything NativeGuide can do for you |
-| | [How it works](#how-it-works) | From your spoken request to each guided step |
-| | [Examples](#examples) | Everyday tasks, step by step |
-| **Use** | [Using the app](#using-the-app) | Install, set up in five steps, and use it every day |
-| | [Privacy and safety](#privacy-and-safety) | What is used, what is never used, and your rights |
-| **Build** | [How it is built](#how-it-is-built) | Architecture, Sarvam AI models and tech stack |
-| | [Running your own backend](#running-your-own-backend) | Self-hosting, configuration and deployment |
-| | [Project structure](#project-structure) | Where each part of the code lives |
-| **More** | [Limitations](#limitations) | What to keep in mind |
-| | [Roadmap](#roadmap) | What comes next |
-| | [Licence](#licence) | MIT |
+*Screenshots from the Android emulator. Top row: asking "What is the temperature now?" on a weather page in Chrome.*
+
+## Table of contents
+
+1. [Screenshots](#screenshots)
+2. [Sarvam Year-End Hackathon 2026](#sarvam-year-end-hackathon-2026)
+3. [Why NativeGuide](#why-nativeguide)
+4. [Features](#features)
+5. [How it works](#how-it-works)
+6. [Examples](#examples)
+   - [Ask a question in Chrome](#ask-a-question-in-chrome)
+   - [Search on YouTube, with typing help](#search-on-youtube-with-typing-help)
+7. [Using the app](#using-the-app)
+   - [Requirements](#requirements) · [Setup](#setup) · [Everyday use](#everyday-use) · [Managing your data](#managing-your-data)
+8. [How it is built](#how-it-is-built)
+   - [Architecture](#architecture) · [Tech stack](#tech-stack)
+9. [Privacy and safety](#privacy-and-safety)
+10. [Running your own backend](#running-your-own-backend)
+    - [Configuration](#configuration) · [Deploying and building](#deploying-and-building)
+11. [Project structure](#project-structure)
+12. [Limitations](#limitations)
+13. [Roadmap](#roadmap)
+14. [Licence](#licence)
+
+## Sarvam Year-End Hackathon 2026
+
+NativeGuide is an entry for the **Sarvam Year-End Hackathon 2026**.
+
+| | |
+|---|---|
+| **Problem** | First-time smartphone users, many of whom do not read English, depend on others for everyday phone tasks and never learn to do them alone. |
+| **Solution** | A voice guide that sits on top of any app and explains the next step in the person's own language, while the person does every tap. |
+| **Built on Sarvam AI** | Saaras for speech to text, `sarvam-105b` for reasoning about each step, `sarvam-105b-conversations` for quick replies, Mayura for translation, language identification, and Bulbul for the voice. |
+| **Languages** | Kannada, Hindi, English, Bengali, Gujarati, Malayalam, Marathi, Odia, Punjabi, Tamil and Telugu. |
+| **Built by** | [amruthssss](https://github.com/amruthssss) |
+
+**What makes it different**
+
+- **It teaches, not takes over.** NativeGuide never taps for you, so you learn the phone yourself.
+- **It does not make things up.** Every step is checked against what is really on the screen before it is spoken.
+- **It speaks your language.** The same guide, voice and words in all 11 languages.
+- **It respects your privacy.** Consent first, your key encrypted on your phone, and nothing kept after your request.
 
 ## Why NativeGuide
 
