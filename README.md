@@ -14,7 +14,7 @@
 ![Languages](https://img.shields.io/badge/languages-11-0F766E)
 ![Licence](https://img.shields.io/badge/licence-MIT-blue)
 
-[Screenshots](#screenshots) • [Hackathon](#sarvam-year-end-hackathon-2026) • [Features](#features) • [How it works](#how-it-works) • [Use the app](#using-the-app) • [How it is built](#how-it-is-built) • [Privacy](#privacy-and-safety)
+[Hackathon](#sarvam-year-end-hackathon-2026) • [Features](#features) • [How it works](#how-it-works) • [Use the app](#using-the-app) • [How it is built](#how-it-is-built) • [Privacy](#privacy-and-safety)
 
 </div>
 
@@ -22,53 +22,26 @@
 
 You tell NativeGuide what you want to do. It guides you one step at a time, highlights where to tap, waits while you do it, and then looks at the screen again before giving the next step. NativeGuide never taps for you: every action is yours, so you learn your phone as you go.
 
-## Screenshots
-
-**Getting help**
-
-<table>
-  <tr>
-    <td align="center" width="25%"><img src="docs/images/listening.png" alt="NativeGuide listening to a spoken request in Chrome" width="200"></td>
-    <td align="center" width="25%"><img src="docs/images/thinking.png" alt="NativeGuide thinking about the next step" width="200"></td>
-    <td align="center" width="25%"><img src="docs/images/answer-tamil.png" alt="The answer quoted in Tamil and highlighted on the page" width="200"></td>
-    <td align="center" width="25%"><img src="docs/images/answer-bengali.png" alt="The answer quoted in Bengali and highlighted on the page" width="200"></td>
-  </tr>
-</table>
-
-**Setup and privacy**
-
-<table>
-  <tr>
-    <td align="center" width="25%"><img src="docs/images/consent.png" alt="Privacy summary with an I agree button on first open" width="200"></td>
-    <td align="center" width="25%"><img src="docs/images/key.png" alt="Sarvam key card with the encrypted-storage note" width="200"></td>
-    <td align="center" width="25%"><img src="docs/images/languages.png" alt="Home screen with all 11 languages" width="200"></td>
-    <td align="center" width="25%"><img src="docs/images/privacy-notice.png" alt="Full privacy notice inside the app" width="200"></td>
-  </tr>
-</table>
-
-*Screenshots from the Android emulator. Top row: asking "What is the temperature now?" on a weather page in Chrome.*
-
 ## Table of contents
 
-1. [Screenshots](#screenshots)
-2. [Sarvam Year-End Hackathon 2026](#sarvam-year-end-hackathon-2026)
-3. [Why NativeGuide](#why-nativeguide)
-4. [Features](#features)
-5. [How it works](#how-it-works)
-6. [Examples](#examples)
+1. [Sarvam Year-End Hackathon 2026](#sarvam-year-end-hackathon-2026)
+2. [Why NativeGuide](#why-nativeguide)
+3. [Features](#features)
+4. [How it works](#how-it-works)
+5. [Examples](#examples)
    - [Ask a question in Chrome](#ask-a-question-in-chrome)
    - [Search on YouTube, with typing help](#search-on-youtube-with-typing-help)
-7. [Using the app](#using-the-app)
+6. [Using the app](#using-the-app)
    - [Requirements](#requirements) · [Setup](#setup) · [Everyday use](#everyday-use) · [Managing your data](#managing-your-data)
-8. [How it is built](#how-it-is-built)
+7. [How it is built](#how-it-is-built)
    - [Architecture](#architecture) · [Tech stack](#tech-stack)
-9. [Privacy and safety](#privacy-and-safety)
-10. [Running your own backend](#running-your-own-backend)
-    - [Configuration](#configuration) · [Deploying and building](#deploying-and-building)
-11. [Project structure](#project-structure)
-12. [Limitations](#limitations)
-13. [Roadmap](#roadmap)
-14. [Licence](#licence)
+8. [Privacy and safety](#privacy-and-safety)
+9. [Running your own backend](#running-your-own-backend)
+   - [Configuration](#configuration) · [Deploying and building](#deploying-and-building)
+10. [Project structure](#project-structure)
+11. [Limitations](#limitations)
+12. [Roadmap](#roadmap)
+13. [Licence](#licence)
 
 ## Sarvam Year-End Hackathon 2026
 
@@ -104,6 +77,8 @@ Millions of people in India are using a smartphone for the first time. Many of t
 - **Private by design.** It reads the screen only while you are getting help. It never reads passwords, OTPs or PINs, and it never works inside banking or payment apps.
 - **Bring your own key.** You enter only your own Sarvam API key. It is stored encrypted on your phone.
 
+<p align="center"><img src="docs/images/answer-bengali.png" alt="The answer quoted in Bengali and highlighted on the page" width="260"></p>
+
 ## How it works
 
 ```mermaid
@@ -130,8 +105,14 @@ sequenceDiagram
 ```
 
 1. **You ask.** Open the app you need help with, tap the floating NativeGuide bubble, and say or type what you want to do.
+
+<p align="center"><img src="docs/images/listening.png" alt="NativeGuide listening to a spoken request" width="260"></p>
+
 2. **It confirms.** NativeGuide repeats what it heard and waits for you to say it is right. It does not look at the screen before that.
 3. **It decides one step.** A fast model replies straight away ("Okay. I'm looking at your screen.") while a reasoning model works out the single next step from the words and buttons on the screen.
+
+<p align="center"><img src="docs/images/thinking.png" alt="NativeGuide thinking about the next step" width="260"></p>
+
 4. **It checks the step.** Code checks the step before anything is spoken. The button it names must be on the screen right now. Any answer it reads out must quote the screen's own words. Codes, links, phone numbers and amounts that are not on the screen are never said.
 5. **You act.** The instruction is spoken in your language, shown as a caption, and the target is highlighted. You do the tap.
 6. **It looks again.** When the screen changes, NativeGuide reads it again and gives the next step, until the task is done. Then the bubble goes back to rest until you tap it again.
@@ -145,6 +126,8 @@ You are on a weather page and ask, "What is the temperature now?"
 > NativeGuide: "The current temperature is 24 °C. Passing clouds."
 
 "24 °C. Passing clouds." is copied word for word from the page, and a ring appears around the place on the page where it is written. NativeGuide only gives an answer it can quote from the screen.
+
+<p align="center"><img src="docs/images/answer-tamil.png" alt="The answer quoted in Tamil and highlighted on the page" width="260"></p>
 
 ### Search on YouTube, with typing help
 
@@ -166,9 +149,17 @@ You say, "Search cooking videos on YouTube."
 
 1. **Install the APK.** Copy it to the phone and open it. Allow installing from this source if Android asks. On Android 13 and later, you may also need to tap **Allow restricted settings** on the app's App info page before you can turn on its accessibility service.
 2. **Agree to the privacy notice.** On first open, NativeGuide shows a short privacy summary. Tap **I agree**. You can read the full notice any time from the home screen.
+
+<p align="center"><img src="docs/images/consent.png" alt="Privacy summary with an I agree button" width="260"></p>
+
 3. **Add your key.** Paste your Sarvam API key under **Your Sarvam key**, tap **Save**, then **Check key**.
+
+<p align="center"><img src="docs/images/key.png" alt="Sarvam key card" width="260"></p>
+
 4. **Turn on the guide.** Allow the microphone and turn on the NativeGuide accessibility service. The **Ready to guide** list on the home screen shows a tick for each.
 5. **Choose your language.** Tap your language under **Your language**.
+
+<p align="center"><img src="docs/images/languages.png" alt="Home screen with all 11 languages" width="260"></p>
 
 ### Everyday use
 
@@ -251,6 +242,8 @@ The full privacy notice, written to follow the GDPR and India's Digital Personal
 - Your Sarvam key is stored encrypted on your phone and sent over a secure connection only to reach Sarvam. It is never saved on the server or written to any log.
 - There are no accounts, no database, no ads, no analytics and no tracking. A random install number is used only for a fair daily limit.
 - It takes no screenshots and makes no screen recordings.
+
+<p align="center"><img src="docs/images/privacy-notice.png" alt="Full privacy notice inside the app" width="260"></p>
 
 **NativeGuide never:**
 
