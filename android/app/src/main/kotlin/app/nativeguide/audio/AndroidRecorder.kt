@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import app.nativeguide.core.audio.EndOfSpeechDetector
 
 /**
  * [RecorderPort] for the phone: a [PcmRecorder] wired to Android. No logic of its own; device
@@ -33,6 +34,8 @@ class AndroidRecorder private constructor(delegate: PcmRecorder) : RecorderPort 
                 pathB = { ListenSheetBridge.isOpen },
                 // The only log line about a recording: four flags, no audio content.
                 diagnostics = { Log.i(TAG, it.logLine()) },
+                // Feature A: listening ends by itself after speech and a pause. Nothing about it is logged.
+                endOfSpeech = { sampleRate -> EndOfSpeechDetector(sampleRate) },
             )
         }
     }

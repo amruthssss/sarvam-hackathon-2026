@@ -631,8 +631,87 @@ class OkHttpGuideApiTest {
         repeat(3) { server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)) }
         assertEquals(KeyCheckStatus.FAILED, api.checkKey())
 
-        assertEquals("Your key works.", KeyCheckStatus.OK.message)
+        // v2-D: a key that passed the test is "Tested and encrypted".
+        assertEquals("Tested and encrypted", KeyCheckStatus.OK.message)
         KeyCheckStatus.entries.forEach { assertTrue(it.message.isNotBlank(), it.name) }
+    }
+
+    // ---- v2-C: the remembered app names go with every step request ------------------------------
+
+    private fun withApps(apps: () -> List<String>) =
+        OkHttpGuideApi(server.url("/").toString().removeSuffix("/"), token, sleep = { sleeps.add(it) }, installedApps = apps)
+
+    private fun stepJson(request: RecordedRequest) =
+        ContractJson.parseToJsonElement(parts(request).single { it.name == "request" }.body.toString(Charsets.UTF_8)).jsonObject
+
+    @Test
+    fun stepCarriesTheRememberedAppNames() {
+        reply(200, example("step-response.json"))
+        val apps = listOf("Chrome", "Ola", "YouTube")
+
+        withApps { apps }.step(step)
+
+        val sent = stepPart(taken())
+        assertEquals(step.copy(installedApps = apps), sent) // everything else unchanged
+    }
+
+    @Test
+    fun noAppNamesLeavesTheFieldOut() {
+        reply(200, example("step-response.json"))
+        reply(200, example("step-response.json"))
+        reply(200, example("step-response.json"))
+
+        api.step(step) // the default: no provider
+        withApps { emptyList() }.step(step)
+        withApps { throw IllegalStateException("store failed") }.step(step) // a failing read counts as none
+
+        repeat(3) { assertFalse("installed_apps" in stepJson(taken()), "attempt $it") }
+    }
+
+    @Test
+    fun theProviderReplacesAnyListAlreadyOnTheRequest() {
+        reply(200, example("step-response.json"))
+        reply(200, example("step-response.json"))
+
+        withApps { listOf("Ola") }.step(step.copy(installedApps = listOf("Stale")))
+        withApps { emptyList() }.step(step.copy(installedApps = listOf("Stale")))
+
+        assertEquals(listOf("Ola"), stepPart(taken()).installedApps)
+        assertNull(stepPart(taken()).installedApps) // forgotten apps are not sent
+    }
+
+    @Test
+    fun theListIsReadForEachStepAndARetrySendsTheSameOne() {
+        var apps = listOf("Ola")
+        val client = withApps { apps }
+        reply(503)
+        reply(200, example("step-response.json"))
+        reply(200, example("step-response.json"))
+
+        client.step(step)
+        apps = emptyList() // "Forget my apps" between two steps
+        client.step(step.copy(stepId = "step-2"))
+
+        val first = stepPart(taken())
+        val retry = stepPart(taken())
+        val second = stepPart(taken())
+        assertEquals(listOf("Ola"), first.installedApps)
+        assertEquals(first, retry)
+        assertEquals("step-2", second.stepId)
+        assertNull(second.installedApps)
+    }
+
+    @Test
+    fun appNamesGoOnlyWithStepRequests() {
+        reply(200, """{"session_id":"s-1"}""")
+        reply(200, example("transcribe-response.json"))
+        val client = withApps { listOf("SecretApp") }
+
+        client.createSession(Language.EN)
+        client.transcribe(transcribe, wav)
+
+        repeat(2) { assertFalse("SecretApp" in taken().body.readUtf8()) }
+        assertFalse("SecretApp" in client.toString())
     }
 
     // ---- Spec 14.2: the typed turn --------------------------------------------------------------

@@ -119,6 +119,12 @@ sealed interface Effect {
     data object ShowCannotSee : Effect
 
     /**
+     * Feature E: the screen could not be read yet (an app still opening), so the request is retried
+     * by itself. A quiet caption, never spoken, shown once at the first retry of the wait.
+     */
+    data object ShowWaitingForApp : Effect
+
+    /**
      * ANS: the element a `task_done` names as showing the answer, found again on the read taken when
      * it arrived ([snapshot]; [elementId] names it there). It is highlighted, never touchable, and
      * stays after the session ends while the person reads it, until the app sees the screen move on.
@@ -263,16 +269,22 @@ class SessionMachine(private val newStepId: () -> String) {
                 if (state.cannotSeeRetries < MAX_CANNOT_SEE_RETRIES) {
                     // The backend answers cannot_see before it applies `last_step` or transcribes the
                     // audio, so neither was consumed: the retry sends both again, under a fresh id.
+                    // Feature E: an app still opening reads as an empty screen, so the phone waits
+                    // and asks again by itself, saying and showing nothing of the backend's "tap me
+                    // again" line; only the first retry shows a quiet caption. The app reads the
+                    // screen afresh for each retry.
                     val id = newStepId()
                     Transition(
                         state.copy(pendingStepId = id, cannotSeeRetries = state.cannotSeeRetries + 1),
-                        spokenOrShown +
+                        listOfNotNull(
+                            Effect.ShowWaitingForApp.takeIf { state.cannotSeeRetries == 0 },
                             Effect.SendStep(
                                 id,
                                 lastStep = state.lastSentLastStep,
                                 withRecording = state.lastSentWithRecording,
                                 delayMs = CANNOT_SEE_RETRY_DELAY_MS,
                             ),
+                        ),
                     )
                 } else {
                     // Item 5: "wait a moment and tap me again". The request is kept for that tap.
@@ -470,16 +482,19 @@ class SessionMachine(private val newStepId: () -> String) {
     }
 
     /**
-     * ANS: the answer a `task_done` points at, only when the read taken at its arrival still shows that
-     * element where it was planned (P0-2b) and the bounds lie on it. Null otherwise, and then the
-     * `task_done` is exactly as before: nothing is highlighted that the screen does not show.
+     * ANS: the answer a `task_done` points at, only when its bounds lie on that element as planned and
+     * the read taken at its arrival still shows the element with the same words. A page still loading
+     * may have moved it meanwhile (Feature I): the ring goes where that read shows it now. Null
+     * otherwise, and then the `task_done` is exactly as before: nothing is highlighted that the screen
+     * does not show.
      */
     private fun answerFor(response: StepResponse, event: SessionEvent.StepReceived): Effect.HighlightAnswer? {
         val bounds = response.bounds ?: return null
         val elementId = response.elementId ?: return null
         val baseline = event.baseline ?: return null
-        val target = StepTarget.locate(event.sentSnapshot, elementId, baseline) ?: return null
-        if (!target.bounds.overlaps(bounds)) return null
+        val planned = event.sentSnapshot.elements.firstOrNull { it.id == elementId } ?: return null
+        if (!planned.bounds.overlaps(bounds)) return null
+        val target = StepTarget.follow(event.sentSnapshot, elementId, baseline) ?: return null
         // m-3: the ring frames the element itself, never wider bounds that merely overlap it.
         return Effect.HighlightAnswer(target.bounds, baseline, target.id)
     }
@@ -530,7 +545,9 @@ class SessionMachine(private val newStepId: () -> String) {
         if (state.phase != Phase.SPEAKING && state.phase != Phase.WAITING) return null
         val active = state.active ?: return null
         if (active.response.stepId != event.stepId) return null
-        return nextStep(state, active, StepResult.DONE, stopAudio = state.phase == Phase.SPEAKING)
+        // Feature H: words just typed bring the app's suggestions a moment later; read them, not before.
+        val delayMs = if (active.response.action == StepAction.TYPE) AFTER_TYPING_READ_DELAY_MS else 0L
+        return nextStep(state, active, StepResult.DONE, stopAudio = state.phase == Phase.SPEAKING, delayMs = delayMs)
     }
 
     private fun onTick(state: SessionState, event: SessionEvent.Tick): Transition? {
@@ -555,14 +572,14 @@ class SessionMachine(private val newStepId: () -> String) {
             elapsedMs,
         )
 
-    /** Reports the active step's result and asks for the next step under a fresh id. */
-    private fun nextStep(state: SessionState, active: ActiveStep, result: StepResult, stopAudio: Boolean): Transition {
+    /** Reports the active step's result and asks for the next step under a fresh id, [delayMs] later. */
+    private fun nextStep(state: SessionState, active: ActiveStep, result: StepResult, stopAudio: Boolean, delayMs: Long = 0L): Transition {
         val id = newStepId()
         val lastStep = LastStep(active.response.stepId, result)
         val effects = buildList {
             if (stopAudio) add(Effect.StopAudio)
             add(Effect.ClearHighlight)
-            add(Effect.SendStep(id, lastStep, withRecording = false))
+            add(Effect.SendStep(id, lastStep, withRecording = false, delayMs = delayMs))
         }
         return Transition(
             state.copy(
@@ -577,12 +594,14 @@ class SessionMachine(private val newStepId: () -> String) {
 
     companion object {
         /**
-         * A cannot_see reply is retried this many times. Each retry re-sends the previous request's
-         * `lastStep` and recording, because the backend does not consume `last_step` or audio on a
-         * cannot_see reply.
+         * A cannot_see reply is retried this many times, silently, every [CANNOT_SEE_RETRY_DELAY_MS]:
+         * about [CANNOT_SEE_WAIT_MS] in all, long enough for a slow app to open (Feature E). Each retry
+         * re-sends the previous request's `lastStep` and recording, because the backend does not
+         * consume `last_step` or audio on a cannot_see reply.
          */
-        const val MAX_CANNOT_SEE_RETRIES = 3
         const val CANNOT_SEE_RETRY_DELAY_MS = 1_500L
+        const val CANNOT_SEE_WAIT_MS = 12_000L
+        const val MAX_CANNOT_SEE_RETRIES = (CANNOT_SEE_WAIT_MS / CANNOT_SEE_RETRY_DELAY_MS).toInt()
 
         /**
          * A step whose screen stays blocked this long without a break ends the session, as Stop
@@ -592,5 +611,11 @@ class SessionMachine(private val newStepId: () -> String) {
 
         /** A step whose target moved while it was planned is asked for again this many times (P0-2b). */
         const val MAX_STALE_REPLANS = 1
+
+        /**
+         * Feature H: after the words of a type step go in, the next step is asked this much later, so
+         * its fresh read shows the suggestions the app lists for them (a search box's dropdown).
+         */
+        const val AFTER_TYPING_READ_DELAY_MS = 2_000L
     }
 }

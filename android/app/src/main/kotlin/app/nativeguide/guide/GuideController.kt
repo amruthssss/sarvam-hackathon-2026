@@ -7,6 +7,7 @@ import app.nativeguide.audio.PlayerPort
 import app.nativeguide.audio.RecorderPort
 import app.nativeguide.audio.StartResult
 import app.nativeguide.audio.TypedRequest
+import app.nativeguide.core.audio.EndOfSpeech
 import app.nativeguide.core.contract.CancelTranscriptionRequest
 import app.nativeguide.core.contract.ConfirmedGoal
 import app.nativeguide.core.contract.DoneWhenKind
@@ -36,6 +37,8 @@ import app.nativeguide.overlay.BubbleState
 import app.nativeguide.overlay.ConfirmationLabels
 import app.nativeguide.overlay.ConfirmationText
 import app.nativeguide.overlay.OverlayPort
+import app.nativeguide.overlay.TaskControlLabels
+import app.nativeguide.overlay.TaskControlText
 import app.nativeguide.overlay.TypeCardPort
 import app.nativeguide.overlay.TypeCardText
 import app.nativeguide.overlay.bubbleStateFor
@@ -58,6 +61,13 @@ import java.util.Base64
  * and a step request waits, for a limited time, until the screen is readable (P0-1a+).
  * When a step arrives the screen is read once more, as its verification baseline (P0-2b); that read
  * is never sent. Nothing here is logged.
+ *
+ * Feature A: a recording ends by itself after speech and a pause, or at its cap, exactly as Done
+ * ends it; with no speech at all it is dropped on the phone and the turn ends as a not-heard one does.
+ * Feature B: from the confirmed goal until the task ends the caption carries a Stop button, and a
+ * bubble tap opens the request sheet as "Start a new task?": Keep going changes nothing, while Speak or
+ * Type ends the task, as Stop does, and starts the new request from that same sheet, as from idle.
+ * Feature G: the bubble dragged onto the close target ends any task as Stop does.
  */
 class GuideController(
     private val machine: SessionMachine,
@@ -123,6 +133,24 @@ class GuideController(
     /** A recording or its stop is in progress, so a session end must discard it. */
     private var recorderBusy = false
     private var sheetNumber = 0L
+
+    /** Feature B: the open sheet was opened by a tap during a task, and no choice has been made in it yet. */
+    private var sheetForNewTask = false
+
+    /** Feature B: the choice made in the new-task sheet, carried from the old task's end to the new request. */
+    private enum class Carried { SPEAK, TYPE }
+
+    private var carried: Carried? = null
+
+    /** Feature B: while the old task ends at the person's choice, its session end leaves the sheet open. */
+    private var carrySheet = false
+
+    /**
+     * I-1: a step result that came while the new-task sheet was open. Every read then sees NativeGuide's
+     * own sheet, so it waits here, unshown, for "Keep going" (or a sheet that never showed), and goes
+     * with the session otherwise. Memory only.
+     */
+    private var parked: Pair<StepRequest, ApiResult<StepResponse>>? = null
 
     /** Item 6: when the sheet goes, by any path, the bubble goes back to its place. */
     private var sheetOpen = false
@@ -221,7 +249,65 @@ class GuideController(
         if (!consented()) return askForConsent()
         val confirming = gate.state == GateState.TRANSCRIBING || gate.state == GateState.AWAITING_CONFIRMATION
         if (confirming || sheetOpen) return
+        if (taskActive()) return offerNewTask()
         dispatch(SessionEvent.BubbleTapped)
+    }
+
+    /** Feature B: a confirmed task is being planned or carried out (the machine ignores a tap then). */
+    private fun taskActive() = confirmedThisSession && (state.phase == Phase.THINKING || guiding(state.phase))
+
+    /**
+     * Feature B: a tap during a task asks whether to start a new one, in the request sheet. The guide's
+     * speech stops; nothing else changes until the person chooses.
+     */
+    private fun offerNewTask() {
+        cutSpeech()
+        openSheet(newTask = true)
+    }
+
+    /**
+     * Stops the clip playing. A step's own speech counts as said, so its wait starts as it would at the
+     * clip's end (the step is not left speaking with no time limit); a cue's end means nothing.
+     */
+    private fun cutSpeech() {
+        val clip = currentClip
+        if (!tracker.isCurrent(clip)) return
+        val stepSpeech = clip != cueClip
+        stopAudio()
+        if (stepSpeech) dispatch(SessionEvent.PlaybackEnded(clock()))
+    }
+
+    /**
+     * Feature B: Speak or Type in the new-task sheet. The old task ends now, exactly as Stop ends it,
+     * and the new request starts exactly as from idle, its sheet the one the person is using.
+     */
+    private fun startOver(choice: Carried) {
+        sheetForNewTask = false
+        carried = choice
+        carrySheet = true
+        stopThen {
+            carrySheet = false
+            reduce(SessionEvent.BubbleTapped)
+        }
+    }
+
+    /** Feature B: the caption's Stop. It does what Stop does, then says how to ask something new. */
+    private fun onStopButton() {
+        if (!confirmedThisSession) return
+        onStopRequested()
+        enqueue {
+            overlay.showVoiceMessage(taskText().stopped)
+            caption = Caption.MESSAGE
+        }
+    }
+
+    /**
+     * Feature G: the person dragged the bubble onto the close target, and it is hidden. A running task
+     * ends as Stop ends it, and a short notice says how to bring the bubble back. Nothing is sent.
+     */
+    fun onBubbleClosed() {
+        onStopRequested()
+        enqueue { overlay.showNotice(taskText().hidden) }
     }
 
     /**
@@ -387,6 +473,11 @@ class GuideController(
                 if (error != null) overlay.showVoiceMessage(ApiErrorText.forLanguage(language(), error)) else overlay.showConnectionProblem()
                 caption = Caption.MESSAGE
             }
+            Effect.ShowWaitingForApp -> {
+                // Feature E: quiet, never spoken; the next step or the final line replaces it.
+                overlay.showInstruction(taskText().waitingForApp, prominent = false)
+                caption = Caption.STEP
+            }
             Effect.ShowCannotSee -> {
                 overlay.showVoiceMessage(labels().cannotSee)
                 caption = Caption.MESSAGE
@@ -412,6 +503,7 @@ class GuideController(
         epoch += 1
         cancelAllTimers()
         heldSend = null
+        parked = null // I-1: a step held for the sheet goes with its task (Speak, Type, Stop)
         typedText = null
         typedTurn = false
         recording += 1
@@ -419,7 +511,8 @@ class GuideController(
             recorderBusy = false
             recorder.discard()
         }
-        closeSheet()
+        // Feature B: the new-task sheet the person chose in stays open for the new request.
+        if (!carrySheet) closeSheet()
         overlay.clearGoalConfirmation()
         dropSpeech()
 
@@ -430,6 +523,7 @@ class GuideController(
         failedGoalIds.clear()
         gate.reset()
         recreations.clear()
+        if (confirmedThisSession) overlay.clearStopButton()
         confirmedThisSession = false
 
         val client = api()
@@ -499,7 +593,19 @@ class GuideController(
         if (probe !is WindowProbe.App || probe.packageName != done.packageName) return clearFinished()
         val read = readForStep()
         val answer = done.answer
-        if (answer != null && FinalScreen.answerMoved(answer, read)) dropAnswerRing(done)
+        if (answer != null) {
+            // Feature I: the ring follows its element on the same page, and goes once it is gone.
+            val now = FinalScreen.answerNow(answer, read)
+            when {
+                now == null -> dropAnswerRing(done)
+                now.bounds != answer.bounds -> {
+                    done.answer = now
+                    answerShown = now
+                    overlay.highlight(now.bounds, scrollCue = false)
+                }
+                else -> done.answer = now
+            }
+        }
         if (FinalScreen.movedOn(done.reference, read)) clearFinished()
     }
 
@@ -545,6 +651,13 @@ class GuideController(
     private fun startRecording() {
         // A final clip or a spoken question may still be playing: the microphone must not record it.
         if (tracker.isCurrent(currentClip)) stopAudio()
+        // Feature B: the new-task sheet is still open and the person has chosen in it.
+        val choice = carried
+        carried = null
+        if (choice != null && sheetOpen) {
+            if (choice == Carried.SPEAK) onTapToSpeak() else refreshBubble()
+            return
+        }
         // Spec 14.1: with typing allowed, the sheet comes first and offers "Tap to speak" and "Type".
         if (typedRequests()) {
             openSheet()
@@ -567,6 +680,7 @@ class GuideController(
             onCapReached = { if (isCurrentRecording(number)) dispatch(SessionEvent.BubbleTapped) },
             onBlocked = { if (isCurrentRecording(number)) onSilenced() },
             onFailed = { if (isCurrentRecording(number)) onCaptureFailed() },
+            onEndOfSpeech = { if (isCurrentRecording(number)) onEndOfSpeech(it) },
         )
         recorderBusy = result == StartResult.RECORDING
         return result
@@ -574,6 +688,18 @@ class GuideController(
 
     private fun isCurrentRecording(number: Long) =
         number == recording && recorderBusy && state.phase == Phase.LISTENING
+
+    /**
+     * Feature A: the end of speech, or the cap, is exactly Done (the sheet closes and the recording goes
+     * to transcription). No speech at all is the not-heard turn the backend would give for it, kept on
+     * the phone: the recording is dropped, nothing is sent, and the person is asked to say it again.
+     */
+    private fun onEndOfSpeech(verdict: EndOfSpeech) {
+        when (verdict) {
+            EndOfSpeech.SPEECH_ENDED, EndOfSpeech.LISTEN_LIMIT -> dispatch(SessionEvent.BubbleTapped)
+            EndOfSpeech.NO_SPEECH -> endTurn { it.tryAgain }
+        }
+    }
 
     private fun onSilenced() {
         recorderBusy = false
@@ -593,15 +719,21 @@ class GuideController(
         stopThen(::showMicrophoneProblem)
     }
 
-    private fun openSheet() {
+    private fun openSheet(newTask: Boolean = false) {
         val number = ++sheetNumber
         val typing = typedRequests()
         sheetOpen = true
         sheetShown = false
+        sheetForNewTask = newTask
         sheetTimeout = schedule(SHEET_SHOW_TIMEOUT_MS) {
             if (isOpenSheet(number) && !sheetShown) {
-                // A sheet that also offers "Type" never appeared: not the microphone's fault (follow-up 3).
-                if (typing) {
+                if (sheetForNewTask) {
+                    // Feature B: the new-task sheet never appeared, so nothing was chosen: the task goes on.
+                    sheetForNewTask = false
+                    closeSheet()
+                    deliverParked()
+                } else if (typing) {
+                    // A sheet that also offers "Type" never appeared: not the microphone's fault (follow-up 3).
                     closeSheet()
                     endTurn { it.boxDidNotOpen }
                 } else {
@@ -616,19 +748,36 @@ class GuideController(
                     sheetTimeout?.cancel()
                 }
             },
-            onTapToSpeak = { if (isOpenSheet(number)) onTapToSpeak() },
-            onDone = { if (isOpenSheet(number)) dispatch(SessionEvent.BubbleTapped) },
+            onTapToSpeak = {
+                if (isOpenSheet(number)) {
+                    if (sheetForNewTask) startOver(Carried.SPEAK) else onTapToSpeak()
+                }
+            },
+            onDone = { if (isOpenSheet(number) && !sheetForNewTask) dispatch(SessionEvent.BubbleTapped) },
             onCancel = {
                 if (isOpenSheet(number)) {
                     sheetOpen = false
-                    dispatch(SessionEvent.StopRequested)
-                    enqueue(::clearCaption) // owner rule: Cancel is a final end, as Stop is
+                    sheetTimeout?.cancel()
+                    if (sheetForNewTask) {
+                        sheetForNewTask = false // Feature B: "Keep going": the task goes on unchanged
+                        deliverParked() // I-1: a step that came meanwhile shows now
+                    } else {
+                        dispatch(SessionEvent.StopRequested)
+                        enqueue(::clearCaption) // owner rule: Cancel is a final end, as Stop is
+                    }
                 }
             },
             typingAllowed = typing,
-            onTyped = { if (isOpenSheet(number)) onTyped(it) },
+            onTyped = {
+                if (isOpenSheet(number)) {
+                    if (sheetForNewTask) startOver(Carried.TYPE)
+                    onTyped(it)
+                }
+            },
             language = language(),
             onSheetTop = { top -> if (isOpenSheet(number)) overlay.keepBubbleOffSheet(top) },
+            newTask = newTask,
+            onChooseType = { if (isOpenSheet(number) && sheetForNewTask) startOver(Carried.TYPE) },
         )
     }
 
@@ -666,6 +815,7 @@ class GuideController(
     private fun closeSheet() {
         sheetTimeout?.cancel()
         sheetTimeout = null
+        sheetForNewTask = false
         if (!sheetOpen) return
         sheetOpen = false
         sheet.close()
@@ -833,6 +983,8 @@ class GuideController(
         if (!confirmedThisSession) {
             confirmedThisSession = true
             onActiveChanged(true)
+            // Feature B: from the confirmed goal until the task ends, the caption offers Stop.
+            overlay.showStopButton(taskText().stop, ::onStopButton)
         }
         refreshBubble()
         if (stepId == null || stepId != state.pendingStepId) {
@@ -857,6 +1009,12 @@ class GuideController(
         if (!confirmedThisSession) {
             // Never reached: every step request follows the session's first "Yes". The screen stays unread.
             dispatch(SessionEvent.RequestFailed(stepId))
+            return
+        }
+        if (sheetForNewTask) {
+            // I-1: the new-task sheet is in front. It is not read, gets no caption, and its time does not
+            // count towards giving up; the request goes once the person keeps going.
+            schedule(BLOCKED_RECHECK_MS) { sendStep(stepId, lastStep) }
             return
         }
         // Ruling X1: a protected window is never sent, not even as an empty read. The request is held.
@@ -931,7 +1089,34 @@ class GuideController(
         }
     }
 
+    /**
+     * I-1: "Keep going", or a new-task sheet that never showed. A step result held while the sheet was
+     * open is taken now, once NativeGuide's own sheet has left the screen, so the step's baseline read
+     * sees the app and not the sheet. The sheet takes a moment to close; after [PARKED_WAIT_MS] the
+     * result is taken anyway, and the usual rules for a blocked read apply.
+     */
+    private fun deliverParked(since: Long = clock()) {
+        val (request, result) = parked ?: return
+        if (ownWindowInFront() && clock() - since < PARKED_WAIT_MS) {
+            schedule(SETTLE_QUIET_MS) { deliverParked(since) }
+            return
+        }
+        parked = null
+        if (state.pendingStepId == request.stepId) onStepResult(request, result)
+    }
+
+    /** The content-free probe: NativeGuide's own window (its sheet, say) is the active one. */
+    private fun ownWindowInFront(): Boolean = when (val probe = screen.activeWindow()) {
+        is WindowProbe.App -> probe.packageName == ownPackage
+        is WindowProbe.Protected -> probe.kind == BlockKind.OWN_APP
+    }
+
     private fun onStepResult(request: StepRequest, result: ApiResult<StepResponse>) {
+        if (sheetForNewTask) {
+            // I-1: the person is choosing in the new-task sheet, which every read would see.
+            parked = request to result
+            return
+        }
         val stepId = request.stepId
         val goal = request.confirmedGoal
         when (result) {
@@ -1214,6 +1399,8 @@ class GuideController(
 
     private fun labels(): ConfirmationLabels = ConfirmationText.forLanguage(language())
 
+    private fun taskText(): TaskControlLabels = TaskControlText.forLanguage(language())
+
     /** Ends the session, then shows a goal-confirmation outcome in the session language (P3-L). */
     private fun endTurn(message: (ConfirmationLabels) -> String) {
         val text = message(labels())
@@ -1263,6 +1450,9 @@ class GuideController(
 
         /** How long a step request is held while a protected window covers the screen, before it gives up. */
         const val BLOCKED_SEND_LIMIT_MS = 30_000L
+
+        /** I-1: the longest a held step waits, after "Keep going", for NativeGuide's own sheet to leave the screen. */
+        const val PARKED_WAIT_MS = 2_000L
         const val MAX_SESSION_RECREATIONS_PER_STEP = 1
         const val SHEET_SHOW_TIMEOUT_MS = 1_000L
 

@@ -80,6 +80,52 @@ class ListenSheetTypingTest {
         ListenSheetBridge.close()
     }
 
+    /**
+     * Feature B: the sheet opened during a task asks "Start a new task?" and offers "Keep going" in
+     * place of Cancel, until the person chooses Speak or Type; from then on it is an ordinary sheet.
+     */
+    @Test
+    fun theNewTaskSheetAsksAndKeepsGoingUntilAChoice() {
+        val labels = SheetText.forLanguage(app.nativeguide.core.contract.Language.EN)
+        for (typingAllowed in listOf(false, true)) {
+            val start = ListenSheetLayout.controls(typingAllowed, listening = false, typing = false)
+            assertEquals(labels.newTaskTitle, ListenSheetLayout.title(labels, start, newTask = true))
+            assertEquals(labels.keepGoing, ListenSheetLayout.cancelLabel(labels, newTask = true, listening = false, typing = false))
+            assertTrue(SheetControl.SPEAK in start, "the same Tap to speak as now")
+            assertEquals(typingAllowed, SheetControl.TYPE in start, "Type only where typing is allowed")
+        }
+        val listening = ListenSheetLayout.controls(typingAllowed = true, listening = true, typing = false)
+        assertEquals(labels.title, ListenSheetLayout.title(labels, listening, newTask = true))
+        assertEquals(labels.cancel, ListenSheetLayout.cancelLabel(labels, newTask = true, listening = true, typing = false))
+        val typing = ListenSheetLayout.controls(typingAllowed = true, listening = false, typing = true)
+        assertEquals(labels.titleTyping, ListenSheetLayout.title(labels, typing, newTask = true))
+        assertEquals(labels.cancel, ListenSheetLayout.cancelLabel(labels, newTask = true, listening = false, typing = true))
+        // An ordinary sheet is as before.
+        val plain = ListenSheetLayout.controls(typingAllowed = false, listening = false, typing = false)
+        assertEquals(labels.title, ListenSheetLayout.title(labels, plain, newTask = false))
+        assertEquals(labels.cancel, ListenSheetLayout.cancelLabel(labels, newTask = false, listening = false, typing = false))
+    }
+
+    /** Feature B: the bridge carries the new-task flag, and hands the "Type" choice over while the sheet stays open. */
+    @Test
+    fun theBridgeCarriesTheNewTaskModeAndTheTypeChoice() {
+        var chosen = 0
+        val gen = ListenSheetBridge.open(
+            ListenSheetBridge.Callbacks({}, {}, {}, {}, typingAllowed = true, newTask = true, onChooseType = { chosen++ }),
+        )
+        assertTrue(ListenSheetBridge.newTask(gen))
+        assertFalse(ListenSheetBridge.newTask(gen + 1))
+        ListenSheetBridge.chooseType(gen + 1) // another sheet's activity reaches nothing
+        assertEquals(0, chosen)
+        ListenSheetBridge.chooseType(gen)
+        assertEquals(1, chosen)
+        assertTrue(ListenSheetBridge.isOpen, "choosing Type keeps the sheet open")
+        ListenSheetBridge.close()
+        ListenSheetBridge.chooseType(gen)
+        assertEquals(1, chosen)
+        assertFalse(ListenSheetBridge.newTask(gen))
+    }
+
     /** Item 6: the open sheet's top edge goes to the controller, which keeps the bubble off the sheet. */
     @Test
     fun theBridgeReportsTheOpenSheetsTopOnly() {

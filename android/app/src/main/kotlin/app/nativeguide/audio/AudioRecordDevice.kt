@@ -27,6 +27,9 @@ class AudioRecordDevice(private val audioRecord: AudioRecord) : CaptureDevice {
 
     override fun silenced(): Boolean? = audioRecord.activeRecordingConfiguration?.isClientSilenced
 
+    /** The rate the recorder really runs at (Feature A times listening by it). */
+    override val sampleRate: Int get() = audioRecord.sampleRate
+
     override fun registerConfigCallback(onChanged: () -> Unit) {
         val cb = object : AudioManager.AudioRecordingCallback() {
             override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {

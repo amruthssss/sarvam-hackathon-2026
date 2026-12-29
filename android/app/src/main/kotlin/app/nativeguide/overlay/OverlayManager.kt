@@ -5,6 +5,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
@@ -13,10 +16,16 @@ import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.WindowManager.LayoutParams.MATCH_PARENT
 import android.view.WindowManager.LayoutParams.WRAP_CONTENT
+import android.widget.TextView
+import android.widget.Toast
+import androidx.compose.ui.graphics.toArgb
 import app.nativeguide.R
 import app.nativeguide.core.contract.Bounds
 import app.nativeguide.core.screen.WindowKind
 import app.nativeguide.screen.WindowKinds
+import app.nativeguide.ui.theme.OnPrimary
+import app.nativeguide.ui.theme.Red700
+import app.nativeguide.ui.theme.Slate700
 import kotlin.math.roundToInt
 
 /** Everything the controller draws over other apps. All calls are made on the main thread. */
@@ -50,6 +59,14 @@ interface OverlayPort {
      * above it, or hides when there is no room; null when the sheet has gone.
      */
     fun keepBubbleOffSheet(sheetTopPx: Int?)
+    /**
+     * Feature B: while a task is in hand, every caption carries a Stop button with [label]; [onStop]
+     * runs on a tap. Left out of a caption where it would lie near the highlighted target.
+     */
+    fun showStopButton(label: String, onStop: () -> Unit)
+    fun clearStopButton()
+    /** A short notice that goes by itself (Feature G: the bubble was hidden). */
+    fun showNotice(text: String)
     fun removeAll()
 }
 
@@ -58,11 +75,15 @@ internal fun Context.dp(value: Int): Int = (value * resources.displayMetrics.den
 internal fun Context.sp(value: Float): Float =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
 
-/** [OverlayPort] on accessibility overlay windows. [onTap] and [onLongPress] come from the bubble. */
+/**
+ * [OverlayPort] on accessibility overlay windows. [onTap] and [onLongPress] come from the bubble;
+ * [onDragClose] runs when the person drags the bubble onto the close target and lets go (Feature G).
+ */
 class OverlayManager(
     private val service: AccessibilityService,
     private val onTap: () -> Unit,
     private val onLongPress: () -> Unit,
+    private val onDragClose: () -> Unit = {},
 ) : OverlayPort, TypeCardPort {
     private val windows: WindowManager = service.getSystemService(WindowManager::class.java)
 
@@ -112,7 +133,36 @@ class OverlayManager(
     )
     private val replayParams = service.dp(REPLAY_BUTTON_DP).let { params(it, it, LayoutParams.FLAG_NOT_FOCUSABLE) }
 
+    /** Feature B: the caption's Stop button, in its own small window like the replay button. */
+    private var stop: View? = null
+    private var stopAction: (() -> Unit)? = null
+    private var stopLabel: String? = null
+    private val stopParams = params(WRAP_CONTENT, WRAP_CONTENT, LayoutParams.FLAG_NOT_FOCUSABLE)
+
+    /** Feature G: the close target shown while the bubble is dragged, and whether the bubble is hidden. */
+    private var closeTarget: View? = null
+    private val closeParams = service.dp(CloseTarget.SIZE_DP).let {
+        params(it, it, LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE)
+    }
+    private val visibility = BubbleVisibility()
+
+    /** The bubble's latest state while it is hidden, shown when it comes back. */
+    private var hiddenState = BubbleState.IDLE
+
+    /** Where the bubble was before the drag that hid it: it comes back there. */
+    private var preDragOnRight = true
+    private var preDragY = 0
+
+    /** The bubble's centre on screen at the drag's start, so the target can light up under it. */
+    private var dragCentreX = 0
+    private var dragCentreY = 0
+
     override fun showBubble(state: BubbleState) {
+        if (visibility.hidden) {
+            // Feature G: the person hid it; it comes back with this state when they open NativeGuide.
+            hiddenState = state
+            return
+        }
         val existing = bubble
         if (existing != null) {
             existing.state = state
@@ -140,7 +190,7 @@ class OverlayManager(
         view.replayRoom = onReplay != null
         view.show(text, prominent)
         // Placed on every message: a longer one may now reach the highlighted target.
-        placeCaption(view)
+        placeCaptionAndStop(view)
         if (existing == null) {
             windows.addView(view, captionParams)
             caption = view
@@ -148,10 +198,14 @@ class OverlayManager(
             windows.updateViewLayout(view, captionParams)
         }
         showReplay(onReplay, replayLabel)
+        layoutStop()
+        stepAsideForSheet()
     }
 
     override fun clearInstruction() {
         showReplay(null, null)
+        remove(stop)
+        stop = null
         remove(caption)
         caption = null
     }
@@ -173,9 +227,11 @@ class OverlayManager(
         // Windows of one type stack in the order added: keep the controls above the dim.
         raise(caption, captionParams)
         raise(replay, replayParams)
+        raise(stop, stopParams)
         raise(card, cardParams())
         raise(typeCard, typeCardParams)
         raise(bubble, bubbleParams)
+        stepAsideForSheet()
     }
 
     override fun clearHighlight() {
@@ -260,6 +316,7 @@ class OverlayManager(
             showOrHide(it)
         }
         raise(bubble, bubbleParams)
+        stepAsideForSheet()
     }
 
     override fun showVoiceMessage(text: String) = showInstruction(text, prominent = true)
@@ -268,13 +325,73 @@ class OverlayManager(
         if (sheetTopPx == sheetTop) return
         sheetTop = sheetTopPx
         relayoutBubble()
+        stepAsideForSheet()
+    }
+
+    /**
+     * Feature B on a phone: the request sheet is an activity, so every overlay window lies above it.
+     * While it shows ("Start a new task?" during a task, say), the dim, the step's caption with its
+     * replay and Stop buttons, and the typing card step aside, hidden and taking no touch, so the
+     * sheet's own buttons ("Keep going" among them) can be seen and reached. They come back as they
+     * were when it goes. The bubble keeps off the sheet as before (item 6).
+     */
+    private fun stepAsideForSheet() {
+        val aside = sheetTop != null
+        val shown = if (aside) View.INVISIBLE else View.VISIBLE
+        spotlight?.visibility = shown
+        caption?.visibility = shown
+        setAside(replay, replayParams, aside)
+        setAside(stop, stopParams, aside)
+        setAside(typeCard, typeCardParams, aside)
+    }
+
+    /** [params] stay untouchable while aside, so a button added meanwhile takes no touch either. */
+    private fun setAside(view: View?, params: LayoutParams, aside: Boolean) {
+        val untouchable = LayoutParams.FLAG_NOT_TOUCHABLE
+        val flags = if (aside) params.flags or untouchable else params.flags and untouchable.inv()
+        val changed = flags != params.flags
+        params.flags = flags
+        if (view == null) return
+        view.visibility = if (aside) View.INVISIBLE else View.VISIBLE
+        if (changed) windows.updateViewLayout(view, params)
+    }
+
+    override fun showStopButton(label: String, onStop: () -> Unit) {
+        remove(stop)
+        stop = null
+        stopAction = onStop
+        stopLabel = label
+        if (caption != null) repositionCaption()
+    }
+
+    override fun clearStopButton() {
+        val had = stopAction != null
+        stopAction = null
+        stopLabel = null
+        remove(stop)
+        stop = null
+        if (had && caption != null) repositionCaption()
+    }
+
+    override fun showNotice(text: String) {
+        Toast.makeText(service, text, Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * Feature G: the person opened NativeGuide, so a bubble they hid comes back, in its latest state,
+     * where it was before they dragged it away. Nothing happens when it was not hidden.
+     */
+    fun restoreBubble() {
+        if (visibility.onOwnAppOpened()) showBubble(hiddenState)
     }
 
     override fun removeAll() {
         clearHighlight()
+        clearStopButton()
         clearInstruction()
         clearGoalConfirmation()
         removeTypeCard()
+        removeCloseTarget()
         sheetTop = null
         dragging = false
         remove(bubble)
@@ -297,6 +414,10 @@ class OverlayManager(
         val view = bubble ?: return
         val location = IntArray(2)
         view.getLocationOnScreen(location)
+        preDragOnRight = bubbleOnRight
+        preDragY = bubbleY
+        dragCentreX = location[0] + view.width / 2
+        dragCentreY = location[1] + view.height / 2
         dragStartX = location[0]
         // From where it shows, which is aside while a card or the sheet is up (item 6).
         dragStartY = bubbleParams.y
@@ -304,6 +425,7 @@ class OverlayManager(
         dragging = true
         bubbleOnRight = false
         bubbleX = dragStartX
+        showCloseTarget()
     }
 
     private fun drag(dx: Int, dy: Int) {
@@ -313,10 +435,32 @@ class OverlayManager(
         bubbleY = (dragStartY + dy).coerceIn(0, (metrics.heightPixels - view.height).coerceAtLeast(0))
         placeBubble()
         windows.updateViewLayout(view, bubbleParams)
+        // The target lights up while letting go would hide the bubble.
+        val target = closeTargetBounds()
+        closeTarget?.isActivated = target != null &&
+            CloseTarget.isOver(target, dragCentreX + dx, dragCentreY + dy, service.dp(CloseTarget.SLOP_DP))
     }
 
-    private fun release() {
+    /**
+     * The drag ended with the bubble's centre at ([centreX], [centreY]) on screen. Let go over the
+     * close target, the bubble hides and [onDragClose] runs (Feature G); anywhere else, or when the
+     * system cancelled the touch, it snaps to an edge as before.
+     */
+    private fun release(centreX: Int, centreY: Int, cancelled: Boolean) {
         val view = bubble ?: return
+        val target = closeTargetBounds()
+        removeCloseTarget()
+        if (!cancelled && target != null && visibility.release(target, centreX, centreY, service.dp(CloseTarget.SLOP_DP))) {
+            hiddenState = view.state
+            bubbleOnRight = preDragOnRight
+            bubbleY = preDragY
+            bubbleX = 0
+            dragging = false
+            remove(view)
+            bubble = null
+            onDragClose()
+            return
+        }
         val screenWidth = service.resources.displayMetrics.widthPixels
         bubbleOnRight = EdgeSnap.snapX(bubbleX + view.width / 2, screenWidth, view.width) != 0
         bubbleX = 0
@@ -325,6 +469,38 @@ class OverlayManager(
         showOrHide(view)
         windows.updateViewLayout(view, bubbleParams)
         repositionCaption()
+    }
+
+    /** Feature G: the round close target at the bottom centre, above the navigation bar; it takes no touch. */
+    private fun showCloseTarget() {
+        if (closeTarget != null) return
+        closeParams.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        closeParams.y = service.dp(CloseTarget.MARGIN_DP)
+        val view = service.closeTargetView()
+        windows.addView(view, closeParams)
+        closeTarget = view
+    }
+
+    private fun removeCloseTarget() {
+        remove(closeTarget)
+        closeTarget = null
+    }
+
+    /** The close target on screen: where it was laid out, else where it is placed; null when not shown. */
+    private fun closeTargetBounds(): Bounds? {
+        val view = closeTarget ?: return null
+        if (view.isLaidOut && view.width > 0) {
+            val location = IntArray(2)
+            view.getLocationOnScreen(location)
+            return Bounds(location[0], location[1], location[0] + view.width, location[1] + view.height)
+        }
+        val metrics = service.resources.displayMetrics
+        return CloseTarget.bounds(
+            metrics.widthPixels,
+            metrics.heightPixels,
+            service.dp(CloseTarget.SIZE_DP),
+            service.dp(CloseTarget.MARGIN_DP),
+        )
     }
 
     // Anchored to the snapped edge, so a bubble that grows for its label stays on screen.
@@ -412,9 +588,74 @@ class OverlayManager(
 
     private fun repositionCaption() {
         val view = caption ?: return
-        placeCaption(view)
+        placeCaptionAndStop(view)
         windows.updateViewLayout(view, captionParams)
         layoutReplay(view)
+        layoutStop()
+        stepAsideForSheet()
+    }
+
+    /**
+     * Feature B: places the caption with room for the Stop button while a task is in hand, and the
+     * button in [stopParams]. Where the button would lie near the highlighted target, the caption is
+     * placed again without the room and shows no button.
+     */
+    private fun placeCaptionAndStop(view: CaptionView) {
+        view.stopRoom = stopAction != null
+        placeCaption(view)
+        if (view.stopRoom && !placeStop(view)) {
+            view.stopRoom = false
+            placeCaption(view)
+        }
+    }
+
+    /** Adds, moves or removes the Stop button as the caption and the target move. */
+    private fun layoutStop() {
+        val view = caption
+        val action = stopAction
+        if (view == null || action == null || !view.stopRoom) {
+            remove(stop)
+            stop = null
+            return
+        }
+        val button = stop
+        if (button == null) {
+            stop = service.stopButton(stopLabel.orEmpty(), action).also { windows.addView(it, stopParams) }
+        } else {
+            windows.updateViewLayout(button, stopParams)
+        }
+    }
+
+    /**
+     * Sets [stopParams] in the caption's bottom band, lined up with its words, where [StopPlacement]
+     * finds it clear of the highlighted target, its ring and its scroll arrow. False when it is not.
+     */
+    @SuppressLint("RtlHardcoded")
+    private fun placeStop(view: CaptionView): Boolean {
+        val metrics = service.resources.displayMetrics
+        val label = stopLabel.orEmpty()
+        val probe = service.stopButton(label) {}
+        val any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        probe.measure(any, any)
+        val atTop = (captionParams.gravity and Gravity.VERTICAL_GRAVITY_MASK) == Gravity.TOP
+        val origin = frameTop()
+        val left = (metrics.widthPixels - captionParams.width) / 2
+        val top = if (atTop) origin + captionParams.y else metrics.heightPixels - captionParams.y - view.measuredHeight
+        val bottom = top + view.measuredHeight.coerceAtLeast(1)
+        val spot = StopPlacement.spot(
+            caption = Bounds(left, top, left + captionParams.width, bottom),
+            target = highlighted,
+            clearancePx = service.dp(SPOTLIGHT_MARGIN_DP + SPOTLIGHT_RING_DP),
+            widthPx = probe.measuredWidth,
+            heightPx = probe.measuredHeight.coerceAtLeast(service.dp(STOP_BUTTON_DP)),
+            startInsetPx = service.dp(CAPTION_TEXT_START_DP),
+            bottomInsetPx = service.dp(STOP_INSET_DP),
+            slackPx = if (atTop) 0 else service.dp(REPLAY_FRAME_SLACK_DP),
+        ) ?: return false
+        stopParams.gravity = (if (atTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.LEFT
+        stopParams.x = spot.left
+        stopParams.y = if (atTop) spot.top - origin else captionParams.y + (bottom - spot.bottom)
+        return true
     }
 
     private fun showReplay(onReplay: (() -> Unit)?, label: String?) {
@@ -504,6 +745,31 @@ class OverlayManager(
         view.getLocationOnScreen(location)
         // Where the bubble shows, which is aside from bubbleY while a card or the sheet is up (item 6).
         return (location[1] - bubbleParams.y).coerceAtLeast(0)
+    }
+
+    /** Feature G: a round target with a cross; it turns red while the bubble is over it ([View.isActivated]). */
+    private fun Context.closeTargetView(): View = TextView(this).apply {
+        text = "\u2715"
+        gravity = Gravity.CENTER
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(OnPrimary.toArgb())
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        val idle = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Slate700.toArgb())
+            setStroke(dp(2), OnPrimary.toArgb())
+        }
+        val hot = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Red700.toArgb())
+            setStroke(dp(3), OnPrimary.toArgb())
+        }
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_activated), hot)
+            addState(intArrayOf(), idle)
+        }
+        elevation = dp(4).toFloat()
     }
 
     private fun cardParams(): LayoutParams =

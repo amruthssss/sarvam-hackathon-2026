@@ -18,11 +18,13 @@ class SheetTextTest {
         type = "Type",
         hint = "What do you want to do?",
         send = "Send",
+        newTaskTitle = "Start a new task?",
+        keepGoing = "Keep going",
     )
 
     private fun fields(labels: SheetLabels) = listOf(
         labels.title, labels.titleTyping, labels.tapToSpeak, labels.listening, labels.done,
-        labels.cancel, labels.type, labels.hint, labels.send,
+        labels.cancel, labels.type, labels.hint, labels.send, labels.newTaskTitle, labels.keepGoing,
     )
 
     @Test

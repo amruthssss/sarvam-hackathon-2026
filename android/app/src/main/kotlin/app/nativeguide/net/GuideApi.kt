@@ -46,7 +46,8 @@ enum class ApiError(val wire: String, val message: String) {
 
 /** What `POST /v1/key/check` found, or why it could not tell, with the line shown in the app. */
 enum class KeyCheckStatus(val message: String) {
-    OK("Your key works."),
+    // v2-D: the NativeGuide server and Sarvam accepted the key, which is kept encrypted on the phone.
+    OK("Tested and encrypted"),
     KEY_INVALID("Sarvam did not accept this key. Please check it and save it again."),
     NO_CREDITS("This key has no credits left. Please add credits in your Sarvam account."),
     UNAVAILABLE("Sarvam could not check the key just now. Please try again in a minute."),

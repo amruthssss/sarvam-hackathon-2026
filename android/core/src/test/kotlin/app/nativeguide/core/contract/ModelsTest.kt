@@ -88,6 +88,30 @@ class ModelsTest {
         assertFalse("confirmed_goal" in json, json)
     }
 
+    /** v2-C: the optional app names. Left out when there are none, so an older server sees no new field. */
+    @Test
+    fun stepRequestCarriesInstalledAppsOnlyWhenSet() {
+        fun keys(request: StepRequest) =
+            ContractJson.parseToJsonElement(ContractJson.encodeToString(StepRequest.serializer(), request)).jsonObject
+
+        val plain = StepRequest("s-1", "s1", Language.EN, screen)
+        assertNull(plain.installedApps)
+        assertFalse("installed_apps" in keys(plain), keys(plain).toString())
+        assertEquals(setOf("session_id", "step_id", "language", "screen"), keys(plain).keys)
+
+        val apps = listOf("Chrome", "Ola", "\u0CAE\u0CC6\u0CB8\u0CC7\u0C9C\u0CCD")
+        val withApps = plain.copy(installedApps = apps)
+        assertEquals(
+            ContractJson.parseToJsonElement("""["Chrome","Ola","\u0CAE\u0CC6\u0CB8\u0CC7\u0C9C\u0CCD"]"""),
+            keys(withApps)["installed_apps"],
+        )
+        assertRoundTrip(withApps)
+
+        // A request without the field (every contract example) still decodes, with no apps.
+        assertNull(decode<StepRequest>(example("step-request.json")).installedApps)
+        assertEquals(apps, decode<StepRequest>(ContractJson.encodeToString(StepRequest.serializer(), withApps)).installedApps)
+    }
+
     @Test
     fun transcribeAndSessionRequestsCarryOnlyTheirFields() {
         fun keys(json: String) = ContractJson.parseToJsonElement(json).jsonObject.keys

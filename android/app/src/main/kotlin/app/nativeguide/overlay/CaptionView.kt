@@ -20,6 +20,8 @@ import app.nativeguide.ui.theme.Amber500
 import app.nativeguide.ui.theme.Card
 import app.nativeguide.ui.theme.Outline
 import app.nativeguide.ui.theme.PrimaryContainer
+import app.nativeguide.ui.theme.Red100
+import app.nativeguide.ui.theme.Red700
 import app.nativeguide.ui.theme.Slate900
 import app.nativeguide.ui.theme.Teal700
 import app.nativeguide.ui.theme.Teal900
@@ -38,6 +40,13 @@ internal const val REPLAY_INSET_DP = 8
 
 /** How far a bottom-anchored caption may really sit from where it is estimated: the system bars. */
 internal const val REPLAY_FRAME_SLACK_DP = 48
+
+/** Feature B: the Stop button's height (a 48 dp touch target), and its gap from the caption's bottom. */
+internal const val STOP_BUTTON_DP = 48
+internal const val STOP_INSET_DP = 12
+
+/** Where the caption's words start, after the accent bar: the Stop button lines up with them. */
+internal const val CAPTION_TEXT_START_DP = ACCENT_INSET_DP + ACCENT_WIDTH_DP + PADDING_DP
 
 /** A white card with an amber accent bar holding one instruction or message. */
 @SuppressLint("ViewConstructor", "AppCompatCustomView")
@@ -59,10 +68,22 @@ internal class CaptionView(context: Context) : TextView(context) {
     var replayRoom: Boolean = false
         set(value) {
             field = value
-            val padding = context.dp(PADDING_DP)
-            val end = if (value) padding + context.dp(REPLAY_BUTTON_DP + REPLAY_INSET_DP) else padding
-            setPadding(paddingLeft, padding, end, padding)
+            applyRoom()
         }
+
+    /** Feature B: leaves room along the bottom for the Stop button, which lies over the caption there. */
+    var stopRoom: Boolean = false
+        set(value) {
+            field = value
+            applyRoom()
+        }
+
+    private fun applyRoom() {
+        val padding = context.dp(PADDING_DP)
+        val end = if (replayRoom) padding + context.dp(REPLAY_BUTTON_DP + REPLAY_INSET_DP) else padding
+        val bottom = if (stopRoom) context.dp(STOP_BUTTON_DP + STOP_INSET_DP + 8) else padding
+        setPadding(paddingLeft, padding, end, bottom)
+    }
 
     fun show(message: String, prominent: Boolean) {
         text = styled(message)
@@ -114,6 +135,32 @@ internal fun Context.replayButton(onReplay: () -> Unit, label: String): TextView
     isClickable = true
     isFocusable = true
     setOnClickListener { onReplay() }
+}
+
+/**
+ * Feature B: the caption's Stop button, a pill at least [STOP_BUTTON_DP] tall with [label] in the
+ * session language. It stops the task in hand; nothing is tapped in the app below.
+ */
+internal fun Context.stopButton(label: String, onStop: () -> Unit): TextView = TextView(this).apply {
+    text = label
+    contentDescription = label
+    gravity = Gravity.CENTER
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+    typeface = Typeface.DEFAULT_BOLD
+    setTextColor(Red700.toArgb())
+    minHeight = dp(STOP_BUTTON_DP)
+    minimumHeight = dp(STOP_BUTTON_DP)
+    minWidth = dp(96)
+    minimumWidth = dp(96)
+    setPadding(dp(20), 0, dp(20), 0)
+    background = GradientDrawable().apply {
+        setColor(Red100.toArgb())
+        cornerRadius = dp(STOP_BUTTON_DP / 2).toFloat()
+        setStroke(dp(2), Red700.toArgb())
+    }
+    isClickable = true
+    isFocusable = true
+    setOnClickListener { onStop() }
 }
 
 /** The shared solid white card with a thin outline. */

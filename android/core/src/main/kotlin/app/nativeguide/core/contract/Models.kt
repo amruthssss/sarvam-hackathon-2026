@@ -167,6 +167,11 @@ data class StepRequest(
     val screen: ScreenSnapshot,
     @SerialName("last_step") val lastStep: LastStep? = null,
     @SerialName("confirmed_goal") val confirmedGoal: ConfirmedGoal? = null,
+    /**
+     * v2-C: the names of the apps on the phone, only after the person turned on "Your apps"; banking and
+     * payment apps are never in it. Null (and so left out of the JSON) when there are none. Never logged.
+     */
+    @SerialName("installed_apps") val installedApps: List<String>? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)

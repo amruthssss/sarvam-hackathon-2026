@@ -1,5 +1,6 @@
 package app.nativeguide.audio
 
+import app.nativeguide.core.audio.EndOfSpeechDetector
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -166,5 +167,55 @@ class CaptureLoopTest {
         assertEquals(LoopEvent.CONTINUE, loop.step(), "no poll is due 100 bytes after a poll")
         assertEquals(2, source.polls.size)
         assertEquals(LoopEvent.SILENCED, loop.configChanged())
+    }
+
+    // ---- Feature A: the end of speech, heard on the reader thread ----------------------------------
+
+    private fun listeningLoop(source: FakePcmSource, buffer: PcmBuffer) =
+        CaptureLoop(source, buffer, chunkBytes = chunk, pollEveryBytes = poll, detector = EndOfSpeechDetector(16_000))
+
+    /** Steps through the whole script, past events that do not end the loop; stops at one that does. */
+    private fun runAll(loop: CaptureLoop, source: FakePcmSource): List<LoopEvent> {
+        val terminal = setOf(LoopEvent.CAP_REACHED, LoopEvent.SILENCED, LoopEvent.SOURCE_ERROR, LoopEvent.ENDED)
+        val events = mutableListOf(loop.checkAtStart())
+        while (source.queue.isNotEmpty() && events.last() !in terminal) events += loop.step()
+        return events
+    }
+
+    /** The verdict is reported once, and the loop records on: listening ends through the controller. */
+    @Test
+    fun theEndOfSpeechIsReportedOnceAndTheAudioIsKept() {
+        val input = zeros(BYTES_PER_SECOND / 2) + samples(BYTES_PER_SECOND, amplitude = 8_000) + zeros(3 * BYTES_PER_SECOND)
+        val source = FakePcmSource(input.chunked(chunk))
+        val buffer = PcmBuffer()
+        val events = runAll(listeningLoop(source, buffer), source)
+        assertEquals(1, events.count { it == LoopEvent.SPEECH_ENDED })
+        assertTrue(events.none { it == LoopEvent.NO_SPEECH || it == LoopEvent.LISTEN_LIMIT || it == LoopEvent.ENDED })
+        assertArrayEquals(input, buffer.toByteArray())
+    }
+
+    @Test
+    fun silenceIsReportedAsNoSpeech() {
+        val input = zeros(9 * BYTES_PER_SECOND)
+        val source = FakePcmSource(input.chunked(chunk))
+        val events = runAll(listeningLoop(source, PcmBuffer()), source)
+        assertEquals(listOf(LoopEvent.NO_SPEECH), events.filter { it != LoopEvent.CONTINUE })
+    }
+
+    /** The system's silencing signal still wins: a silenced recording ends as before. */
+    @Test
+    fun silencingStillEndsTheLoop() {
+        val source = FakePcmSource(zeros(9 * BYTES_PER_SECOND).chunked(chunk), silencedAt = { it >= 2 * BYTES_PER_SECOND })
+        val events = runAll(listeningLoop(source, PcmBuffer()), source)
+        assertTrue(LoopEvent.SILENCED in events)
+        assertTrue(LoopEvent.NO_SPEECH !in events)
+    }
+
+    /** Without a detector, as in every earlier test, the loop never ends listening by itself. */
+    @Test
+    fun withoutADetectorNothingEndsListening() {
+        val source = FakePcmSource(zeros(10 * BYTES_PER_SECOND).chunked(chunk))
+        val events = runAll(loop(source), source)
+        assertTrue(events.all { it == LoopEvent.CONTINUE })
     }
 }

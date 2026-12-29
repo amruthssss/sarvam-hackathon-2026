@@ -860,7 +860,7 @@ class GuideControllerTest {
         }
         rig.confirm()
         rig.background.flush()
-        assertEquals(1, rig.player.plays.size)
+        assertTrue(rig.player.plays.isEmpty()) // Feature E: the automatic retry says nothing
         rig.stop()
         assertTrue(rig.player.stops >= 1)
         assertEquals(0, rig.scheduler.pendingCount)
@@ -2021,15 +2021,23 @@ class GuideControllerTest {
     )
 
     /**
-     * The answer's ring goes once its element moves, also on the same screen (a scroll): it would point
-     * elsewhere. m-1: the caption that quotes the answer stays, now on the short read time.
+     * Feature I: the answer's ring follows its element on the same page (a scroll, an ad sliding in):
+     * its words did not change, so the ring goes where the element is now. Once the element is gone
+     * the ring goes, as it would point elsewhere; m-1: the caption that quotes the answer stays, now
+     * on the short read time.
      */
     @Test
-    fun theAnswersRingGoesWhenItsElementMoves() {
+    fun theAnswersRingFollowsItsElementAndGoesWhenItIsGone() {
+        val gone = screen(SETTINGS, "Bluetooth", "Mobile data") // the same page without the answer
         val rig = Rig()
         rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") } // text-only: 15 s from now
         rig.scheduler.advance(2_000)
         rig.settleOn(scrolledDown(SCREEN_A))
+        assertEquals("highlight", rig.overlay.lastRingCall())
+        assertEquals(Bounds(0, 400, 100, 490), rig.overlay.highlights.last())
+        assertEquals("instruction", rig.overlay.lastCaptionCall())
+
+        rig.settleOn(gone)
         assertEquals("clearHighlight", rig.overlay.lastRingCall())
         assertEquals("instruction", rig.overlay.lastCaptionCall())
         rig.scheduler.advance(GuideController.FINAL_READ_MS - 1)
@@ -2040,9 +2048,11 @@ class GuideControllerTest {
         assertEquals(1, rig.api.steps.size)
         assertEquals(0, rig.scheduler.pendingCount)
 
-        val spoken = Rig() // moved while the line is still said: the short read time starts at its end
+        val spoken = Rig() // gone while the line is still said: the short read time starts at its end
         spoken.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.", audio = clipB64) }
         spoken.settleOn(scrolledDown(SCREEN_A))
+        assertEquals("highlight", spoken.overlay.lastRingCall())
+        spoken.settleOn(gone)
         assertEquals("clearHighlight", spoken.overlay.lastRingCall())
         spoken.player.onEnded.single().invoke()
         spoken.scheduler.advance(GuideController.FINAL_READ_MS - 1)
@@ -2122,7 +2132,9 @@ class GuideControllerTest {
         }
         assertEquals(reads + 1, rig.screen.reads)
         assertEquals(start + GuideController.FINAL_WATCH_MAX_WAIT_MS, rig.screen.readTimes.last())
-        assertEquals("clearHighlight", rig.overlay.lastRingCall())
+        // The look acted on the scroll: the answer's ring followed its element (Feature I).
+        assertEquals("highlight", rig.overlay.lastRingCall())
+        assertEquals(Bounds(0, 400, 100, 490), rig.overlay.highlights.last())
     }
 
     /** m-6: the service stopping (or its feedback interrupted) during the read time ends the watch and its timers. */

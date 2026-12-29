@@ -81,6 +81,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.nativeguide.BuildConfig
 import app.nativeguide.R
+import app.nativeguide.apps.LauncherApps
 import app.nativeguide.core.contract.Language
 import app.nativeguide.privacy.ConsentText
 import app.nativeguide.privacy.consentLanguage
@@ -175,8 +176,8 @@ internal data class TypedRequestCopy(val title: String, val helper: String) {
     }
 }
 
-/** T2: the home screen's sections, top to bottom. */
-internal enum class HomeSection { READINESS, LANGUAGE, HOW_IT_WORKS, TYPED_REQUESTS, SARVAM_KEY, PRIVACY, DEMO_SETUP }
+/** T2: the home screen's sections, top to bottom. v2-C added "Your apps". */
+internal enum class HomeSection { READINESS, LANGUAGE, HOW_IT_WORKS, TYPED_REQUESTS, SARVAM_KEY, APPS, PRIVACY, DEMO_SETUP }
 
 /** T2: Demo setup (the backend URL and demo token) only in a dev-settings build. */
 internal fun homeSections(devSettings: Boolean): List<HomeSection> =
@@ -187,8 +188,9 @@ internal fun homeSections(devSettings: Boolean): List<HomeSection> =
  * the person's own Sarvam key and, folded away in a dev-settings build only, the demo server setup
  * ([homeSections]). The person's build never shows or names the backend URL (T2). The service and microphone
  * states are read again on every resume, so coming back from Settings or the permission prompt updates
- * the rows without a restart. Every action only opens a system screen or the permission prompt, or
- * saves, checks or removes the key; the user does the rest. A saved key is never shown again.
+ * the rows without a restart. Every action only opens a system screen or the permission prompt, saves,
+ * tests or removes the key, or reads, refreshes or forgets the app list (v2-C, only on the person's own
+ * tap after consent); the user does the rest. A saved key is never shown again.
  */
 @Composable
 fun HomeScreen(store: SettingsStore, probe: HealthProbe) {
@@ -221,6 +223,13 @@ fun HomeScreen(store: SettingsStore, probe: HealthProbe) {
     var consented by remember { mutableStateOf(store.consent.agreed()) }
     var noticeOpen by rememberSaveable { mutableStateOf(false) }
     var withdrawn by rememberSaveable { mutableStateOf(false) }
+    // v2-C: the remembered app names (preferences only) and the card's state. Never logged.
+    var appsOptedIn by remember { mutableStateOf(store.installedApps.optedIn()) }
+    var apps by remember { mutableStateOf(store.installedApps.apps()) }
+    var appsBusy by remember { mutableStateOf(false) }
+    var appsLine by remember { mutableStateOf<String?>(null) }
+    var appsExpanded by rememberSaveable { mutableStateOf(false) }
+    var appsEdits by remember { mutableIntStateOf(0) }
     val keyCard = remember { KeyCardRunner() }
     val keyClient = remember { OkHttpGuideApi.defaultClient() }
     LaunchedEffect(Unit) {
@@ -258,12 +267,17 @@ fun HomeScreen(store: SettingsStore, probe: HealthProbe) {
             consentGiven = consented,
             onBack = { noticeOpen = false },
             onWithdraw = {
-                // The key and the agreement go from this phone; the person turns the service off themselves.
+                // The key, the app list and the agreement go from this phone; the person turns the
+                // service off themselves.
                 keyEdits++
-                store.sarvamKey.remove() // preferences only: no Keystore call
-                store.consent.withdraw()
+                appsEdits++
+                store.withdrawConsent() // preferences only: no Keystore call
                 keyStatus = KeyStatus.NONE
                 keyInput = ""
+                appsOptedIn = false
+                apps = emptyList()
+                appsLine = null
+                appsBusy = false
                 consented = false
                 withdrawn = true
                 noticeOpen = false
@@ -381,6 +395,46 @@ fun HomeScreen(store: SettingsStore, probe: HealthProbe) {
                                 keyStatus = KeyStatus.NONE
                                 keyInput = ""
                                 keyCard.show("Key removed.")
+                            },
+                        )
+
+                    HomeSection.APPS ->
+                        AppsSection(
+                            optedIn = appsOptedIn,
+                            apps = apps,
+                            busy = appsBusy,
+                            line = appsLine,
+                            expanded = appsExpanded,
+                            onToggleExpanded = { appsExpanded = !appsExpanded },
+                            onRead = {
+                                // The person's own tap, after consent (this screen is not reachable before).
+                                if (!appsBusy && store.consent.agreed()) {
+                                    val edits = appsEdits
+                                    appsBusy = true
+                                    appsLine = null
+                                    scope.launch {
+                                        val found = withContext(Dispatchers.IO) { LauncherApps.read(context) }
+                                        // A Forget or a withdrawal meanwhile wins: the result is dropped.
+                                        if (edits != appsEdits || !store.consent.agreed()) return@launch
+                                        appsBusy = false
+                                        if (found == null) {
+                                            appsLine = AppsCopy.READ_FAILED
+                                        } else {
+                                            store.installedApps.remember(found)
+                                            apps = store.installedApps.apps()
+                                            appsOptedIn = true
+                                        }
+                                    }
+                                }
+                            },
+                            onForget = {
+                                appsEdits++
+                                store.installedApps.forget()
+                                appsOptedIn = false
+                                apps = emptyList()
+                                appsExpanded = false
+                                appsBusy = false
+                                appsLine = AppsCopy.FORGOTTEN
                             },
                         )
 
@@ -562,7 +616,7 @@ internal fun BrandHeader() {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             text = title,
@@ -575,7 +629,7 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 }
 
 @Composable
-private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
+internal fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
@@ -820,10 +874,11 @@ private fun TypedRequestSwitch(copy: TypedRequestCopy, on: Boolean, onChange: (B
 }
 
 /**
- * The person's own Sarvam API key (spec 13.3): the box, Save, Check key and Remove key, and the privacy
- * line. The box is masked while typing and emptied on save; a saved key is shown only as
- * [SarvamKey.MASK], and one that can no longer be opened is never shown as saved. The status line is a
- * polite live region, so TalkBack reads the result.
+ * The person's own Sarvam API key (spec 13.3): the box, Save, Test key (v2-D) and Remove key, and the
+ * privacy line. The box is masked while typing and emptied on save; a saved key is shown only as
+ * [SarvamKey.MASK], and one that can no longer be opened is never shown as saved. A passed test reads
+ * "Tested and encrypted" in green with a check mark. The status line is a polite live region, so
+ * TalkBack reads the result.
  */
 @Composable
 private fun SarvamKeySection(
@@ -834,7 +889,7 @@ private fun SarvamKeySection(
     canSave: Boolean,
     canCheck: Boolean,
     canRemove: Boolean,
-    /** Why Check key cannot run yet (no server), or null. */
+    /** Why Test key cannot run yet (no server), or null. */
     serverNote: String?,
     line: KeyLine?,
     checking: Boolean,
@@ -885,7 +940,7 @@ private fun SarvamKeySection(
                         .fillMaxWidth()
                         .heightIn(min = 56.dp),
                 ) {
-                    Text("Check key")
+                    Text(TEST_KEY_LABEL)
                 }
                 OutlinedButton(
                     onClick = onRemove,
@@ -914,7 +969,7 @@ private fun SarvamKeySection(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
-                            Text(text = "Checking\u2026", style = MaterialTheme.typography.bodyLarge)
+                            Text(text = TESTING, style = MaterialTheme.typography.bodyLarge)
                         }
                         if (checkingNote != null) {
                             Text(
@@ -924,15 +979,38 @@ private fun SarvamKeySection(
                             )
                         }
                     } else if (line != null) {
-                        Text(
-                            text = line.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = when (line.good) {
-                                true -> extra.success
-                                false -> colors.error
-                                null -> colors.onSurface
-                            },
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (line.good == true) {
+                                // v2-D: a passed test ("Tested and encrypted") or a saved key. The words say it.
+                                Icon(
+                                    imageVector = HomeIcons.Check,
+                                    contentDescription = null,
+                                    tint = extra.success,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                            Text(
+                                text = line.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (line.good == true) FontWeight.SemiBold else null,
+                                color = when (line.good) {
+                                    true -> extra.success
+                                    false -> colors.error
+                                    null -> colors.onSurface
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (line.detail != null) {
+                            Text(
+                                text = line.detail,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

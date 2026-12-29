@@ -7,15 +7,18 @@ import app.nativeguide.core.screen.BlockKind
 import app.nativeguide.core.screen.Blocked
 import app.nativeguide.core.screen.ScreenRead
 import app.nativeguide.core.session.Effect
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
  * The owner's rule for a finished task: its caption goes at once when the screen moves on to another
  * screen or app; a change inside the same screen (a clock, a playing video's time, a loading line) is
- * not moving on. The answer's ring (ANS) goes as soon as its element is no longer where it was (m-1:
- * the caption then stays on its own rule). Another app is told apart before any read (I-1, controller).
+ * not moving on. The answer's ring (ANS) follows its element on the same page and goes once the
+ * element is gone (Feature I; m-1: the caption then stays on its own rule). Another app is told apart
+ * before any read (I-1, controller).
  */
 class FinalScreenTest {
     private fun element(id: String, label: String, top: Int) = UiElement(id, "text", label, null, Bounds(0, top, 1080, top + 90), false)
@@ -35,7 +38,7 @@ class FinalScreenTest {
     fun theSameScreenWithALiveChangeIsNotMovingOn() {
         val ticking = snapshot("Search", "AI Overview", "It is 24 degrees in Bengaluru", "0:13", "More results")
         assertFalse(FinalScreen.movedOn(results, read(ticking)))
-        assertFalse(FinalScreen.answerMoved(answer, read(ticking)))
+        assertEquals(answer.copy(snapshot = ticking), FinalScreen.answerNow(answer, read(ticking)))
         assertFalse(FinalScreen.movedOn(results, read(results)))
     }
 
@@ -45,24 +48,26 @@ class FinalScreenTest {
         assertTrue(FinalScreen.movedOn(results, read(results.copy(title = "Downloads"))))
         val otherPage = snapshot("Search", "Images", "Videos", "News", "Shopping")
         assertTrue(FinalScreen.movedOn(results, read(otherPage)))
-        assertTrue(FinalScreen.answerMoved(answer, read(otherPage)))
+        assertNull(FinalScreen.answerNow(answer, read(otherPage)))
     }
 
     @Test
     fun aProtectedOrOwnWindowIsMovingOn() {
         assertTrue(FinalScreen.movedOn(results, Blocked(BlockKind.SYSTEM_UI)))
-        assertTrue(FinalScreen.answerMoved(answer, Blocked(BlockKind.OWN_APP)))
+        assertNull(FinalScreen.answerNow(answer, Blocked(BlockKind.OWN_APP)))
     }
 
+    /** Feature I: scrolled, the ring follows its element; gone (the page changed its answer), it goes. */
     @Test
-    fun theAnswerGoesWhenItsElementIsNoLongerWhereItWas() {
-        // Scrolled: the answer moved, so a ring left in place would point at something else.
+    fun theAnswerFollowsItsElementAndGoesWhenItIsGone() {
         val scrolled = results.copy(elements = results.elements.map { it.copy(bounds = Bounds(0, it.bounds.top - 50, 1080, it.bounds.bottom - 50)) })
-        assertTrue(FinalScreen.answerMoved(answer, read(scrolled)))
+        val now = FinalScreen.answerNow(answer, read(scrolled))!!
+        assertEquals(Bounds(0, 150, 1080, 240), now.bounds)
+        assertEquals("e3", now.elementId)
+        assertEquals(scrolled, now.snapshot) // the next look follows it from where it is now
         assertFalse(FinalScreen.movedOn(results, read(scrolled))) // m-1: the caption stays on the same page
-        // Gone: the page changed its answer.
         val changed = snapshot("Search", "AI Overview", "It is 31 degrees in Chennai", "0:12", "More results")
-        assertTrue(FinalScreen.answerMoved(answer, read(changed)))
+        assertNull(FinalScreen.answerNow(answer, read(changed)))
     }
 
     @Test

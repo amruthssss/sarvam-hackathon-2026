@@ -20,6 +20,7 @@ import app.nativeguide.guide.WindowProbe
 import app.nativeguide.net.OkHttpGuideApi
 import app.nativeguide.overlay.BubbleState
 import app.nativeguide.overlay.OverlayManager
+import app.nativeguide.overlay.OwnAppWatcher
 import app.nativeguide.screen.ScreenReader
 import app.nativeguide.settings.SettingsStore
 import app.nativeguide.typing.TypeForMe
@@ -43,8 +44,13 @@ class GuideAccessibilityService : AccessibilityService() {
     private var overlay: OverlayManager? = null
     private var executor: ExecutorService? = null
 
+    /** Feature G: brings back a bubble the person dragged away when they open NativeGuide. */
+    private var ownApp: OwnAppWatcher? = null
+
     private val buttonCallback = object : AccessibilityButtonController.AccessibilityButtonCallback() {
         override fun onClicked(controller: AccessibilityButtonController) {
+            // Feature G: a hidden bubble comes back first, so the person sees it listen.
+            overlay?.restoreBubble()
             guide?.onBubbleTapped()
         }
     }
@@ -62,8 +68,10 @@ class GuideAccessibilityService : AccessibilityService() {
             this,
             onTap = { guide?.onBubbleTapped() },
             onLongPress = { guide?.onStopRequested() },
+            onDragClose = { guide?.onBubbleClosed() },
         )
         overlay = overlays
+        ownApp = OwnAppWatcher(application) { overlay?.restoreBubble() }.also { it.start() }
         guide = GuideController(
             machine = SessionMachine { UUID.randomUUID().toString() },
             // Read at each use, so a settings change applies without restarting the service. Built on the
@@ -78,6 +86,8 @@ class GuideAccessibilityService : AccessibilityService() {
                         httpClient,
                         sarvamKey = settings.sarvamKey::load,
                         installId = settings.installId.get(),
+                        // v2-C: the app names the person let NativeGuide know, read per step; none until they opt in.
+                        installedApps = settings.installedApps::apps,
                     )
                 }
             },
@@ -155,6 +165,8 @@ class GuideAccessibilityService : AccessibilityService() {
         val controller = guide ?: return
         guide = null
         overlay = null
+        ownApp?.stop()
+        ownApp = null
         controller.onServiceStopping()
         accessibilityButtonController.unregisterAccessibilityButtonCallback(buttonCallback)
         executor?.shutdown()

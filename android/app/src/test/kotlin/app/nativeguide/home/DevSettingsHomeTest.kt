@@ -25,11 +25,12 @@ class DevSettingsHomeTest {
 
     @Test
     fun thePersonsBuildShowsOnlyWhatAPersonNeeds() {
-        // P-AN item 6: readiness, language, how it works, the typed-request switch, the key and privacy.
+        // P-AN item 6: readiness, language, how it works, the typed-request switch, the key and privacy;
+        // v2-C: "Your apps" between the key and privacy.
         assertEquals(
             listOf(
                 HomeSection.READINESS, HomeSection.LANGUAGE, HomeSection.HOW_IT_WORKS,
-                HomeSection.TYPED_REQUESTS, HomeSection.SARVAM_KEY, HomeSection.PRIVACY,
+                HomeSection.TYPED_REQUESTS, HomeSection.SARVAM_KEY, HomeSection.APPS, HomeSection.PRIVACY,
             ),
             homeSections(devSettings = false),
         )
@@ -56,7 +57,7 @@ class DevSettingsHomeTest {
     fun keyCardSaysNoServerWhenDevSettingsOff() {
         assertEquals("This app has no server set up yet.", NO_SERVER_YET)
         assertEquals(NO_SERVER_YET, needsServerNote(devSettings = false))
-        assertEquals("Save the backend URL in Demo setup to check the key.", needsServerNote(devSettings = true))
+        assertEquals("Save the backend URL in Demo setup to test the key.", needsServerNote(devSettings = true))
     }
 
     @Test
@@ -75,7 +76,7 @@ class DevSettingsHomeTest {
             assertEquals(status.message, keyCheckLine(status, devSettings = true), status.name)
         }
 
-        // The key card's Check key uses it: the person's wording unless dev settings say otherwise.
+        // The key card's Test key uses it: the person's wording unless dev settings say otherwise.
         val store = MapStore()
         val cipher = FakeCipher()
         KeyVault(store, cipher).save("sk_test_fake_0123456789abcdef") // made up: not a real key

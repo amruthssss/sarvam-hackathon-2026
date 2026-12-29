@@ -72,6 +72,8 @@ class CaptureSession(private val device: CaptureDevice, private val loop: Captur
                     null, LoopEvent.ENDED -> return
                     LoopEvent.NO_DATA -> sleep(IDLE_SLEEP_MS)
                     LoopEvent.CONTINUE -> Unit
+                    // Feature A: reported, and the reader goes on until the main thread stops it.
+                    LoopEvent.SPEECH_ENDED, LoopEvent.NO_SPEECH, LoopEvent.LISTEN_LIMIT -> onEvent(event)
                     LoopEvent.CAP_REACHED -> {
                         onEvent(event)
                         return

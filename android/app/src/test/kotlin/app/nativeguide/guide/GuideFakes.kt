@@ -19,6 +19,7 @@ import app.nativeguide.core.contract.TranscribeRequest
 import app.nativeguide.core.contract.TranscribeResponse
 import app.nativeguide.core.contract.TranscribeStatus
 import app.nativeguide.core.contract.UiElement
+import app.nativeguide.core.audio.EndOfSpeech
 import app.nativeguide.core.screen.Blocked
 import app.nativeguide.core.screen.ScreenObservation
 import app.nativeguide.core.screen.ScreenRead
@@ -153,6 +154,9 @@ internal class FakeRecorder : RecorderPort {
     var onCapReached: (() -> Unit)? = null
     var onBlocked: (() -> Unit)? = null
     var onFailed: (() -> Unit)? = null
+
+    /** Feature A: where the recording reports that listening should end by itself. */
+    var onEndOfSpeech: ((EndOfSpeech) -> Unit)? = null
     var onStopped: ((ByteArray?) -> Unit)? = null
 
     /** Shared with other fakes to check call order across ports. */
@@ -162,12 +166,18 @@ internal class FakeRecorder : RecorderPort {
 
     override fun hasPermission(): Boolean = permission
 
-    override fun start(onCapReached: () -> Unit, onBlocked: () -> Unit, onFailed: () -> Unit): StartResult {
+    override fun start(
+        onCapReached: () -> Unit,
+        onBlocked: () -> Unit,
+        onFailed: () -> Unit,
+        onEndOfSpeech: (EndOfSpeech) -> Unit,
+    ): StartResult {
         starts += 1
         order += "recorder.start"
         this.onCapReached = onCapReached
         this.onBlocked = onBlocked
         this.onFailed = onFailed
+        this.onEndOfSpeech = onEndOfSpeech
         return startResults.removeFirstOrNull() ?: StartResult.RECORDING
     }
 
@@ -204,6 +214,10 @@ internal class FakeSheet : ListenSheetPort {
     /** Item 6: where the last sheet reports its top edge on screen. */
     var onSheetTop: ((Int) -> Unit)? = null
 
+    /** Feature B: whether the last sheet asked "Start a new task?", and where its "Type" choice goes. */
+    var newTask: Boolean? = null
+    var onChooseType: (() -> Unit)? = null
+
     override fun open(
         onShown: () -> Unit,
         onTapToSpeak: () -> Unit,
@@ -213,8 +227,12 @@ internal class FakeSheet : ListenSheetPort {
         onTyped: (String) -> Unit,
         language: Language,
         onSheetTop: (Int) -> Unit,
+        newTask: Boolean,
+        onChooseType: () -> Unit,
     ) {
         opens += 1
+        this.newTask = newTask
+        this.onChooseType = onChooseType
         this.language = language
         this.onSheetTop = onSheetTop
         this.onShown = onShown
@@ -291,6 +309,13 @@ internal class FakeOverlay : OverlayPort {
     /** Item 6: each sheet top the bubble was told to keep above; null when the sheet went. Not in [log]. */
     val sheetTops = mutableListOf<Int?>()
 
+    /** Feature B: the caption's Stop button: its label while shown, null once cleared; and what it does. */
+    val stopButtons = mutableListOf<String?>()
+    var onStop: (() -> Unit)? = null
+
+    /** Feature G: the short notices shown (the bubble is hidden). */
+    val notices = mutableListOf<String>()
+
     fun count(entry: String): Int = log.count { it == entry }
 
     override fun showBubble(state: BubbleState) {
@@ -353,6 +378,23 @@ internal class FakeOverlay : OverlayPort {
 
     override fun keepBubbleOffSheet(sheetTopPx: Int?) {
         sheetTops += sheetTopPx
+    }
+
+    override fun showStopButton(label: String, onStop: () -> Unit) {
+        stopButtons += label
+        this.onStop = onStop
+        log += "stopButton"
+    }
+
+    override fun clearStopButton() {
+        stopButtons += null
+        onStop = null
+        log += "clearStopButton"
+    }
+
+    override fun showNotice(text: String) {
+        notices += text
+        log += "notice"
     }
 
     override fun removeAll() {

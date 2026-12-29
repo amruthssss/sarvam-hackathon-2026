@@ -17,6 +17,23 @@ internal object ListenSheetLayout {
         typingAllowed -> listOf(SheetControl.SPEAK, SheetControl.TYPE, SheetControl.CANCEL)
         else -> listOf(SheetControl.SPEAK, SheetControl.CANCEL)
     }
+
+    /**
+     * The sheet's title. Feature B: a sheet opened during a task ([newTask]) asks "Start a new task?"
+     * until the person picks Speak or Type; it is then an ordinary sheet.
+     */
+    fun title(labels: SheetLabels, controls: List<SheetControl>, newTask: Boolean): String = when {
+        newTask && SheetControl.SPEAK in controls -> labels.newTaskTitle
+        SheetControl.TYPE in controls || SheetControl.TEXT_FIELD in controls -> labels.titleTyping
+        else -> labels.title
+    }
+
+    /**
+     * Feature B: before a choice, the new-task sheet's Cancel keeps the task going and says so. After
+     * Speak or Type the old task has ended, and Cancel is the ordinary Cancel of the new request.
+     */
+    fun cancelLabel(labels: SheetLabels, newTask: Boolean, listening: Boolean, typing: Boolean): String =
+        if (newTask && !listening && !typing) labels.keepGoing else labels.cancel
 }
 
 /**

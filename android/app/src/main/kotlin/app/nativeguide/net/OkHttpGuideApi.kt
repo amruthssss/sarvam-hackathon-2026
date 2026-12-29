@@ -46,6 +46,10 @@ import okio.BufferedSink
  * [sarvamKey] is a reader, not the key: building a client (the guide service does so on the main thread)
  * opens nothing. The key is read when a backend request is sent, on the thread that makes the call,
  * which is always a background thread because every call here blocks.
+ *
+ * [installedApps] (v2-C) is read the same way, once per [step]: the app names the person let NativeGuide
+ * know, set on every step request as `installed_apps`, and left out when there are none. No other
+ * request carries them.
  */
 class OkHttpGuideApi(
     private val baseUrl: String,
@@ -54,6 +58,7 @@ class OkHttpGuideApi(
     private val sleep: (Long) -> Unit = Thread::sleep,
     private val sarvamKey: () -> String? = { null },
     installId: String? = null,
+    private val installedApps: () -> List<String> = { emptyList() },
 ) : GuideApi {
     private val backend: HttpUrl? = baseUrl.toHttpUrlOrNull()
 
@@ -151,8 +156,17 @@ class OkHttpGuideApi(
     }
 
     override fun step(request: StepRequest): ApiResult<StepResponse> {
-        val body = multipart(StepRequest.serializer(), request).build()
+        // Read once here, so every retry of this step sends the same list.
+        val sent = request.copy(installedApps = readInstalledApps().ifEmpty { null })
+        val body = multipart(StepRequest.serializer(), sent).build()
         return withRetries(post("v1/step", body), StepResponse.serializer())
+    }
+
+    /** The remembered app names, or none. A reader that fails counts as none, as [readKey] does. */
+    private fun readInstalledApps(): List<String> = try {
+        installedApps()
+    } catch (_: Exception) {
+        emptyList()
     }
 
     private fun <T> json(serializer: KSerializer<T>, value: T): RequestBody =

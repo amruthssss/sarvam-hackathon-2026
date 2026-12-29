@@ -26,11 +26,11 @@ import app.nativeguide.privacy.PrivacyNotice
 /** P-AN: what the privacy screen says when consent is withdrawn. English, like the rest of the home screen. */
 internal const val WITHDRAW_LABEL = "Withdraw consent"
 internal const val WITHDRAW_NOTE =
-    "This removes your saved key and your agreement from this phone. To stop NativeGuide completely, " +
-        "also turn it off in Accessibility settings."
+    "This removes your saved key, your app list and your agreement from this phone. To stop NativeGuide " +
+        "completely, also turn it off in Accessibility settings."
 internal const val WITHDRAWN_NOTE =
-    "Consent withdrawn. Your key was removed from this phone. To stop NativeGuide completely, turn it off " +
-        "in Accessibility settings."
+    "Consent withdrawn. Your key and your app list were removed from this phone. To stop NativeGuide " +
+        "completely, turn it off in Accessibility settings."
 internal const val OPEN_ACCESSIBILITY = "Open Accessibility settings"
 internal const val PRIVACY_ROW = "How NativeGuide handles your data, and your rights."
 internal const val READ_NOTICE = "Read the privacy notice"

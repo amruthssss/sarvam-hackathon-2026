@@ -1,5 +1,7 @@
 package app.nativeguide.audio
 
+import app.nativeguide.core.audio.EndOfSpeech
+import app.nativeguide.core.audio.EndOfSpeechDetector
 import app.nativeguide.core.audio.WavEncoder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -32,13 +34,14 @@ class PcmRecorderTest {
     private var failed = 0
     private val stopped = mutableListOf<ByteArray?>()
 
-    private fun recorder(chunkBytes: Int = 4_096) = PcmRecorder(
+    private fun recorder(chunkBytes: Int = 4_096, endOfSpeech: ((Int) -> EndOfSpeechDetector)? = null) = PcmRecorder(
         supported = { true },
         permission = { permission },
         openDevice = { opened++; devices.removeFirstOrNull() },
         newReader = readers,
         main = main,
         chunkBytes = chunkBytes,
+        endOfSpeech = endOfSpeech,
     )
 
     private fun PcmRecorder.begin(): StartResult =
@@ -372,5 +375,59 @@ class PcmRecorderTest {
         assertEquals(StartResult.NO_PERMISSION, recorder().begin())
         assertEquals(0, opened)
         assertTrue(readers.threads.isEmpty())
+    }
+
+    // ---- Feature A: listening ends by itself -------------------------------------------------------
+
+    /** Zero-filled reads for [chunks] turns, then empty ones; [drained] opens at the first empty read. */
+    private fun silentDevice(chunks: Int, drained: CountDownLatch): FakeCaptureDevice {
+        var reads = 0
+        return device { into ->
+            if (++reads <= chunks) {
+                into.fill(0)
+                into.size
+            } else {
+                drained.countDown()
+                0
+            }
+        }
+    }
+
+    /** The detector is made at the device's own rate, and its verdict reaches the main thread once. */
+    @Test
+    fun theEndOfSpeechReachesTheMainThreadOnce() {
+        val drained = CountDownLatch(1)
+        silentDevice(chunks = 80, drained = drained) // 10 s of silence
+        val rates = mutableListOf<Int>()
+        val heard = mutableListOf<Pair<EndOfSpeech, Thread>>()
+        val recorder = recorder(endOfSpeech = { rate -> rates += rate; EndOfSpeechDetector(rate) })
+        val result = recorder.start(
+            onCapReached = { capReached++ },
+            onBlocked = { blocked++ },
+            onFailed = { failed++ },
+            onEndOfSpeech = { heard += it to Thread.currentThread() },
+        )
+        assertEquals(StartResult.RECORDING, result)
+        await(drained)
+        main.runPending()
+        assertEquals(listOf(WavEncoder.SAMPLE_RATE), rates)
+        assertEquals(listOf(EndOfSpeech.NO_SPEECH to Thread.currentThread()), heard)
+        recorder.discard()
+        finishReaders()
+        assertEquals(0, capReached + blocked + failed)
+    }
+
+    /** An event from a recording that was discarded before it was posted is dropped. */
+    @Test
+    fun anEndOfSpeechFromADiscardedRecordingIsDropped() {
+        val drained = CountDownLatch(1)
+        silentDevice(chunks = 80, drained = drained)
+        val heard = mutableListOf<EndOfSpeech>()
+        val recorder = recorder(endOfSpeech = { EndOfSpeechDetector(it) })
+        recorder.start(onCapReached = {}, onBlocked = {}, onFailed = {}, onEndOfSpeech = { heard += it })
+        await(drained)
+        recorder.discard()
+        finishReaders()
+        assertTrue(heard.isEmpty())
     }
 }

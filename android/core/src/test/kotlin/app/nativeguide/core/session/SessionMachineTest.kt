@@ -248,6 +248,21 @@ class SessionMachineTest {
         assertEquals(answer, wide.effects[1])
     }
 
+    /**
+     * Feature I: a page still loading (an ad, a toolbar sliding in) pushed the answer down while the
+     * answer was planned. Its words did not change, so the ring goes where the fresh read shows it now.
+     */
+    @Test
+    fun anAnswerThePageMovedWhilePlanningIsRingedWhereItIsNow() {
+        val pushed = settings.copy(elements = settings.elements.map { it.copy(id = "e4", bounds = Bounds(0, 600, 1_080, 700)) })
+        val t = machine.reduce(
+            thinking(),
+            StepReceived(response(StepStatus.TASK_DONE, spoken = false), settings, 5_000, baseline = pushed),
+        )
+        assertEquals(SessionState(Phase.DONE), t.state)
+        assertEquals(Effect.HighlightAnswer(Bounds(0, 600, 1_080, 700), pushed, "e4"), t.effects[1])
+    }
+
     /** Never a ring on something the screen does not show: the task_done is then exactly as before. */
     @Test
     fun anAnswerNotOnTheScreenIsNotHighlighted() {
@@ -292,6 +307,7 @@ class SessionMachineTest {
         assertEquals(listOf(ClearHighlight, ShowInstruction("Please enter your PIN", true)), silent.effects)
     }
 
+    /** Feature E: a retry while an app is still opening says and shows nothing; it only asks again. */
     @Test
     fun cannotSeeRetriesWithAFreshIdAfterADelay() {
         val done = LastStep("s6", StepResult.DONE)
@@ -300,14 +316,7 @@ class SessionMachineTest {
             received(response(StepStatus.CANNOT_SEE, stepId = "s7", instruction = "One moment", bounds = null)),
         )
         assertEquals(thinking(pending = "s1", retries = 2, lastStep = done), t.state)
-        assertEquals(
-            listOf(
-                ShowInstruction("One moment", false),
-                PlayAudio(audio),
-                SendStep("s1", done, withRecording = false, delayMs = 1_500),
-            ),
-            t.effects,
-        )
+        assertEquals(listOf(SendStep("s1", done, withRecording = false, delayMs = 1_500)), t.effects)
     }
 
     @Test
@@ -397,34 +406,92 @@ class SessionMachineTest {
         assertEquals(listOf(SendStep("s5", null, withRecording = true)), fresh.effects)
     }
 
+    /** Feature E: the first retry of a wait shows the quiet "waiting for the app" caption, never the backend's line. */
     @Test
-    fun cannotSeeWithoutAudioShowsTheInstruction() {
-        val t = machine.reduce(
-            thinking(),
-            received(response(StepStatus.CANNOT_SEE, instruction = "One moment", bounds = null, spoken = false)),
-        )
-        assertEquals(thinking(pending = "s1", retries = 1), t.state)
-        assertEquals(
-            listOf(ShowInstruction("One moment", true), SendStep("s1", null, false, delayMs = 1_500)),
-            t.effects,
-        )
+    fun theFirstCannotSeeRetryShowsOnlyTheWaitingCaption() {
+        for (spoken in listOf(true, false)) {
+            val t = machine.reduce(
+                thinking(pending = "s0"),
+                received(response(StepStatus.CANNOT_SEE, stepId = "s0", instruction = "Tap me again", bounds = null, spoken = spoken)),
+            )
+            assertEquals(Phase.THINKING, t.state.phase)
+            assertEquals(1, t.state.cannotSeeRetries)
+            assertEquals(listOf(Effect.ShowWaitingForApp, SendStep(t.state.pendingStepId!!, null, false, delayMs = 1_500)), t.effects)
+        }
     }
 
     @Test
     fun cannotSeeAtTheRetryLimitHandsOverToTheUser() {
+        val max = SessionMachine.MAX_CANNOT_SEE_RETRIES
         val t = machine.reduce(
-            thinking(retries = 3),
+            thinking(retries = max),
             received(response(StepStatus.CANNOT_SEE, instruction = "I can't see the screen", bounds = null)),
         )
-        assertEquals(SessionState(Phase.NEED_USER, cannotSeeRetries = 3, resendOnTap = true), t.state)
+        assertEquals(SessionState(Phase.NEED_USER, cannotSeeRetries = max, resendOnTap = true), t.state)
         assertEquals(listOf(ShowInstruction("I can't see the screen", false), PlayAudio(audio)), t.effects)
 
         val silent = machine.reduce(
-            thinking(retries = 3),
+            thinking(retries = max),
             received(response(StepStatus.CANNOT_SEE, instruction = "I can't see", bounds = null, spoken = false)),
         )
         assertEquals(Phase.NEED_USER, silent.state.phase)
         assertEquals(listOf(ShowInstruction("I can't see", true)), silent.effects)
+    }
+
+    /**
+     * Feature E: while an app opens the backend answers cannot_see again and again. Every automatic
+     * retry is silent (no speech, no line shown); only when the whole wait has run out is the line
+     * said and shown, once, and the person's tap tries again (item 5).
+     */
+    @Test
+    fun cannotSeeRetriesAreSilentUntilTheWaitRunsOut() {
+        var state = machine.reduce(SessionState(Phase.LISTENING), BubbleTapped).state
+        val retries = mutableListOf<List<Effect>>()
+        repeat(SessionMachine.MAX_CANNOT_SEE_RETRIES) {
+            val t = machine.reduce(
+                state,
+                received(response(StepStatus.CANNOT_SEE, stepId = state.pendingStepId!!, instruction = "Tap me again", bounds = null)),
+            )
+            state = t.state
+            assertEquals(Phase.THINKING, state.phase)
+            retries += t.effects
+        }
+        for ((i, effects) in retries.withIndex()) {
+            assertTrue(effects.none { it is ShowInstruction || it is PlayAudio }, "retry ${i + 1} must be silent: $effects")
+            assertEquals(SendStep(effects.filterIsInstance<SendStep>().single().stepId, null, withRecording = true, delayMs = 1_500), effects.last())
+        }
+        assertEquals(listOf(Effect.ShowWaitingForApp), retries.first().filterIsInstance<Effect.ShowWaitingForApp>())
+        assertTrue(retries.drop(1).flatten().none { it is Effect.ShowWaitingForApp }, "the waiting caption is shown once")
+
+        val last = machine.reduce(
+            state,
+            received(response(StepStatus.CANNOT_SEE, stepId = state.pendingStepId!!, instruction = "Tap me again", bounds = null)),
+        )
+        assertEquals(Phase.NEED_USER, last.state.phase)
+        assertTrue(last.state.resendOnTap)
+        assertEquals(listOf(ShowInstruction("Tap me again", false), PlayAudio(audio)), last.effects)
+    }
+
+    /** Feature E: the automatic retries wait about 12 s in all, long enough for a slow app to open. */
+    @Test
+    fun theWaitForAnOpeningAppLastsAboutTwelveSeconds() {
+        assertEquals(1_500L, SessionMachine.CANNOT_SEE_RETRY_DELAY_MS)
+        assertEquals(12_000L, SessionMachine.MAX_CANNOT_SEE_RETRIES * SessionMachine.CANNOT_SEE_RETRY_DELAY_MS)
+    }
+
+    /** Feature E: Stop ends the wait at once, and an answer for the retry that was pending is ignored. */
+    @Test
+    fun stopEndsTheWaitAndALateAnswerIsIgnored() {
+        var state = machine.reduce(SessionState(Phase.LISTENING), BubbleTapped).state
+        repeat(2) {
+            state = machine.reduce(state, received(response(StepStatus.CANNOT_SEE, stepId = state.pendingStepId!!, bounds = null))).state
+        }
+        val pending = state.pendingStepId!!
+        val stopped = machine.reduce(state, StopRequested)
+        assertEquals(SessionState(), stopped.state)
+        assertEquals(listOf(StopAudio, ClearHighlight, EndSession), stopped.effects)
+        assertNoOp(stopped.state, received(response(StepStatus.CANNOT_SEE, stepId = pending, bounds = null)))
+        assertNoOp(stopped.state, received(response(stepId = pending)))
     }
 
     @Test
@@ -450,12 +517,14 @@ class SessionMachineTest {
         assertEquals(Phase.NEED_USER, state.phase)
         assertEquals(notDone, state.lastSentLastStep)
 
+        // s1 and its MAX retries are spent: the tap's request is the next id.
+        val tapId = "s${SessionMachine.MAX_CANNOT_SEE_RETRIES + 2}"
         val tap = machine.reduce(state, BubbleTapped)
-        assertEquals(listOf(StopAudio, SendStep("s5", notDone, withRecording = false)), tap.effects)
+        assertEquals(listOf(StopAudio, SendStep(tapId, notDone, withRecording = false)), tap.effects)
         assertEquals(
             SessionState(
                 Phase.THINKING,
-                pendingStepId = "s5",
+                pendingStepId = tapId,
                 cannotSeeRetries = SessionMachine.MAX_CANNOT_SEE_RETRIES,
                 lastSentLastStep = notDone,
             ),
@@ -463,13 +532,16 @@ class SessionMachineTest {
         )
 
         // One try per tap: a cannot_see again hands back to the person at once, with the same tap.
-        val again = machine.reduce(tap.state, received(response(StepStatus.CANNOT_SEE, stepId = "s5", bounds = null)))
+        val again = machine.reduce(tap.state, received(response(StepStatus.CANNOT_SEE, stepId = tapId, bounds = null)))
         assertEquals(Phase.NEED_USER, again.state.phase)
         assertTrue(again.effects.none { it is SendStep })
-        assertEquals(SendStep("s6", notDone, withRecording = false), machine.reduce(again.state, BubbleTapped).effects.last())
+        assertEquals(
+            SendStep("s${SessionMachine.MAX_CANNOT_SEE_RETRIES + 3}", notDone, withRecording = false),
+            machine.reduce(again.state, BubbleTapped).effects.last(),
+        )
 
         // A step for the retry is accepted as usual, and the next need_user is an answer turn again.
-        val shown = machine.reduce(tap.state, received(response(stepId = "s5", spoken = false)))
+        val shown = machine.reduce(tap.state, received(response(stepId = tapId, spoken = false)))
         assertEquals(Phase.WAITING, shown.state.phase)
         assertEquals(0, shown.state.cannotSeeRetries)
         assertEquals(false, shown.state.resendOnTap)
@@ -1307,9 +1379,10 @@ class SessionMachineTest {
 
     @Test
     fun cannotSeeRetriesThenNeedUser() {
+        val max = SessionMachine.MAX_CANNOT_SEE_RETRIES
         var state = machine.reduce(SessionState(Phase.LISTENING), BubbleTapped).state
         val sends = mutableListOf<SendStep>()
-        repeat(3) {
+        repeat(max) {
             val pending = state.pendingStepId!!
             val t = machine.reduce(
                 state,
@@ -1321,17 +1394,17 @@ class SessionMachineTest {
             sends += t.effects.filterIsInstance<SendStep>()
         }
         assertEquals(
-            listOf("s2", "s3", "s4").map { SendStep(it, null, withRecording = true, delayMs = 1_500) },
+            (2..max + 1).map { SendStep("s$it", null, withRecording = true, delayMs = 1_500) },
             sends,
         )
 
-        val fourth = machine.reduce(
+        val last = machine.reduce(
             state,
-            received(response(StepStatus.CANNOT_SEE, stepId = "s4", instruction = "I can't see", bounds = null, spoken = false)),
+            received(response(StepStatus.CANNOT_SEE, stepId = "s${max + 1}", instruction = "I can't see", bounds = null, spoken = false)),
         )
-        assertEquals(Phase.NEED_USER, fourth.state.phase)
-        assertNull(fourth.state.pendingStepId)
-        assertEquals(listOf(ShowInstruction("I can't see", true)), fourth.effects)
+        assertEquals(Phase.NEED_USER, last.state.phase)
+        assertNull(last.state.pendingStepId)
+        assertEquals(listOf(ShowInstruction("I can't see", true)), last.effects)
     }
 
     // --- The person says the step is done (A4 typing card) ---
@@ -1346,6 +1419,22 @@ class SessionMachineTest {
 
         val waited = machine.reduce(waiting(), SessionEvent.StepDoneByUser("s1"))
         assertEquals(listOf(ClearHighlight, SendStep("s2", LastStep("s1", StepResult.DONE), withRecording = false)), waited.effects)
+    }
+
+    /**
+     * Feature H: after the guide types into a search box the app needs a moment to show its
+     * suggestions, so the next step is asked only then, and its read shows the list to choose from.
+     */
+    @Test
+    fun aTypedStepIsReadAgainOnlyAfterTheAppCanShowItsSuggestions() {
+        val type = response().copy(action = StepAction.TYPE, textToType = "airport")
+        val t = machine.reduce(waiting(type), SessionEvent.StepDoneByUser("s1"))
+        assertEquals(Phase.THINKING, t.state.phase)
+        assertEquals(
+            listOf(ClearHighlight, SendStep("s1", LastStep("s1", StepResult.DONE), withRecording = false, delayMs = SessionMachine.AFTER_TYPING_READ_DELAY_MS)),
+            t.effects,
+        )
+        assertEquals(2_000L, SessionMachine.AFTER_TYPING_READ_DELAY_MS)
     }
 
     @Test

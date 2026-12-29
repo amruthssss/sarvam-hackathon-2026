@@ -2,6 +2,7 @@ package app.nativeguide.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import app.nativeguide.apps.AppMemory
 import app.nativeguide.core.contract.Language
 import app.nativeguide.privacy.PrivacyConsent
 
@@ -26,6 +27,12 @@ class SettingsStore(context: Context, internal val build: BuildSettings = BuildS
 
     /** Spec 14.1: "Type my request instead of speaking", a plain preference in this file, not a secret. */
     val typedRequests = TypedRequestPreference(prefs)
+
+    /** v2-C: the app names the person let NativeGuide know, with that opt-in. Never logged. */
+    val installedApps = AppMemory(PrefsStore(prefs))
+
+    /** P-AN: Withdraw consent ([withdrawConsent]). Preferences only: no Keystore call. */
+    fun withdrawConsent() = withdrawConsent(sarvamKey, installedApps, consent)
 
     /** T2: whether Demo setup (the backend URL and demo token) is offered at all. */
     val devSettings: Boolean get() = build.showDevSettings
@@ -61,6 +68,16 @@ class SettingsStore(context: Context, internal val build: BuildSettings = BuildS
         const val KEY_TOKEN = "demo_token"
         const val KEY_LANGUAGE = "language"
     }
+}
+
+/**
+ * P-AN + v2-C: Withdraw consent. The saved key, the remembered app list and the agreement go from this
+ * phone; the person turns the service off themselves. The anonymous install id stays (spec 13.2).
+ */
+internal fun withdrawConsent(key: KeyVault, apps: AppMemory, consent: PrivacyConsent) {
+    key.remove()
+    apps.forget()
+    consent.withdraw()
 }
 
 /**

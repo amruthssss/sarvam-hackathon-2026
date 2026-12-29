@@ -103,6 +103,37 @@ class PrivacyTextTest {
         assertTrue(PrivacyNotice.sections.all { (heading, lines) -> heading.isNotBlank() && lines.isNotEmpty() })
     }
 
+    /** v2-C: the optional app list is in the summary, in every language, and in the full notice. */
+    @Test
+    fun theOptionalAppListIsDescribedEverywhere() {
+        val english = ConsentText.forLanguage(Language.EN)
+        assertEquals(6, english.bullets.size)
+        assertEquals(
+            "Only if you turn on \"Your apps\": the names of the apps on this phone, leaving out known banking " +
+                "and payment apps, are kept on this phone and sent with your requests to plan the steps. " +
+                "\"Forget my apps\" deletes the list.",
+            english.bullets[4],
+        )
+        // Each language has its own line in the same place, naming the English button the home screen shows.
+        for (language in Language.entries) {
+            val line = ConsentText.forLanguage(language).bullets[4]
+            assertTrue("\"Forget my apps\"" in line, "${language.name}: $line")
+            assertTrue("\"Your apps\"" in line, "${language.name}: $line")
+        }
+
+        val notice = PrivacyNotice.sections.toMap()
+        val apps = notice.getValue("Your apps (only if you turn it on)").joinToString("\n")
+        for (fact in listOf(
+            "Let NativeGuide know my apps", "names", "banking", "payment", "NativeGuide itself", "this phone",
+            "NativeGuide server", "Sarvam AI", "plan the steps", "Forget my apps", "Withdraw consent",
+        )) {
+            assertTrue(apps.contains(fact), "the app list section must say: $fact")
+        }
+        assertTrue(notice.getValue("What NativeGuide processes, and when").any { "Your apps" in it })
+        // Ruling v2-C: the list has its own explicit opt-in, so the notice version stays and nobody is asked again.
+        assertEquals(1, PrivacyNotice.VERSION)
+    }
+
     @Test
     fun noUserFacingPrivacyTextDescribesTheMechanism() {
         val all = PrivacyNotice.sections.flatMap { (h, l) -> listOf(h) + l } +

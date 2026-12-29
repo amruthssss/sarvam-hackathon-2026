@@ -1,5 +1,6 @@
 package app.nativeguide.audio
 
+import app.nativeguide.core.audio.EndOfSpeechDetector
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -353,5 +354,29 @@ class CaptureSessionTest {
         assertEquals(1, device.count("unregister"))
         assertEquals(1, device.count("release"))
         assertTrue(session.ended)
+    }
+
+    /** Feature A: an end-of-speech event is posted and the reader goes on until the main thread stops it. */
+    @Test
+    fun anEndOfSpeechEventDoesNotEndTheReader() {
+        var session: CaptureSession? = null
+        var reads = 0
+        val device = FakeCaptureDevice { into ->
+            if (++reads > 80) {
+                session!!.requestStop()
+                0
+            } else {
+                into.fill(0)
+                into.size
+            }
+        }
+        val running = CaptureSession(device, CaptureLoop(device, PcmBuffer(), 4_096, detector = EndOfSpeechDetector(16_000)))
+        session = running
+        assertEquals(StartResult.RECORDING, running.start())
+        val events = mutableListOf<LoopEvent>()
+        running.runReader(onEvent = { events += it }, sleep = {})
+        assertEquals(listOf(LoopEvent.NO_SPEECH), events)
+        assertEquals(80 * 4_096, running.pcm().size)
+        assertTrue(device.cleanedUpOnceInOrder(), device.lifecycle().toString())
     }
 }

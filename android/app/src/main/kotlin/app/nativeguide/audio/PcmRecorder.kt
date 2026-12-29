@@ -1,5 +1,7 @@
 package app.nativeguide.audio
 
+import app.nativeguide.core.audio.EndOfSpeech
+import app.nativeguide.core.audio.EndOfSpeechDetector
 import app.nativeguide.core.audio.WavEncoder
 
 /** Push-to-talk recording, as the controller sees it. Every method is called on the main thread. */
@@ -10,9 +12,15 @@ interface RecorderPort {
     /**
      * Starts a recording. `onBlocked` fires on system silencing mid-recording, `onFailed` on a read
      * error mid-recording; the audio is cleared before either. `BUSY`: the previous recording's
-     * reader hasn't finished yet.
+     * reader hasn't finished yet. Feature A: `onEndOfSpeech` fires at most once, when the audio says
+     * listening should end by itself; the recording goes on until [stop] or [discard].
      */
-    fun start(onCapReached: () -> Unit, onBlocked: () -> Unit, onFailed: () -> Unit): StartResult
+    fun start(
+        onCapReached: () -> Unit,
+        onBlocked: () -> Unit,
+        onFailed: () -> Unit,
+        onEndOfSpeech: (EndOfSpeech) -> Unit = {},
+    ): StartResult
 
     /**
      * Returns at once. [onStopped] runs later on the main thread, at most once, with the WAV, or null
@@ -52,6 +60,9 @@ data class CaptureDiagnostics(val pathB: Boolean, val silenced: Boolean?, val no
  * [pathB] says whether a start comes from the listening sheet; [diagnostics] receives one
  * [CaptureDiagnostics] per recording that reached the device, on the main thread. Both exist only
  * for the diagnostic log line.
+ *
+ * Feature A: [endOfSpeech] makes each recording's [EndOfSpeechDetector] at the device's own sample
+ * rate; it runs on the reader thread. Null: listening never ends by itself.
  */
 class PcmRecorder(
     private val supported: () -> Boolean,
@@ -62,6 +73,7 @@ class PcmRecorder(
     private val chunkBytes: Int = 4_096,
     private val pathB: () -> Boolean = { false },
     private val diagnostics: (CaptureDiagnostics) -> Unit = {},
+    private val endOfSpeech: ((Int) -> EndOfSpeechDetector)? = null,
 ) : RecorderPort {
     private class Recording(
         val number: Long,
@@ -69,6 +81,7 @@ class PcmRecorder(
         val onCapReached: () -> Unit,
         val onBlocked: () -> Unit,
         val onFailed: () -> Unit,
+        val onEndOfSpeech: (EndOfSpeech) -> Unit,
     )
 
     private class PendingStop(val number: Long, val onStopped: (ByteArray?) -> Unit, val cancelTimer: () -> Unit)
@@ -89,7 +102,12 @@ class PcmRecorder(
 
     override fun hasPermission(): Boolean = permission()
 
-    override fun start(onCapReached: () -> Unit, onBlocked: () -> Unit, onFailed: () -> Unit): StartResult {
+    override fun start(
+        onCapReached: () -> Unit,
+        onBlocked: () -> Unit,
+        onFailed: () -> Unit,
+        onEndOfSpeech: (EndOfSpeech) -> Unit,
+    ): StartResult {
         endedResult = null
         if (!supported()) return StartResult.BLOCKED
         if (!permission()) return StartResult.NO_PERMISSION
@@ -100,7 +118,12 @@ class PcmRecorder(
         } catch (e: RuntimeException) {
             null
         } ?: return StartResult.BLOCKED
-        val loop = CaptureLoop(device, PcmBuffer(), chunkBytes)
+        val detector = try {
+            endOfSpeech?.invoke(device.sampleRate)
+        } catch (e: RuntimeException) {
+            null // no rate to time by: listening ends only by Done, Cancel or the cap, as before
+        }
+        val loop = CaptureLoop(device, PcmBuffer(), chunkBytes, detector = detector)
         val session = CaptureSession(device, loop)
         val isPathB = pathB()
         // Main thread, before any reader exists: a failed start is cleaned up inside start().
@@ -109,7 +132,7 @@ class PcmRecorder(
             return StartResult.BLOCKED
         }
 
-        val recording = Recording(++nextRecording, session, onCapReached, onBlocked, onFailed)
+        val recording = Recording(++nextRecording, session, onCapReached, onBlocked, onFailed, onEndOfSpeech)
         current = recording
         readerAlive = recording
         try {
@@ -181,6 +204,9 @@ class PcmRecorder(
             LoopEvent.CAP_REACHED -> recording.onCapReached()
             LoopEvent.SILENCED -> recording.onBlocked()
             LoopEvent.SOURCE_ERROR -> recording.onFailed()
+            LoopEvent.SPEECH_ENDED -> recording.onEndOfSpeech(EndOfSpeech.SPEECH_ENDED)
+            LoopEvent.NO_SPEECH -> recording.onEndOfSpeech(EndOfSpeech.NO_SPEECH)
+            LoopEvent.LISTEN_LIMIT -> recording.onEndOfSpeech(EndOfSpeech.LISTEN_LIMIT)
             else -> Unit
         }
     }

@@ -34,14 +34,15 @@ private const val CYCLE_MS = 1_200L
  * The floating teal circle: the brand mark, and the state's label unless idle. Listening pulses an
  * amber ring, thinking turns a progress arc, speaking sends out sound waves and waiting holds a
  * steady ring; with system animations off these are still. A tap clicks, a long press long-clicks,
- * and a drag moves the window through [onDrag] and [onRelease].
+ * and a drag moves the window through [onDrag] and [onRelease], which gets the bubble's centre on
+ * screen where the finger let go, and whether the system cancelled the touch instead (Feature G).
  */
 @SuppressLint("ViewConstructor")
 internal class BubbleView(
     context: Context,
     private val onDragStart: () -> Unit,
     private val onDrag: (dx: Int, dy: Int) -> Unit,
-    private val onRelease: () -> Unit,
+    private val onRelease: (centreX: Int, centreY: Int, cancelled: Boolean) -> Unit,
 ) : View(context) {
     private val circle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Teal700.toArgb() }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -61,6 +62,10 @@ internal class BubbleView(
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
+
+    /** Where the finger went down inside the bubble, to find the bubble's centre from the finger. */
+    private var touchX = 0f
+    private var touchY = 0f
     private var dragging = false
     private var longPressed = false
     private val longPress = Runnable {
@@ -176,6 +181,8 @@ internal class BubbleView(
             MotionEvent.ACTION_DOWN -> {
                 downX = event.rawX
                 downY = event.rawY
+                touchX = event.x
+                touchY = event.y
                 dragging = false
                 longPressed = false
                 postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
@@ -192,14 +199,23 @@ internal class BubbleView(
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
-                if (dragging) onRelease() else if (!longPressed) performClick()
+                if (dragging) release(event, cancelled = false) else if (!longPressed) performClick()
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
-                if (dragging) onRelease()
+                if (dragging) release(event, cancelled = true)
             }
         }
         return true
+    }
+
+    private fun release(event: MotionEvent, cancelled: Boolean) {
+        dragging = false
+        onRelease(
+            (event.rawX + width / 2f - touchX).toInt(),
+            (event.rawY + height / 2f - touchY).toInt(),
+            cancelled,
+        )
     }
 
     override fun performClick(): Boolean = super.performClick()

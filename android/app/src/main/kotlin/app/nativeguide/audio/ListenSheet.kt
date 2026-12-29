@@ -15,6 +15,10 @@ import java.lang.ref.WeakReference
  * app types nothing. Without it, nothing about typing is shown. The sheet's words follow `language`,
  * the session language (follow-up 2). `onSheetTop` gets the sheet's top edge in screen pixels as it
  * moves (the keyboard pushes it up), so the bubble can keep off the sheet (item 6).
+ *
+ * Feature B: with `newTask` the sheet was opened by a tap during a task. It asks "Start a new task?" and
+ * its Cancel reads "Keep going" until the person picks "Tap to speak" (`onTapToSpeak`) or "Type"
+ * (`onChooseType`); from that choice on it is an ordinary sheet.
  */
 interface ListenSheetPort {
     fun open(
@@ -26,6 +30,8 @@ interface ListenSheetPort {
         onTyped: (String) -> Unit = {},
         language: Language = Language.EN,
         onSheetTop: (Int) -> Unit = {},
+        newTask: Boolean = false,
+        onChooseType: () -> Unit = {},
     )
 
     fun close()
@@ -46,6 +52,8 @@ internal object ListenSheetBridge {
         val onTyped: (String) -> Unit = {},
         val language: Language = Language.EN,
         val onSheetTop: (Int) -> Unit = {},
+        val newTask: Boolean = false,
+        val onChooseType: () -> Unit = {},
     )
 
     const val EXTRA_GENERATION = "app.nativeguide.audio.LISTEN_GENERATION"
@@ -111,6 +119,17 @@ internal object ListenSheetBridge {
         callbacksFor(gen)?.onSheetTop?.invoke(topPx)
     }
 
+    /** Feature B: whether the sheet of [gen] was opened during a task, to ask "Start a new task?". */
+    fun newTask(gen: Long): Boolean = callbacksFor(gen)?.newTask == true
+
+    /**
+     * Feature B: "Type" in the new-task sheet of [gen]. The old task ends at this choice; the sheet stays
+     * open, its field ready, and the generation goes on.
+     */
+    fun chooseType(gen: Long) {
+        callbacksFor(gen)?.onChooseType?.invoke()
+    }
+
     fun done(gen: Long) {
         val cb = callbacksFor(gen) ?: return
         callbacks = null
@@ -143,9 +162,12 @@ class AndroidListenSheet(context: Context) : ListenSheetPort {
         onTyped: (String) -> Unit,
         language: Language,
         onSheetTop: (Int) -> Unit,
+        newTask: Boolean,
+        onChooseType: () -> Unit,
     ) {
-        val callbacks =
-            ListenSheetBridge.Callbacks(onShown, onTapToSpeak, onDone, onCancel, typingAllowed, onTyped, language, onSheetTop)
+        val callbacks = ListenSheetBridge.Callbacks(
+            onShown, onTapToSpeak, onDone, onCancel, typingAllowed, onTyped, language, onSheetTop, newTask, onChooseType,
+        )
         val gen = ListenSheetBridge.open(callbacks)
         val intent = Intent(appContext, ListenActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

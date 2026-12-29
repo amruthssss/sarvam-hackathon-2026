@@ -148,6 +148,7 @@ class GuideControllerTypingTest {
         first.onTypeForMe()
         // The step's app goes with the fill: nothing is typed into another app in front.
         assertEquals(listOf(Triple(SETTINGS, TARGET, "cooking videos")), rig.typer.fills)
+        rig.scheduler.advance(SessionMachine.AFTER_TYPING_READ_DELAY_MS) // Feature H: read once suggestions can show
         assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
         rig.background.flush()
 
@@ -161,6 +162,34 @@ class GuideControllerTypingTest {
         assertEquals(1, rig.typer.fills.size)
         assertEquals(2, rig.api.steps.size)
         assertTrue(rig.typeCard.dones.isEmpty())
+    }
+
+    /**
+     * Feature H: typing "airport" brings a list of places a moment later. The next step is asked only
+     * after [SessionMachine.AFTER_TYPING_READ_DELAY_MS], so its read shows the list and the guide can
+     * say which one to choose. Nothing is read or sent the moment the words go in.
+     */
+    @Test
+    fun theNextStepSeesTheSuggestionsTheFillBrings() {
+        val rig = Rig()
+        rig.toStep(wav) { typeStep(it, words = "airport") }
+        val reads = rig.screen.reads
+        rig.thenAnswer { response(it) }
+        rig.typeCard.offers.single().onTypeForMe()
+        assertEquals(listOf(Triple(SETTINGS, TARGET, "airport")), rig.typer.fills)
+        assertEquals(1, rig.api.steps.size, "nothing is asked the moment the words go in")
+        assertEquals(reads, rig.screen.reads, "nor is the screen read before the list can show")
+        assertEquals(Phase.THINKING, rig.controller.phase)
+
+        val listed = screen(SETTINGS, "airport", "Kempegowda International Airport", "Airport Road")
+        rig.screen.next = listed
+        rig.scheduler.advance(SessionMachine.AFTER_TYPING_READ_DELAY_MS - 1)
+        assertEquals(1, rig.api.steps.size)
+        rig.scheduler.advance(1)
+        rig.background.flush()
+        assertEquals(2, rig.api.steps.size)
+        assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
+        assertEquals(listed.snapshot, rig.api.steps.last().screen)
     }
 
     @Test
@@ -180,6 +209,7 @@ class GuideControllerTypingTest {
         assertEquals(highlightsBefore, rig.overlay.highlights.size)
 
         done.onDone()
+        rig.scheduler.advance(SessionMachine.AFTER_TYPING_READ_DELAY_MS) // Feature H: read once suggestions can show
         assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
         done.onDone() // a second tap reports nothing more
         assertEquals(2, rig.api.steps.size)
@@ -213,8 +243,9 @@ class GuideControllerTypingTest {
         assertTrue(rig.typer.fills.isEmpty())
         assertEquals(1, rig.api.steps.size)
         done.onDone()
-        assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
         assertEquals(Phase.THINKING, rig.controller.phase)
+        rig.scheduler.advance(SessionMachine.AFTER_TYPING_READ_DELAY_MS) // Feature H: read once suggestions can show
+        assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
     }
 
     @Test
@@ -281,6 +312,7 @@ class GuideControllerTypingTest {
         assertEquals(2, rig.typeCard.offers.size)
         again.onTypeForMe()
         assertEquals(1, rig.typer.fills.size)
+        rig.scheduler.advance(SessionMachine.AFTER_TYPING_READ_DELAY_MS) // Feature H: read once suggestions can show
         assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
     }
 
@@ -300,6 +332,7 @@ class GuideControllerTypingTest {
         assertEquals(1, rig.typeCard.offers.size)
         assertEquals(2, rig.typeCard.dones.size)
         rig.typeCard.dones.last().onDone()
+        rig.scheduler.advance(SessionMachine.AFTER_TYPING_READ_DELAY_MS) // Feature H: read once suggestions can show
         assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
         assertTrue(rig.typer.fills.isEmpty())
     }

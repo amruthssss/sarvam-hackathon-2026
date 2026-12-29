@@ -64,12 +64,16 @@ import kotlin.math.roundToInt
  * Spec 14.1: when the person turned on typed requests, "Type" sits beside "Tap to speak" and opens a
  * one-line field in this window, with Send. The person types; the app types nothing. The words stay in
  * memory until Send hands them over: never logged, never in saved state, never offered to autofill.
+ *
+ * Feature B: a sheet opened by a tap during a task asks "Start a new task?" and its Cancel reads "Keep
+ * going" (the task goes on). "Tap to speak" or "Type" ends that task; the sheet then goes on as usual.
  */
 class ListenActivity : ComponentActivity() {
     private var generation = NO_GENERATION
     private var listening by mutableStateOf(false)
     private var typingAllowed = false
     private var typing by mutableStateOf(false)
+    private var newTask = false
 
     /** Item 6: the sheet's top edge on screen as last reported, so only a move is reported again. */
     private var reportedTop: Int? = null
@@ -82,6 +86,7 @@ class ListenActivity : ComponentActivity() {
             return
         }
         typingAllowed = ListenSheetBridge.typingAllowed(generation)
+        newTask = ListenSheetBridge.newTask(generation)
         val labels = SheetText.forLanguage(ListenSheetBridge.language(generation))
         // Review T1 M7: content capture off on API 29 too (API 30+ also excludes the field itself).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -94,14 +99,23 @@ class ListenActivity : ComponentActivity() {
         resizeForKeyboard()
         setContent {
             NativeGuideTheme {
+                val controls = ListenSheetLayout.controls(typingAllowed, listening, typing)
                 ListenSheetContent(
                     labels = labels,
-                    controls = ListenSheetLayout.controls(typingAllowed, listening, typing),
+                    controls = controls,
+                    title = ListenSheetLayout.title(labels, controls, newTask),
+                    cancelLabel = ListenSheetLayout.cancelLabel(labels, newTask, listening, typing),
                     onTapToSpeak = {
                         listening = true
                         ListenSheetBridge.tapToSpeak(generation)
                     },
-                    onType = { typing = true },
+                    onType = {
+                        if (!typing) {
+                            typing = true
+                            // Feature B: in the new-task sheet, choosing Type ends the running task.
+                            if (newTask) ListenSheetBridge.chooseType(generation)
+                        }
+                    },
                     onSend = { text ->
                         if (TypedRequest.toSend(text) != null) {
                             ListenSheetBridge.typed(generation, text)
@@ -162,6 +176,8 @@ class ListenActivity : ComponentActivity() {
 private fun ListenSheetContent(
     labels: SheetLabels,
     controls: List<SheetControl>,
+    title: String,
+    cancelLabel: String,
     onTapToSpeak: () -> Unit,
     onType: () -> Unit,
     onSend: (String) -> Unit,
@@ -175,7 +191,6 @@ private fun ListenSheetContent(
     // Memory only: deliberately not saveable, so the words never reach saved instance state.
     var text by remember { mutableStateOf("") }
     val canSend = TypedRequest.toSend(text) != null
-    val title = if (SheetControl.TYPE in controls || SheetControl.TEXT_FIELD in controls) labels.titleTyping else labels.title
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Surface(
             color = Color.White,
@@ -228,7 +243,7 @@ private fun ListenSheetContent(
                     }
                 }
                 TextButton(onClick = onCancel, modifier = tall.fillMaxWidth()) {
-                    Text(labels.cancel, style = MaterialTheme.typography.labelLarge)
+                    Text(cancelLabel, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

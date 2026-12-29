@@ -6,7 +6,9 @@ import app.nativeguide.settings.KeyStatus
 import app.nativeguide.settings.KeyVault
 import app.nativeguide.settings.MapStore
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 
@@ -53,10 +55,42 @@ class KeyCardTest {
         val rejected = checkSavedKey(KeyVault(store, cipher)) { KeyCheckStatus.KEY_INVALID }
 
         assertEquals(key, sent)
-        assertEquals(KeyLine("Your key works.", good = true), works.line)
+        // v2-D: a key that passed the test says so, with what it means; a failure keeps its own line.
+        assertEquals(KeyLine("Tested and encrypted", good = true, detail = TESTED_DETAIL), works.line)
         assertEquals(KeyStatus.SAVED, works.keyStatus)
         assertEquals(KeyLine(KeyCheckStatus.KEY_INVALID.message, good = false), rejected.line)
         assertEquals(KeyStatus.SAVED, rejected.keyStatus)
+    }
+
+    /** v2-D: the button is "Test key"; a passed test reads "Tested and encrypted"; no part of the key is shown. */
+    @Test
+    fun testKeyCopy() {
+        assertEquals("Test key", TEST_KEY_LABEL)
+        assertEquals("Testing\u2026", TESTING)
+        assertEquals("Tested and encrypted", TESTED_AND_ENCRYPTED)
+        assertEquals(
+            "The NativeGuide server and Sarvam accepted your key. It is stored encrypted on this phone.",
+            TESTED_DETAIL,
+        )
+        // The home screen uses the constants: the old wording is gone from the key card's sources.
+        val home = java.io.File(System.getProperty("repo.dir"), "android/app/src/main/kotlin/app/nativeguide/home")
+        for (name in listOf("HomeScreen.kt", "KeyCard.kt", "DevSetupCopy.kt")) {
+            val text = java.io.File(home, name).readText()
+            assertFalse("Check key" in text, name)
+            assertFalse("Checking\\u2026" in text || "Checking\u2026" in text, name)
+        }
+        assertTrue("Text(TEST_KEY_LABEL)" in java.io.File(home, "HomeScreen.kt").readText())
+
+        // No line the card can show quotes the key, whatever the server said.
+        KeyVault(store, cipher).save(key)
+        for (status in KeyCheckStatus.entries) {
+            for (dev in listOf(false, true)) {
+                val line = checkSavedKey(KeyVault(store, cipher), dev) { status }.line
+                assertFalse(key.take(6) in line.text || key.takeLast(6) in line.text, status.name)
+                assertFalse(line.detail?.let { key.take(6) in it || key.takeLast(6) in it } ?: false, status.name)
+                assertEquals(if (status == KeyCheckStatus.OK) TESTED_DETAIL else null, line.detail, status.name)
+            }
+        }
     }
 
     @Test
