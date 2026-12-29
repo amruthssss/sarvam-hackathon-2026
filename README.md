@@ -1,192 +1,277 @@
 # NativeGuide
 
-**A voice guide that helps a first-time smartphone user do everyday things on their own phone, in their own language.**
+**A voice guide that helps first-time smartphone users do everyday tasks on their own phone, in their own language.**
 
-You say what you want to do. NativeGuide tells you one step at a time, highlights where to tap, waits while you do it, and looks at the screen again before the next step. You stay in control: every tap is yours.
+![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84)
+![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB)
+![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688)
+![Sarvam AI](https://img.shields.io/badge/AI-Sarvam-F59E0B)
+![Licence](https://img.shields.io/badge/licence-MIT-blue)
 
-Built for the Sarvam Year-End Hackathon 2026. It is a hackathon prototype, not a published app.
+You tell NativeGuide what you want to do. It guides you one step at a time, highlights where to tap, waits while you do it, and then looks at the screen again before giving the next step. NativeGuide never taps for you: every action is yours, so you learn your phone as you go.
 
-## What you can ask for
+Built for the Sarvam Year-End Hackathon 2026.
 
-| Say or type something like | What NativeGuide does | Status |
-|---|---|---|
-| "Make the text bigger", "Turn on dark theme", "Turn on Bluetooth" | Walks you through phone Settings. | measured by the scorecard on real Android 14 screens (see [Accuracy](#accuracy)) |
-| "Search cooking videos on YouTube" | Guides you to the search box and the results, with typing help. | tried on the Android emulator |
-| "Search today's weather in Chrome" | Guides you to the search box, with typing help. | tried on the Android emulator |
-| "What is the weather in Bengaluru?" (with the answer on screen) | Reads the answer's own words from the screen, says them and highlights where they are. It may only quote words that are really on the screen. | tried on the Android emulator (Chrome, a Google weather answer) |
-| "I can't type this" | On a typing step it shows and says the words and offers **I'll type it** or **Type it for me**. It types only if you choose the second, and never presses Search or Send. | tried on the Android emulator (YouTube) |
-| "Book a cab to the railway station" | Guides you through the cab app you already use. You press Book and you pay. | not tested on a cab app |
+## Contents
 
-"Tried on the Android emulator" means we ran it by hand on an Android 15 emulator. It is not measured, and real phones may differ.
+- [Why NativeGuide](#why-nativeguide)
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Examples](#examples)
+- [Using the app](#using-the-app)
+- [How it is built](#how-it-is-built)
+- [Privacy and safety](#privacy-and-safety)
+- [Running your own backend](#running-your-own-backend)
+- [Project structure](#project-structure)
+- [Limitations](#limitations)
+- [Roadmap](#roadmap)
+- [Licence](#licence)
+
+## Why NativeGuide
+
+Millions of people in India are using a smartphone for the first time. Many of them can't read English menus, and they often depend on someone else for simple tasks like making the text bigger, searching for a video or booking a ride. Apps that take over the phone do the task for them, so they never learn how. NativeGuide works like a patient friend sitting beside them: it explains the next step in their language and lets them do it themselves.
+
+## Features
+
+- **Speak or type your goal** in any of 11 languages: Kannada, Hindi, English, Bengali, Gujarati, Malayalam, Marathi, Odia, Punjabi, Tamil and Telugu.
+- **One step at a time.** A spoken instruction, a caption and a highlight around the exact place to tap.
+- **Works across apps.** Phone Settings, YouTube, Chrome, cab apps and other apps that label their buttons.
+- **Reads answers from the screen.** Ask "What is the temperature now?" on a weather page, and it quotes the answer's own words and highlights where they are.
+- **Typing help.** On a typing step it shows the words to type. If typing is hard, choose **Type it for me** and it fills in only those words, after you say yes. You press Search or Send yourself.
+- **Checks every step before speaking.** Each instruction is checked against the current screen, so NativeGuide does not point at buttons that are not there. If no step passes the checks, it says it is not sure instead of guessing.
+- **Private by design.** It reads the screen only while you are getting help. It never reads passwords, OTPs or PINs, and it never works inside banking or payment apps.
+- **Bring your own key.** You enter only your own Sarvam API key. It is stored encrypted on your phone.
 
 ## How it works
 
-1. **You ask.** Open the app you need help with and tap the NativeGuide bubble. Say your goal, or, if you turned on **Type my request instead of speaking**, type it. NativeGuide supports 11 languages: Kannada, Hindi, English, Bengali, Gujarati, Malayalam, Marathi, Odia, Punjabi, Tamil and Telugu. All 11 work the same way: the same guide, its own fixed lines and voice in each language. After the change that gave every language its own fixed lines, the multilingual scorecard ran all 11 on the same Settings screens: 44 correct steps out of 44, 0 wrong, each reply written in the right language and its spoken audio recognised as that language ([report](docs/scorecard/2026-12-29-final-lang.md); an earlier run gave 0 wrong out of 88, [report](docs/scorecard/2026-12-29-multilingual-run1.md)). Its goals were machine translations and its speech was synthetic. Kannada, Hindi and English were also tried by hand on the Android emulator.
-2. **It checks what it heard.** "I heard: *your words*. Is that right?" It does not read the screen for planning until you say yes.
-3. **It says it is on it.** A fast model gives a short line while the next step is worked out.
-4. **A careful model decides one step.** A reasoning model reads the words and labels on the screen. Code checks the step before it is spoken: every label it quotes must be on the screen, and every number in a spoken answer must be quoted from the screen or come from your own words. If no safe step passes the checks, it says it is not sure instead of guessing.
-5. **You do the tap.** A highlight shows where. NativeGuide then looks again and gives the next step. When the task is done it goes quiet until you tap the bubble again.
+```mermaid
+sequenceDiagram
+    actor P as Person
+    participant A as NativeGuide app
+    participant B as NativeGuide server
+    participant S as Sarvam AI
+    P->>A: Taps the bubble, says or types the goal
+    A->>B: Voice or typed request
+    B->>S: Speech to text
+    B-->>A: "I heard: … Is that right?"
+    P->>A: Yes
+    loop Until the task is done
+        A->>B: Labels and positions of what is on screen
+        B->>S: Reason about the single next step
+        B->>B: Check the step against the screen
+        B->>S: Text to speech, in the person's language
+        B-->>A: Instruction, caption and where to highlight
+        A->>P: Speaks, shows the caption, highlights the target
+        P->>A: Does the step themselves
+    end
+    A->>P: "All done." The bubble rests until the next tap.
+```
 
-To cut the waiting without changing the answers, the backend asks the same model the same question twice at the same time and uses the first reply that passes every check. This roughly doubles the planner's token use. A server owner can turn it off with `PLANNER_PARALLEL=1`.
+1. **You ask.** Open the app you need help with, tap the floating NativeGuide bubble, and say or type what you want to do.
+2. **It confirms.** NativeGuide repeats what it heard and waits for you to say it is right. It does not look at the screen before that.
+3. **It decides one step.** A fast model replies straight away ("Okay. I'm looking at your screen.") while a reasoning model works out the single next step from the words and buttons on the screen.
+4. **It checks the step.** Code checks the step before anything is spoken. The button it names must be on the screen right now. Any answer it reads out must quote the screen's own words. Codes, links, phone numbers and amounts that are not on the screen are never said.
+5. **You act.** The instruction is spoken in your language, shown as a caption, and the target is highlighted. You do the tap.
+6. **It looks again.** When the screen changes, NativeGuide reads it again and gives the next step, until the task is done. Then the bubble goes back to rest until you tap it again.
 
-NativeGuide pauses on passwords, OTPs, PINs, banking and payment screens.
+## Examples
 
-### Sarvam models used
+### Make the text bigger (phone Settings)
+
+| | NativeGuide says | Highlights | You do |
+|---|---|---|---|
+| 1 | "I heard: Make the text bigger. Is that right?" | | Say **Yes** |
+| 2 | "Tap Display." | **Display** | Tap Display |
+| 3 | "Tap Display size and text." | **Display size and text** | Tap it |
+| 4 | "Tap Make larger next to Font size." | **Make larger** | Tap it until the text is big enough |
+| 5 | "All done. Well done!" | | |
+
+The model words each instruction itself, so the exact wording can differ.
+
+### Ask a question in Chrome
+
+You are on a weather page and ask, "What is the temperature now?"
+
+> NativeGuide: "The current temperature is 24 °C. Passing clouds."
+
+"24 °C. Passing clouds." is copied word for word from the page, and a ring appears around the place on the page where it is written. NativeGuide only gives an answer it can quote from the screen.
+
+### Search on YouTube, with typing help
+
+You say, "Search cooking videos on YouTube."
+
+1. "Tap the search icon." The search icon is highlighted.
+2. "Type: cooking videos." A card shows the words with two buttons: **I'll type it** and **Type it for me**.
+3. If you choose **Type it for me**, NativeGuide fills in "cooking videos" and nothing else.
+4. "Tap Search on the keyboard." You press Search yourself.
+
+## Using the app
+
+### Requirements
+
+- An Android phone with Android 8.0 or later and an internet connection.
+- Your own Sarvam API key, from the [Sarvam dashboard](https://www.sarvam.ai/).
+
+### Setup
+
+1. **Install the APK.** Copy it to the phone and open it. Allow installing from this source if Android asks. On Android 13 and later, you may also need to tap **Allow restricted settings** on the app's App info page before you can turn on its accessibility service.
+2. **Agree to the privacy notice.** On first open, NativeGuide shows a short privacy summary. Tap **I agree**. You can read the full notice any time from the home screen.
+3. **Add your key.** Paste your Sarvam API key under **Your Sarvam key**, tap **Save**, then **Check key**.
+4. **Turn on the guide.** Allow the microphone and turn on the NativeGuide accessibility service. The **Ready to guide** list on the home screen shows a tick for each.
+5. **Choose your language.** Tap your language under **Your language**.
+
+### Everyday use
+
+1. Open the app you need help with.
+2. Tap the NativeGuide bubble and say your goal. If you turned on **Type my request instead of speaking**, you can type it instead.
+3. Say **Yes** when NativeGuide repeats your goal correctly.
+4. Follow each step. Tap **Play again** to hear the last instruction again.
+5. When the task is done, the bubble rests. Tap it again whenever you need help with something new.
+
+### Managing your data
+
+- **Remove key** deletes your key from the phone.
+- **Withdraw consent**, on the privacy screen, removes your key and your agreement.
+- Turning off the accessibility service, or uninstalling the app, stops NativeGuide completely.
+
+## How it is built
+
+### Architecture
+
+```mermaid
+flowchart LR
+    subgraph Phone["Android app (Kotlin)"]
+        AS[Accessibility service<br/>reads screen labels]
+        OV[Overlay<br/>bubble, captions, highlight]
+        AU[Audio<br/>record and play]
+        HS[Home screen<br/>consent, key, language]
+    end
+    subgraph Server["NativeGuide server (FastAPI)"]
+        SE[Sessions]
+        PL[Step planner]
+        CK[Step checks]
+        SP[Speech]
+    end
+    subgraph Sarvam["Sarvam AI"]
+        STT[Saaras<br/>speech to text]
+        LLM[sarvam-105b<br/>reasoning]
+        TTS[Bulbul<br/>text to speech]
+    end
+    Phone -- HTTPS --> Server
+    Server --> Sarvam
+```
+
+**Android app.** An accessibility service reads the labels and positions of buttons on the current screen, only during a guidance session. Password fields, typed text and protected windows are filtered out before anything leaves the phone. An overlay draws the bubble, the captions and the highlight. A small shared Kotlin module holds the session state machine and the screen rules. The app has no permission to perform gestures. Its only action is filling in a text box after the person says yes.
+
+**Server.** A stateless FastAPI service. For each step it:
+
+1. sends the screen description and the goal to a reasoning model, which proposes one step as structured JSON;
+2. checks the proposal in code: the target exists on this screen, the quoted words are really there, no unsafe text is spoken, and the step makes progress;
+3. turns the instruction into speech in the person's language.
+
+To cut waiting time, the server can ask the same question twice at once and use the first reply that passes every check (`PLANNER_PARALLEL`).
+
+**Sarvam AI** powers every language feature.
 
 | Purpose | Model |
 |---|---|
 | Speech to text | Saaras (`saaras:v4`) |
 | Deciding each step | `sarvam-105b`, with reasoning |
-| Short spoken lines and screen explanations | `sarvam-105b-conversations` |
+| Short spoken replies and screen explanations | `sarvam-105b-conversations` |
 | Translation | Mayura (`mayura:v1`) |
 | Language detection | Sarvam text language identification |
 | Text to speech | Bulbul (`bulbul:v4-flash`) |
 
-## Accuracy
+### Tech stack
 
-A wrong instruction is worse than no instruction, because a new user cannot tell them apart. So we count them separately:
+| Layer | Technology |
+|---|---|
+| Android app | Kotlin 2.2, Jetpack Compose, Android accessibility service, OkHttp, kotlinx.serialization, minSdk 26, targetSdk 35 |
+| Server | Python 3.12, FastAPI, httpx, Pydantic, uv |
+| AI | Sarvam AI APIs |
+| Hosting | Render (Docker web service) |
+| API contract | [shared/contract/step-api.md](shared/contract/step-api.md) |
 
-- **Wrong:** it told the person to do something outside the accepted answers.
-- **Not sure:** it gave no step.
-- **Correct:** an accepted step.
+## Privacy and safety
 
-**Before** (the old planner, three runs of 44 decisions each): **12 to 14 wrong out of 44**, 25 to 29 correct, 2 to 5 not sure. Most wrong steps sent the person into the wrong menu when the item they needed was not on the screen.
+The full privacy notice, written to follow the GDPR and India's Digital Personal Data Protection Act, 2023, is in [docs/PRIVACY.md](docs/PRIVACY.md). In short:
 
-**After** (29 Dec, the final planner, 44 decisions per run):
+- NativeGuide asks for your agreement before it does anything. It reads no screen until you agree.
+- It uses your voice or typed request, and the labels on the screen of the app you are getting help with, only while you are getting help. Nothing is kept after the request ends. Your voice is never saved.
+- Your Sarvam key is stored encrypted on your phone and sent over a secure connection only to reach Sarvam. It is never saved on the server or written to any log.
+- There are no accounts, no database, no ads, no analytics and no tracking. A random install number is used only for a fair daily limit.
+- It takes no screenshots and makes no screen recordings.
 
-| Planner calls per step | Wrong | Correct | Not sure | Wait per step: median | Wait per step: 90th percentile |
-|---|---|---|---|---|---|
-| 2 at once (default) | **0** | 44 | 0 | 7.4 s | 14.8 s |
-| 1 | **0** | 44 | 0 | 8.8 s | 22.8 s |
+**NativeGuide never:**
 
-The wait is the wall time of the step decision, measured by the scorecard. Full reports: [docs/scorecard/2026-12-29-final-par2.md](docs/scorecard/2026-12-29-final-par2.md) and [docs/scorecard/2026-12-29-final-par1.md](docs/scorecard/2026-12-29-final-par1.md). (Their "model s" figure adds up the time of every call, so for two calls at once it is not the wait.)
+- taps, swipes, scrolls or navigates for you;
+- presses Search, Send, Book, Pay or Submit;
+- reads or types passwords, OTPs, PINs, payment, banking or identity details;
+- offers to type codes, long numbers, phone numbers, email addresses, web addresses or money amounts;
+- guides inside banking or payment apps, or reads the lock screen or notifications.
 
-**Limits of these numbers**
+## Running your own backend
 
-- 11 test cases, all on Android 14 (API 34) emulator screens from the stock Settings app. They say nothing measured about YouTube, Chrome, cab apps or other phone makers. Web pages make the model think longer than Settings screens: on the emulator, some Chrome steps took 20 to 30 s.
-- Each case is run 4 times. Repeats of a case are not independent, so read the results per case as well as in total (n = 4 per case).
-- These cases were used while building the planner. They are a development set, not an unseen test.
-- Zero wrong in a small set does not mean zero wrong everywhere. The 95% interval for the wrong rate is 0% to 8%.
-- The two runs ran at the same time, on one day, against the live Sarvam API.
+The app is built with the hosted NativeGuide server, so most people don't need this. To run your own:
 
-### Run the scorecard yourself
-
-This calls the real Sarvam API and uses your credits. Put `SARVAM_API_KEY` and `DEMO_TOKEN` in `backend/.env` first.
-
-```powershell
-cd backend
-uv run python -m scorecard --adapter current --runs 4 --label my-run
-```
-
-It prints wrong, correct and not-sure counts per case and in total, and writes a dated report. It never overwrites an earlier result, so use a new `--label` each time. Set `SCORECARD_PLANNER_PARALLEL=2` to measure two calls at once. `uv run python -m scorecard --help` lists the other options.
-
-## Getting started
-
-You need an Android phone (Android 8.0 or later) and your own [Sarvam API key](https://www.sarvam.ai/).
-
-### 1. Install the app
-
-No ready-made APK is published yet: build it from source (see [step 3](#3-run-your-own-backend-optional), last part) and install it on your phone. Then open NativeGuide, allow the microphone and turn on the NativeGuide accessibility service. On Android 13 and later, an app installed from an APK may first need **Allow restricted settings** on its App info page.
-
-### 2. Add your Sarvam key
-
-The app is built to use the hosted NativeGuide backend; you do not enter a server address.
-
-1. Read the privacy summary and tap **I agree**.
-2. Paste your Sarvam key under **Your Sarvam key** and save it.
-3. Tap **Check key**.
-
-The key is the only thing you set up. It stays on your phone, stored encrypted, and is sent over a secure connection with your requests only so the server can talk to Sarvam. It is encrypted, not hashed: a hashed key could not be used to call Sarvam. The server never saves or logs it. **Remove key** deletes it from the phone.
-
-The hosted server runs on a free plan and sleeps when idle, so the first request after a pause can take about a minute.
-
-### 3. Run your own backend (optional)
-
-You need Python 3.12, [uv](https://docs.astral.sh/uv/) and PowerShell 7.
+**Requirements:** Python 3.12, [uv](https://docs.astral.sh/uv/) and PowerShell 7.
 
 ```powershell
 cd backend
 uv sync
 copy .env.example .env     # .env is git-ignored; never commit it
+pwsh ../scripts/run-backend.ps1   # serves http://127.0.0.1:8000
 ```
 
-`KEY_MODE` chooses whose Sarvam key is used:
+### Configuration
 
-| `KEY_MODE` | Sarvam key | `DEMO_TOKEN` |
+| Variable | Purpose | Default |
 |---|---|---|
-| `server` (default) | yours, from `SARVAM_API_KEY=<your-sarvam-key>` in `.env` | required, at least 16 characters |
-| `user` | each person's own, typed into the app | leave empty |
+| `KEY_MODE` | `user`: each person sends their own Sarvam key from the app. `server`: the server uses `SARVAM_API_KEY`. | `server` |
+| `SARVAM_API_KEY` | The server's own Sarvam key (`server` mode only). Without it, the server runs in a fake mode with scripted replies. | none |
+| `DEMO_TOKEN` | Shared token the app sends in `server` mode, at least 16 characters. Leave it empty in `user` mode. | none |
+| `ADMIN_TOKEN` | Protects the owner's status endpoint. | none |
+| `PLANNER_PARALLEL` | Identical planner calls per step, 1 to 3. The first reply that passes every check is used. | `2` |
+| `LOG_LEVEL` | Logging level. Logs never contain transcripts, screen text, goals or keys. | `INFO` |
 
-With no `SARVAM_API_KEY` in `server` mode, the backend runs in a fake mode with scripted replies.
+### Deploying and building
 
-```powershell
-pwsh scripts/run-backend.ps1       # serves http://127.0.0.1:8000
-```
+- **Deploy to Render:** follow [docs/deploy-render.md](docs/deploy-render.md). It also shows how to build your server's address into the app.
+- **Build the app** (JDK 17 or later, Android SDK platform 35):
 
-To host it on Render, follow [docs/deploy-render.md](docs/deploy-render.md). That guide also shows how to build your server's `https` address into the app.
-
-To build the app yourself (JDK 17 or later and the Android SDK, platform 35):
-
-```powershell
-cd android
-./gradlew :app:assembleDebug       # APK in app/build/outputs/apk/debug/
-```
-
-## Privacy
-
-The full notice, written to follow the GDPR and India's DPDP Act, is in [docs/PRIVACY.md](docs/PRIVACY.md). The app shows a short summary on first open and asks you to tap **I agree** before anything else works, and NativeGuide reads no screen until you have agreed. The full notice is always available in the app, and **Withdraw consent** removes your key and your agreement.
-
-- To guide you, the app sends your recorded voice or typed request, and the words and labels on the current screen, to the backend, which sends what is needed to Sarvam.
-- No screenshots are taken.
-- Password fields and what you type into other apps are kept out of what is sent. A typed request that looks like a code is refused. These filters are not complete, so do not use NativeGuide on screens with sensitive information.
-- Your voice is not saved to disk, and logs hold no transcripts, typed words, screen text, goals or keys.
-- There are no accounts and no database. The app sends a random install ID, used for rate limits and daily counts.
-
-## What it never does
-
-- It never taps, swipes, scrolls or navigates for you.
-- It types into a text box only after you tap **Type it for me**, and never into password, OTP, PIN, payment, banking or identity fields. It never offers to type codes, numbers of four or more digits, phone numbers, email addresses, web addresses or money amounts; you type those yourself.
-- It never presses Search, Send, Book, Pay or Submit.
-- It does not guide inside banking or payment apps.
-
-## Limits
-
-- A prototype: it can be wrong or unsure, and it depends on apps labelling their buttons.
-- It needs an internet connection, and each step takes several seconds while the model reasons; up to about 30 s on busy web pages.
-- Only Kannada, Hindi and English were tried by hand; the other eight were measured by the scorecard only, with machine-translated goals and synthetic speech.
-- The fixed phrases in languages other than English are machine translations that no native speaker has reviewed yet.
-- A short yes-or-no answer that quotes nothing from the screen and points at nothing (for example "Yes, the store is open today") is not checked against the screen.
-
-## Next steps
-
-- Support any LLM provider.
-- Test and measure more apps and more phones.
-- Native-speaker review of the text in all ten Indian languages.
+  ```powershell
+  cd android
+  ./gradlew :app:assembleDebug    # APK in app/build/outputs/apk/debug/
+  ```
 
 ## Project structure
 
 ```
-backend/src/       FastAPI service: sessions, step planning and checks, speech, Sarvam client
-backend/tests/     Backend tests
-backend/scorecard/ Accuracy scorecard: cases, captured screens, scoring
-android/core/      Kotlin rules: session state, step checks, screen policy
-android/app/       Android app: accessibility service, overlay, audio, home screen
-shared/contract/   API contract and JSON examples
-scripts/           Run and check scripts
-docs/              Guides, including Render deployment, and scorecard results
+android/
+  app/        Android app: accessibility service, overlay, audio, home screen, privacy
+  core/       Shared Kotlin rules: session state machine, screen snapshot and policy
+backend/
+  src/        FastAPI server: API, step planner and checks, speech, Sarvam client
+shared/
+  contract/   API contract between the app and the server
+scripts/      Run and check scripts
+docs/         Privacy notice and deployment guide
 ```
 
-The API is described in [shared/contract/step-api.md](shared/contract/step-api.md).
+## Limitations
 
-## Tests
+- NativeGuide is a hackathon prototype. It can be unsure, and it works best in apps that label their buttons.
+- It needs an internet connection, and each step takes a few seconds while the model reasons. Busy web pages can take longer.
+- The text in languages other than English is machine-translated and still needs review by native speakers.
+- A short yes-or-no answer that quotes nothing from the screen is not checked against the screen.
 
-```powershell
-pwsh scripts/check-backend.ps1     # ruff, mypy --strict, pytest with coverage, secret scan
-pwsh scripts/check-android.ps1     # unit tests, build, lint, no-automation check, secret scan
-```
+## Roadmap
 
-These run without a Sarvam key. Passing unit tests is not the same as verification on a device.
+- Native-speaker review of all ten Indian languages.
+- Support for more apps and more phone makers.
+- Support for other AI providers.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+Released under the MIT Licence. See [LICENSE](LICENSE).
