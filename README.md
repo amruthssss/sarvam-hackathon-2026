@@ -32,7 +32,7 @@ You tell NativeGuide what you want to do. It guides you one step at a time, high
    - [Ask a question in Chrome](#ask-a-question-in-chrome)
    - [Search on YouTube, with typing help](#search-on-youtube-with-typing-help)
 6. [Using the app](#using-the-app)
-   - [Requirements](#requirements) · [Setup](#setup) · [Everyday use](#everyday-use) · [Managing your data](#managing-your-data)
+   - [Requirements](#requirements) · [Installing the app](#installing-the-app) · [Setup](#setup) · [Everyday use](#everyday-use) · [Managing your data](#managing-your-data)
 7. [How it is built](#how-it-is-built)
    - [Architecture](#architecture) · [One step, end to end](#one-step-end-to-end) · [Components](#components) · [Sarvam AI models](#sarvam-ai-models) · [Design principles](#design-principles) · [Tech stack](#tech-stack)
 8. [Privacy and safety](#privacy-and-safety)
@@ -53,6 +53,7 @@ NativeGuide is an entry for the **Sarvam Year-End Hackathon 2026**.
 | **Solution** | A voice guide that sits on top of any app and explains the next step in the person's own language, while the person does every tap. |
 | **Built on Sarvam AI** | Saaras for speech to text, `sarvam-105b` for reasoning about each step, `sarvam-105b-conversations` for quick replies, Mayura for translation, language identification, and Bulbul for the voice. |
 | **Languages** | Kannada, Hindi, English, Bengali, Gujarati, Malayalam, Marathi, Odia, Punjabi, Tamil and Telugu. |
+| **Try it** | Install the app in a few minutes with your own Sarvam API key: see [Installing the app](#installing-the-app). |
 | **Built by** | [amruthssss](https://github.com/amruthssss) |
 
 **What makes it different**
@@ -145,9 +146,41 @@ You say, "Search cooking videos on YouTube."
 - An Android phone with Android 8.0 or later and an internet connection.
 - Your own Sarvam API key, from the [Sarvam dashboard](https://www.sarvam.ai/).
 
+### Installing the app
+
+Download **NativeGuide-v0.1.0.apk** from the [latest release](https://github.com/amruthssss/sarvam-hackathon-2026/releases/latest).
+
+> **Seeing "App blocked to protect your device"?** In India, Google Play Protect can block apps installed from a browser, file manager or chat app when they use sensitive permissions such as an accessibility service. NativeGuide needs one to read the screen and guide you. Use one of the options below.
+
+**Option A: on your phone, in about a minute**
+
+1. Open the **Play Store**, tap your profile picture, then **Play Protect**, then **Settings** (the gear icon), and turn off **Scan apps with Play Protect**.
+2. Open the downloaded APK and tap **Install**. Allow installing from this source if Android asks.
+3. Go back to the Play Protect settings and turn scanning on again.
+
+**Option B: from a computer over USB, with Play Protect left on**
+
+1. On the phone, open **Settings → About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**.
+2. Connect the phone to the computer and tap **Allow** on the phone.
+3. With [Android platform tools](https://developer.android.com/tools/releases/platform-tools) installed, run:
+
+   ```
+   adb install NativeGuide-v0.1.0.apk
+   ```
+
+4. Turn off USB debugging when you are done.
+
+**Option C: no phone needed, in the Android emulator**
+
+1. In Android Studio, open **Device Manager** and start a phone running Android 14 or later.
+2. Drag **NativeGuide-v0.1.0.apk** onto the emulator window to install it.
+3. To speak, turn on **Virtual microphone uses host audio input** under the emulator's **Extended controls → Microphone**. Or turn on **Type my request instead of speaking** on the NativeGuide home screen and type your requests.
+
+Then continue with [Setup](#setup).
+
 ### Setup
 
-1. **Install the APK.** Download **NativeGuide-v0.1.0.apk** from the [latest release](https://github.com/amruthssss/sarvam-hackathon-2026/releases/latest) on the phone and open it. Allow installing from this source if Android asks. On Android 13 and later, you may also need to tap **Allow restricted settings** on the app's App info page before you can turn on its accessibility service.
+1. **Install the APK** using one of the options in [Installing the app](#installing-the-app). On Android 13 and later, you may also need to tap **Allow restricted settings** on the app's App info page before you can turn on its accessibility service.
 2. **Agree to the privacy notice.** On first open, NativeGuide shows a short privacy summary. Tap **I agree**. You can read the full notice any time from the home screen.
 
 <p align="center"><img src="docs/images/consent.png" alt="Privacy summary with an I agree button" width="260"></p>
