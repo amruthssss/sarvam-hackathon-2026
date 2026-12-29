@@ -28,19 +28,21 @@ Built for the Sarvam Year-End Hackathon 2026.
 
 ## Contents
 
-- [Screenshots](#screenshots)
-- [Why NativeGuide](#why-nativeguide)
-- [Features](#features)
-- [How it works](#how-it-works)
-- [Examples](#examples)
-- [Using the app](#using-the-app)
-- [How it is built](#how-it-is-built)
-- [Privacy and safety](#privacy-and-safety)
-- [Running your own backend](#running-your-own-backend)
-- [Project structure](#project-structure)
-- [Limitations](#limitations)
-- [Roadmap](#roadmap)
-- [Licence](#licence)
+| | Section | What you will find |
+|---|---|---|
+| **Discover** | [Screenshots](#screenshots) | NativeGuide listening, thinking and highlighting an answer |
+| | [Why NativeGuide](#why-nativeguide) | The problem it solves, and who it is for |
+| | [Features](#features) | Everything NativeGuide can do for you |
+| | [How it works](#how-it-works) | From your spoken request to each guided step |
+| | [Examples](#examples) | Everyday tasks, step by step |
+| **Use** | [Using the app](#using-the-app) | Install, set up in five steps, and use it every day |
+| | [Privacy and safety](#privacy-and-safety) | What is used, what is never used, and your rights |
+| **Build** | [How it is built](#how-it-is-built) | Architecture, Sarvam AI models and tech stack |
+| | [Running your own backend](#running-your-own-backend) | Self-hosting, configuration and deployment |
+| | [Project structure](#project-structure) | Where each part of the code lives |
+| **More** | [Limitations](#limitations) | What to keep in mind |
+| | [Roadmap](#roadmap) | What comes next |
+| | [Licence](#licence) | MIT |
 
 ## Why NativeGuide
 
