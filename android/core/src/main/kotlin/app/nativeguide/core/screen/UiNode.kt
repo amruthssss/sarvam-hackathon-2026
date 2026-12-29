@@ -37,7 +37,30 @@ interface UiNode {
      * out on the device; `:core` never compares against [text].
      */
     val contentDescriptionIsTypedText: Boolean
+
+    /** The node is a scrolling container. Read only; nothing is ever scrolled. */
+    val isScrollable: Boolean
+
+    /** The node offers to scroll forward, so its content continues past what is on screen. Read only. */
+    val canScrollForward: Boolean
+
+    /** The node offers to scroll down, which vertical toolkits add while more lies below. Read only. */
+    val hasScrollDownAction: Boolean
+
+    /** The node's collection shape (rows, columns) when it reports one, else null. Read only. */
+    val collectionRows: Int?
+    val collectionColumns: Int?
+
+    /** The node's widget class name, used only to tell sideways scrollers. Never sent. */
+    val className: String?
     val rect: RawRect
+
+    /**
+     * Where the node is drawn among its siblings (higher is drawn later, on top), or null when the
+     * platform does not say. [SnapshotBuilder] treats 0 for every sibling as no data, and then falls
+     * back to child order. Read only, never sent. Defaults to null for adapters that cannot tell.
+     */
+    val drawingOrder: Int? get() = null
 
     fun children(): List<UiNode>
 }

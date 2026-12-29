@@ -16,24 +16,103 @@ import app.nativeguide.core.net.RetryPolicy
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okio.BufferedSink
 
 /**
  * [GuideApi] over OkHttp. A retry sends the same request object again, so it carries the same id and
- * the backend replays. Nothing here logs, and no result carries the token or a response body.
+ * the backend replays. Nothing here logs, and no result carries the token, the key or a response body.
+ *
+ * The demo token (when set), the person's Sarvam key (when saved, spec 13.3) and the anonymous install
+ * id (spec 13.2) go only to the configured backend: they are added per network request, and only when
+ * that request's scheme, host and port are the backend's. A redirect elsewhere never carries them.
+ *
+ * [sarvamKey] is a reader, not the key: building a client (the guide service does so on the main thread)
+ * opens nothing. The key is read when a backend request is sent, on the thread that makes the call,
+ * which is always a background thread because every call here blocks.
  */
 class OkHttpGuideApi(
     private val baseUrl: String,
-    private val demoToken: String,
-    private val client: OkHttpClient = defaultClient(),
+    demoToken: String,
+    client: OkHttpClient = defaultClient(),
     private val sleep: (Long) -> Unit = Thread::sleep,
+    private val sarvamKey: () -> String? = { null },
+    installId: String? = null,
 ) : GuideApi {
+    private val backend: HttpUrl? = baseUrl.toHttpUrlOrNull()
+
+    // The class keeps Any's toString, so none of these values can reach a log through it.
+    private val fixedHeaders: List<Pair<String, String>> = listOfNotNull(
+        headerOrNull("X-Demo-Token", demoToken),
+        headerOrNull("X-Install-Id", installId),
+    )
+
+    private val client: OkHttpClient = client.newBuilder().addNetworkInterceptor(BackendHeaders()).build()
+
+    /** True only for the configured backend's own scheme, host and port. */
+    internal fun isBackend(url: HttpUrl): Boolean {
+        val home = backend ?: return false
+        return url.scheme == home.scheme && url.host == home.host && url.port == home.port
+    }
+
+    /** A network interceptor, so that it runs again for a redirect's request and can leave it bare. */
+    private inner class BackendHeaders : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val request = chain.request()
+            if (!isBackend(request.url)) return chain.proceed(request)
+            val headers = fixedHeaders + listOfNotNull(headerOrNull("X-Sarvam-Key", readKey()))
+            if (headers.isEmpty()) return chain.proceed(request)
+            val builder = request.newBuilder()
+            for ((name, value) in headers) builder.header(name, value)
+            return chain.proceed(builder.build())
+        }
+    }
+
+    /** The saved key, or null. A reader that fails counts as no key: nothing is thrown that could quote it. */
+    private fun readKey(): String? = try {
+        sarvamKey()
+    } catch (_: Exception) {
+        null
+    }
+
+    override fun checkKey(): KeyCheckStatus {
+        val request = post("v1/key/check", ByteArray(0).toRequestBody(null))
+        return when (val result = withRetries(request, JsonObject.serializer())) {
+            is ApiResult.Ok -> when ((result.value["status"] as? JsonPrimitive)?.contentOrNull) {
+                "ok" -> KeyCheckStatus.OK
+                "key_invalid" -> KeyCheckStatus.KEY_INVALID
+                "no_credits" -> KeyCheckStatus.NO_CREDITS
+                "unavailable" -> KeyCheckStatus.UNAVAILABLE
+                else -> KeyCheckStatus.FAILED
+            }
+            // No such endpoint: a backend from before hosted mode.
+            ApiResult.SessionGone -> KeyCheckStatus.FAILED
+            is ApiResult.Failed -> when (result.error) {
+                ApiError.KEY_REQUIRED -> KeyCheckStatus.KEY_REQUIRED
+                ApiError.KEY_INVALID -> KeyCheckStatus.KEY_INVALID
+                ApiError.NO_CREDITS -> KeyCheckStatus.NO_CREDITS
+                ApiError.RATE_LIMITED -> KeyCheckStatus.RATE_LIMITED
+                ApiError.UNAUTHORIZED -> KeyCheckStatus.UNAUTHORIZED
+                null -> KeyCheckStatus.FAILED
+            }
+        }
+    }
 
     override fun createSession(language: Language): ApiResult<String> {
         val body = json(CreateSessionRequest.serializer(), CreateSessionRequest(language))
@@ -49,6 +128,16 @@ class OkHttpGuideApi(
             .addFormDataPart("audio", "speech.wav", wav.toRequestBody(WAV))
             .build()
         return withRetries(post("v1/transcribe", body), TranscribeResponse.serializer())
+    }
+
+    override fun textTurn(sessionId: String, transcriptionId: String, language: Language, text: String): ApiResult<TranscribeResponse> {
+        val request = buildJsonObject {
+            put("session_id", sessionId)
+            put("transcription_id", transcriptionId)
+            put("language", ContractJson.encodeToJsonElement(Language.serializer(), language))
+            put("text", text)
+        }
+        return withRetries(post("v1/text-turn", json(JsonObject.serializer(), request)), TranscribeResponse.serializer())
     }
 
     override fun cancelTranscription(request: CancelTranscriptionRequest): ApiResult<CancelStatus> {
@@ -75,10 +164,10 @@ class OkHttpGuideApi(
             .setType(MultipartBody.FORM)
             .addFormDataPart("request", null, json(serializer, value))
 
+    /** The backend's headers are added by [BackendHeaders], never here. */
     private fun post(path: String, body: RequestBody): Request =
         Request.Builder()
             .url("$baseUrl/$path")
-            .header("X-Demo-Token", demoToken)
             .post(SentOncePerCall(body))
             .build()
 
@@ -120,9 +209,14 @@ class OkHttpGuideApi(
     private fun <T> attempt(request: Request, serializer: KSerializer<T>): Attempt<T> {
         var status: Int? = null
         var text = ""
+        var error: ApiError? = null
         try {
             client.newCall(request).execute().use { response ->
-                if (RetryPolicy.classify(response.code) == Outcome.SUCCESS) text = response.body!!.string()
+                if (RetryPolicy.classify(response.code) == Outcome.SUCCESS) {
+                    text = response.body!!.string()
+                } else if (response.code in ERROR_BODY_STATUSES) {
+                    error = errorOf(response)
+                }
                 status = response.code
             }
         } catch (_: IOException) {
@@ -134,7 +228,7 @@ class OkHttpGuideApi(
         return when (RetryPolicy.classify(status)) {
             Outcome.SUCCESS -> Attempt(decode(serializer, text, status))
             Outcome.NEW_SESSION -> Attempt(ApiResult.SessionGone)
-            Outcome.FATAL -> Attempt(ApiResult.Failed(status))
+            Outcome.FATAL -> Attempt(ApiResult.Failed(status, error))
             Outcome.RETRY -> Attempt(ApiResult.Failed(status), retryable = true)
         }
     }
@@ -147,9 +241,40 @@ class OkHttpGuideApi(
             ApiResult.Failed(status)
         }
 
+    /**
+     * The known `error` code of a `401`, `402` or `429` body, or null. A body that breaks off or has
+     * another shape counts as none; the status alone still fails the call. The body is never kept.
+     */
+    private fun errorOf(response: Response): ApiError? {
+        val text = try {
+            response.peekBody(MAX_ERROR_BODY_BYTES).string()
+        } catch (_: IOException) {
+            return null
+        }
+        return try {
+            ApiError.fromWire(ContractJson.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.contentOrNull)
+        } catch (_: IllegalArgumentException) {
+            // Not JSON, not an object, or a non-primitive `error`. The message can quote the body.
+            null
+        }
+    }
+
     companion object {
-        /** The backend answers within 32 s, so a retry normally finds the stored result. */
-        private const val TIMEOUT_SECONDS = 35L
+        /**
+         * The backend answers within its 45 s response deadline (a 40 s step budget: one reasoning
+         * planner call took over 25 s live), so a retry normally finds the stored result.
+         */
+        private const val TIMEOUT_SECONDS = 50L
+
+        /** The statuses whose body names an [ApiError]: key required or invalid, no credits, rate limited. */
+        private val ERROR_BODY_STATUSES = setOf(401, 402, 429)
+
+        /** An error body is about 30 bytes. */
+        private const val MAX_ERROR_BODY_BYTES = 1_024L
+
+        /** Visible ASCII only: OkHttp rejects other header values with an exception that quotes the value. */
+        private fun headerOrNull(name: String, value: String?): Pair<String, String>? =
+            value?.takeIf { it.isNotEmpty() && it.all { c -> c in '!'..'~' } }?.let { name to it }
 
         private val JSON = "application/json".toMediaType()
         private val WAV = "audio/wav".toMediaType()

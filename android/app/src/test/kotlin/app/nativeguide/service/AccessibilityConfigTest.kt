@@ -65,8 +65,10 @@ class AccessibilityConfigTest {
         assertEquals("@string/accessibility_description", config.getAttribute("android:description"))
         val strings = parse("android/app/src/main/res/values/strings.xml").children("string")
         val description = strings.firstOrNull { it.getAttribute("name") == "accessibility_description" }
+        // A4: the one thing it may do for the user is fill a text box, after "Type it for me".
         assertEquals(
-            "Reads the screen only while you ask NativeGuide for help. Never taps for you.",
+            "Reads the screen only while you ask NativeGuide for help. Never taps for you. " +
+                "Types into a text box only when you tap “Type it for me”.",
             description?.textContent,
         )
     }

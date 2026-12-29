@@ -15,7 +15,6 @@ from nativeguide.domain.models import Language, TranscribeResponse
 from nativeguide.domain.phrases import PhraseKey, phrase
 from nativeguide.domain.prompt import LANGUAGE_NAMES
 from nativeguide.sarvam.port import SarvamPort
-from nativeguide.services.language import localised_phrase
 from nativeguide.services.speech import Speaker
 
 _log = logging.getLogger(__name__)
@@ -131,9 +130,189 @@ _ACTION_VERBS: dict[Language, tuple[str, ...]] = {
         "ನಮೂದಿಸಿ",
         "ತೆರೆದು",
     ),
+    # unreviewed; native review pending (L-BE)
+    Language.BN: (
+        "ট্যাপ",
+        "ক্লিক",
+        "টাইপ",
+        "স্ক্রল",
+        "সোয়াইপ",
+        "সিলেক্ট",
+        "ওপেন",
+        "প্রেস",
+        "টাচ",
+        "চাপুন",
+        "চাপো",
+        "টিপুন",
+        "টিপে",
+        "খুলুন",
+        "খোলো",
+        "খুলে",
+        "বাছুন",
+        "বেছে",
+        "নির্বাচন করুন",  # bare নির্বাচন is also "election" (review LANG m-1)
+        "লিখুন",
+        "লেখো",
+        "যান",
+        "যাও",
+        "স্পর্শ",
+    ),
+    # unreviewed; native review pending (L-BE)
+    Language.GU: (
+        "ટેપ",
+        "ક્લિક",
+        "ટાઇપ",
+        "સ્ક્રોલ",
+        "સ્વાઇપ",
+        "સિલેક્ટ",
+        "ઓપન",
+        "પ્રેસ",
+        "ટચ",
+        "દબાવો",
+        "દબાવીને",
+        "ખોલો",
+        "ખોલીને",
+        "પસંદ કરો",  # bare પસંદ is also "liking" (review LANG m-1)
+        "લખો",
+        "જાઓ",
+        "સ્પર્શ",
+    ),
+    # unreviewed; native review pending (L-BE)
+    Language.ML: (
+        "ടാപ്പ്",
+        "ക്ലിക്ക്",
+        "ടൈപ്പ്",
+        "സ്ക്രോൾ",
+        "സ്വൈപ്പ്",
+        "സെലക്ട്",
+        "ഓപ്പൺ",
+        "പ്രസ്",
+        "ടച്ച്",
+        "അമർത്തുക",
+        "അമർത്തൂ",
+        "തുറക്കുക",
+        "തുറക്കൂ",
+        "തിരഞ്ഞെടുക്കുക",
+        "എഴുതുക",
+        "പോകുക",
+        "പോകൂ",
+        "സ്പർശിക്കുക",
+    ),
+    # unreviewed; native review pending (L-BE)
+    Language.MR: (
+        "टॅप",
+        "क्लिक",
+        "टाइप",
+        "स्क्रोल",
+        "स्वाइप",
+        "सिलेक्ट",
+        "ओपन",
+        "प्रेस",
+        "टच",
+        "दाबा",
+        "दाबून",
+        "उघडा",
+        "उघडून",
+        "निवडा",
+        "निवडून",
+        "लिहा",
+        "जा",
+        "स्पर्श",
+    ),
+    # unreviewed; native review pending (L-BE)
+    Language.OD: (
+        "ଟ୍ୟାପ୍",
+        "ଟ୍ୟାପ",
+        "କ୍ଲିକ୍",
+        "ଟାଇପ୍",
+        "ସ୍କ୍ରୋଲ୍",
+        "ସ୍ୱାଇପ୍",
+        "ସିଲେକ୍ଟ",
+        "ଓପନ୍",
+        "ପ୍ରେସ୍",
+        "ଟଚ୍",
+        "ଦବାନ୍ତୁ",
+        "ଦବାଅ",
+        "ଖୋଲନ୍ତୁ",
+        "ଖୋଲ",
+        "ବାଛନ୍ତୁ",
+        "ଚୟନ",
+        "ଲେଖନ୍ତୁ",
+        "ଯାଆନ୍ତୁ",
+        "ଛୁଅଁନ୍ତୁ",
+    ),
+    # unreviewed; native review pending (L-BE)
+    Language.PA: (
+        "ਟੈਪ",
+        "ਕਲਿੱਕ",
+        "ਕਲਿਕ",
+        "ਟਾਈਪ",
+        "ਸਕ੍ਰੋਲ",
+        "ਸਕ੍ਰੌਲ",
+        "ਸਵਾਈਪ",
+        "ਸਿਲੈਕਟ",
+        "ਓਪਨ",
+        "ਪ੍ਰੈਸ",
+        "ਟੱਚ",
+        "ਦਬਾਓ",
+        "ਖੋਲ੍ਹੋ",
+        "ਖੋਲੋ",
+        "ਚੁਣੋ",
+        "ਲਿਖੋ",
+        "ਜਾਓ",
+        "ਛੂਹੋ",
+    ),
+    # unreviewed; native review pending (L-BE)
+    Language.TA: (
+        "டேப்",  # not டாப், "top" (review LANG m-1)
+        "கிளிக்",
+        "டைப்",
+        "ஸ்க்ரோல்",
+        "ஸ்வைப்",
+        "செலக்ட்",
+        "ஓபன்",
+        "பிரஸ்",
+        "டச்",
+        "தட்டவும்",
+        "தட்டுங்கள்",
+        "தட்டு",
+        "அழுத்தவும்",
+        "அழுத்துங்கள்",
+        "திறக்கவும்",
+        "திறங்கள்",
+        "தேர்ந்தெடுக்கவும்",
+        "தட்டச்சு",
+        "எழுதவும்",
+        "செல்லவும்",
+        "போங்கள்",
+        "தொடவும்",
+    ),
+    # unreviewed; native review pending (L-BE)
+    Language.TE: (
+        "ట్యాప్",  # not టాప్, "top" (review LANG m-1)
+        "క్లిక్",
+        "టైప్",
+        "స్క్రోల్",
+        "స్వైప్",
+        "సెలెక్ట్",
+        "ఓపెన్",
+        "ప్రెస్",
+        "టచ్",
+        "నొక్కండి",
+        "నొక్కు",
+        "నొక్కి",
+        "తెరవండి",
+        "తెరువు",
+        "ఎంచుకోండి",
+        "ఎంచుకో",
+        "రాయండి",
+        "వెళ్ళండి",
+        "వెళ్లండి",
+        "తాకండి",
+    ),
 }
-"""Words that make a line an instruction. A talker line is used only in these languages;
-elsewhere it can't be checked, so the fixed phrase is said instead.
+"""Words that make a line an instruction, in every language (L-BE), so a talker line is checked
+alike in each.
 """
 
 
@@ -149,13 +328,17 @@ def _words(text: str) -> str:
     return f" {' '.join(spaced.split())} "
 
 
-# All lists at once: a Hindi or Kannada line may well say "tap".
-_INSTRUCTIONS = tuple(_words(verb) for verbs in _ACTION_VERBS.values() for verb in verbs)
+# Each language's own list plus English, as a Hindi or Kannada line may well say "tap"; never
+# another language's list, where an ordinary word (Marathi "जा") is a verb (review LANG m-1).
+_INSTRUCTIONS = {
+    language: tuple(_words(verb) for verb in (*verbs, *_ACTION_VERBS[Language.EN]))
+    for language, verbs in _ACTION_VERBS.items()
+}
 
 
-def _instructs(line: str) -> bool:
+def _instructs(line: str, language: Language) -> bool:
     words = _words(line)
-    return any(verb in words for verb in _INSTRUCTIONS)
+    return any(verb in words for verb in _INSTRUCTIONS[language])
 
 
 _ACK_PROMPT = """\
@@ -178,8 +361,6 @@ class Talker:
 
     async def ack(self, transcript: str, language: Language) -> str:
         """An "I'm on it" line for `transcript`, or the fixed one if the model's can't be used."""
-        if language not in _ACTION_VERBS:
-            return await self.fixed_line(language)
         system = _ACK_PROMPT.replace("{language}", LANGUAGE_NAMES[language])
         messages = [
             {"role": "system", "content": system},
@@ -194,13 +375,13 @@ class Talker:
             words = reply.split()
             line = " ".join(words)
             usable = 0 < len(words) <= MAX_ACK_WORDS and "⟦" not in line
-            if usable and not mentions_secret_anywhere(line) and not _instructs(line):
+            if usable and not mentions_secret_anywhere(line) and not _instructs(line, language):
                 return line
             _log.warning("ack_rejected")
         return await self.fixed_line(language)
 
     async def fixed_line(self, language: Language) -> str:
-        return await localised_phrase(PhraseKey.ON_IT, language, self._port)
+        return phrase(PhraseKey.ON_IT, language)
 
 
 class SpeakBack:
@@ -216,7 +397,12 @@ class SpeakBack:
         self._personal = personal
 
     async def dress(
-        self, response: TranscribeResponse, language: Language, budget_s: float
+        self,
+        response: TranscribeResponse,
+        language: Language,
+        budget_s: float,
+        *,
+        read_back: bool = True,
     ) -> TranscribeResponse:
         """`response` with its lines and audio, made concurrently within `budget_s`.
 
@@ -235,14 +421,9 @@ class SpeakBack:
             if audio is not None:
                 added[field] = base64.b64encode(audio).decode("ascii")
 
-        async def read_back() -> None:
-            template = await localised_phrase(PhraseKey.I_HEARD, language, self._port)
-            # A translation can lose the placeholder; the words heard matter most.
-            text = (
-                template.replace(_PLACEHOLDER, transcript)
-                if _PLACEHOLDER in template
-                else transcript
-            )
+        async def say_back() -> None:
+            # Every table keeps the placeholder (tests/domain/test_phrases.py).
+            text = phrase(PhraseKey.I_HEARD, language).replace(_PLACEHOLDER, transcript)
             await clip("confirmation_audio_mp3_b64", self._personal, text)
 
         async def ack() -> None:
@@ -252,7 +433,7 @@ class SpeakBack:
             await clip("ack_audio_mp3_b64", self._fixed if fixed else self._personal, line)
 
         async def wait() -> None:
-            text = await localised_phrase(PhraseKey.ONE_MOMENT, language, self._port)
+            text = phrase(PhraseKey.ONE_MOMENT, language)
             await clip("wait_audio_mp3_b64", self._fixed, text)
 
         async def guarded(part: Awaitable[None]) -> None:
@@ -265,10 +446,12 @@ class SpeakBack:
 
         try:
             async with asyncio.timeout(budget_s):
-                await asyncio.gather(guarded(read_back()), guarded(ack()), guarded(wait()))
+                parts = [ack(), wait()]
+                if read_back:
+                    parts.append(say_back())
+                await asyncio.gather(*(guarded(part) for part in parts))
         except TimeoutError:
             _log.warning("speak_back_timed_out language=%s", language.value)
-            ready = phrase(PhraseKey.ON_IT, language)  # no call needed; None if untested
-            if ready is not None and response.ack_text is None:
-                added.setdefault("ack_text", ready)
+            if response.ack_text is None:  # the fixed line; no call needed
+                added.setdefault("ack_text", phrase(PhraseKey.ON_IT, language))
         return response.model_copy(update=added)

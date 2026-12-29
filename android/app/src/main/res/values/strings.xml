@@ -8,10 +8,8 @@
     <string name="mic_unavailable">Microphone unavailable</string>
     <string name="connection_problem">Connection problem. Tap the bubble to try again.</string>
     <string name="voice_unsupported">Voice guidance needs Android 10 or newer.</string>
-    <string name="listen_title">Speak your request</string>
-    <string name="listen_tap_to_speak">Tap to speak</string>
-    <string name="listen_listening">Listening…</string>
-    <string name="listen_done">Done</string>
-    <string name="listen_cancel">Cancel</string>
-    <string name="accessibility_description">Reads the screen only while you ask NativeGuide for help. Never taps for you.</string>
+    <!-- A5 replay button: the speaker glyph needs no language; the description is for screen readers. -->
+    <string name="replay_glyph" translatable="false">🔊</string>
+    <string name="replay">Play again</string>
+    <string name="accessibility_description">Reads the screen only while you ask NativeGuide for help. Never taps for you. Types into a text box only when you tap “Type it for me”.</string>
 </resources>

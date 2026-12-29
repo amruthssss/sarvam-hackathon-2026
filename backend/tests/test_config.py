@@ -85,6 +85,18 @@ def test_user_mode_settings_built_in_code_need_no_token() -> None:
 # --- B8: the owner's status page and the per-install rate limit --------------------------
 
 
+def test_planner_max_tokens_default_is_8192(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live emulator, 29 Dec: on web pages planner calls used 4,780 to 5,699 reasoning tokens,
+    and one was cut at 6,143 with no answer. At about 270 tokens/s, 8192 is about 30 s, inside
+    the 34 s call cap. (docs/scorecard/2026-12-29-cutoff-experiment.md had measured 6144 best
+    on Settings screens, with a 25 s cap.)"""
+    monkeypatch.delenv("PLANNER_MAX_TOKENS", raising=False)
+    monkeypatch.setenv("KEY_MODE", "user")
+    assert load_settings(env_file=None).planner_max_tokens == 8192
+    monkeypatch.setenv("PLANNER_MAX_TOKENS", "4096")  # still settable
+    assert load_settings(env_file=None).planner_max_tokens == 4096
+
+
 def test_admin_token_and_rate_limits_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KEY_MODE", "user")
     loaded = load_settings(env_file=None)

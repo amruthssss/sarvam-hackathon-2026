@@ -3,6 +3,7 @@ package app.nativeguide.core.contract
 import java.io.File
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.serializer
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -184,6 +185,144 @@ class ModelsTest {
         assertFalse(silent.playable)
     }
 
+    /** ANS: a task_done may name the element that shows the answer; older backends send neither field. */
+    @Test
+    fun taskDoneMayCarryTheAnswersElement() {
+        val answer = decode<StepResponse>(
+            """{"status":"task_done","step_id":"s9","element_id":"e4","bounds":[0,300,1080,720],""" +
+                """"instruction":"It is 24 degrees in Bengaluru.","delivery":"text_only"}""",
+        )
+        assertEquals(StepStatus.TASK_DONE, answer.status)
+        assertEquals("e4", answer.elementId)
+        assertEquals(Bounds(0, 300, 1080, 720), answer.bounds)
+        assertNull(answer.doneWhen)
+        assertRoundTrip(answer)
+    }
+
+    // Contract v0.3: every new field is optional, so v0.2 payloads still decode.
+
+    @Test
+    fun v02StepResponseStillDecodes() {
+        val response = decode<StepResponse>(
+            """{"status":"next_step","step_id":"s1","element_id":"e2","bounds":[0,450,1080,600],""" +
+                """"instruction":"Tap Display.","done_when":{"kind":"text_visible","value":"Font size"},""" +
+                """"audio_mp3_b64":"bXAz","delivery":"spoken"}""",
+        )
+        val snapshot = decode<ScreenSnapshot>(
+            """{"package":"com.android.settings","title":"Settings","has_focused_password":false,"elements":[]}""",
+        )
+
+        assertEquals(StepStatus.NEXT_STEP, response.status)
+        assertNull(response.action)
+        assertNull(response.textToType)
+        assertFalse(snapshot.moreBelow)
+        assertNull(snapshot.moreBelowBounds)
+    }
+
+    @Test
+    fun decodesActionAndTextToType() {
+        val response = decode<StepResponse>(
+            """{"status":"next_step","step_id":"s2","element_id":"e3","bounds":[40,120,1040,220],""" +
+                """"instruction":"Type in the search box.","done_when":{"kind":"screen_changed"},""" +
+                """"action":"type","text_to_type":"cooking videos"}""",
+        )
+
+        assertEquals(StepAction.TYPE, response.action)
+        assertEquals("cooking videos", response.textToType)
+
+        val wire = listOf("tap", "type", "scroll", "go_back")
+        assertEquals(wire, StepAction.entries.map { ContractJson.encodeToString(StepAction.serializer(), it).trim('"') })
+        wire.zip(StepAction.entries).forEach { (name, action) ->
+            val step = decode<StepResponse>("""{"status":"next_step","step_id":"s","instruction":"ok","action":"$name"}""")
+            assertEquals(action, step.action, name)
+        }
+        assertRoundTrip(
+            StepResponse(
+                StepStatus.NEXT_STEP, "s2", "e3", bounds, "Type it", DoneWhen(DoneWhenKind.SCREEN_CHANGED),
+                action = StepAction.TYPE, textToType = "cooking videos",
+            ),
+        )
+    }
+
+    /** A3 ruling: an unknown `action` never fails the step; it decodes to null and is treated as a tap. */
+    @Test
+    fun unknownActionDecodesAsNullAndOtherEnumsStayStrict() {
+        fun step(action: String) = decode<StepResponse>(
+            """{"status":"next_step","step_id":"s","element_id":"e1","bounds":[0,450,1080,600],""" +
+                """"instruction":"Tap Display.","action":$action}""",
+        )
+
+        for (unknown in listOf("\"swipe\"", "\"TAP\"", "\"\"", "3", "{\"kind\":\"tap\"}", "null")) {
+            val response = step(unknown)
+            assertNull(response.action, unknown)
+            assertEquals("e1", response.elementId, unknown)
+            assertEquals(Bounds(0, 450, 1080, 600), response.bounds, unknown)
+        }
+        assertEquals(StepAction.SCROLL, step("\"scroll\"").action)
+        assertFalse(
+            "\"action\"" in ContractJson.encodeToString(StepResponse.serializer(), step("\"swipe\"")),
+            "a null action is left out, like every null",
+        )
+
+        assertThrows(SerializationException::class.java) {
+            decode<StepResponse>("""{"status":"next_step","step_id":"s","instruction":"ok","delivery":"loud"}""")
+        }
+        assertThrows(SerializationException::class.java) {
+            decode<StepResponse>("""{"status":"maybe","step_id":"s","instruction":"ok"}""")
+        }
+        assertThrows(SerializationException::class.java) {
+            decode<StepResponse>("""{"status":"next_step","step_id":"s","instruction":"ok","done_when":{"kind":"wiggle"}}""")
+        }
+        assertThrows(SerializationException::class.java) {
+            ContractJson.decodeFromString(StepAction.serializer(), "\"swipe\"")
+        }
+    }
+
+    @Test
+    fun encodesMoreBelowOnlyWhenTrueOrAlways() {
+        fun encoded(snapshot: ScreenSnapshot) =
+            ContractJson.parseToJsonElement(ContractJson.encodeToString(ScreenSnapshot.serializer(), snapshot)).jsonObject
+
+        // ContractJson encodes defaults, so more_below is always sent; a null more_below_bounds is left out.
+        val plain = encoded(ScreenSnapshot("com.android.settings", elements = listOf(element)))
+        assertEquals(JsonPrimitive(false), plain["more_below"])
+        assertFalse("more_below_bounds" in plain, plain.toString())
+
+        val listBounds = Bounds(0, 300, 1080, 2200)
+        val scrolling = ScreenSnapshot(
+            "com.android.settings", elements = listOf(element), moreBelow = true, moreBelowBounds = listBounds,
+        )
+        val json = encoded(scrolling)
+        assertEquals(JsonPrimitive(true), json["more_below"])
+        assertEquals(ContractJson.parseToJsonElement("[0,300,1080,2200]"), json["more_below_bounds"])
+        assertRoundTrip(scrolling)
+    }
+
+    @Test
+    fun transcribeResponseNewFieldsDefaultNull() {
+        val heard = decode<TranscribeResponse>("""{"status":"heard","transcription_id":"t-1","transcript":"hello"}""")
+
+        assertNull(heard.confirmationAudioMp3B64)
+        assertNull(heard.ackText)
+        assertNull(heard.ackAudioMp3B64)
+        assertNull(heard.waitAudioMp3B64)
+        assertEquals(
+            setOf("status", "transcription_id", "transcript"),
+            ContractJson.parseToJsonElement(ContractJson.encodeToString(TranscribeResponse.serializer(), heard))
+                .jsonObject.keys,
+        )
+
+        val spoken = decode<TranscribeResponse>(
+            """{"status":"heard","transcription_id":"t-1","transcript":"hello","confirmation_audio_mp3_b64":"YzE=",""" +
+                """"ack_text":"Okay.","ack_audio_mp3_b64":"YTE=","wait_audio_mp3_b64":"dzE="}""",
+        )
+        assertEquals("YzE=", spoken.confirmationAudioMp3B64)
+        assertEquals("Okay.", spoken.ackText)
+        assertEquals("YTE=", spoken.ackAudioMp3B64)
+        assertEquals("dzE=", spoken.waitAudioMp3B64)
+        assertRoundTrip(spoken)
+    }
+
     @Test
     fun unknownFieldsAreIgnored() {
         val response = decode<StepResponse>("""{"status":"task_done","step_id":"s","instruction":"ok","future":1}""")
@@ -218,7 +357,8 @@ class ModelsTest {
             ),
             Language.entries.map { it.code },
         )
-        assertEquals(listOf(Language.KN, Language.HI, Language.EN), Language.entries.filter { it.tested })
+        // L-AN: all 11 run end to end (docs/scorecard/2026-12-29-multilingual-run1.md); none is set apart.
+        assertEquals(Language.entries.toList(), Language.entries.filter { it.tested })
         Language.entries.forEach {
             assertEquals("\"${it.code}\"", ContractJson.encodeToString(Language.serializer(), it))
         }

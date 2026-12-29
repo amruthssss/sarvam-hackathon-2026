@@ -1,0 +1,44 @@
+{
+ "synthetic": true,
+ "review": "native-speaker review pending",
+ "source": "machine translations of the English goals of C2, C3, C7, C9 into the ten other product languages by the backend's own `SarvamHttp.translate` (mayura:v1, modern-colloquial, source language auto), made 29 Dec 2026 12:52 IST",
+ "cost": "570 characters translated, est. Rs 1.1400",
+ "goals": {
+  "Make the text bigger": {
+   "kn-IN": "Text-ನ ಜಾಸ್ತಿ ದೊಡ್ಡದಾಗಿ ಮಾಡಿ",
+   "hi-IN": "Text को बड़ा कर दीजिए",
+   "bn-IN": "Text-টা একটু বড় করে দিন",
+   "gu-IN": "Text-ને મોટો કરો",
+   "ml-IN": "Text കുറച്ചുകൂടി big ആക്കൂ",
+   "mr-IN": "Text मोठा करा",
+   "od-IN": "Text-ଟାକୁ ବଡ଼ କରନ୍ତୁ",
+   "pa-IN": "Text ਨੂੰ ਵੱਡਾ ਕਰੋ",
+   "ta-IN": "Text-அ கொஞ்சம் பெருசா பண்ணுங்க",
+   "te-IN": "Text-ని ఇంకా పెద్దది చేయండి"
+  },
+  "Turn on dark theme": {
+   "kn-IN": "Dark theme on ಮಾಡಿ",
+   "hi-IN": "Dark theme on करो",
+   "bn-IN": "Dark theme on করুন",
+   "gu-IN": "Dark theme on કરો",
+   "ml-IN": "Dark theme on ആക്കൂ",
+   "mr-IN": "Dark theme on करा",
+   "od-IN": "Dark theme on କରନ୍ତୁ",
+   "pa-IN": "Dark theme on ਕਰੋ",
+   "ta-IN": "Dark theme-அ on பண்ணுங்க",
+   "te-IN": "Dark theme on చేయండి"
+  },
+  "Change the ringtone": {
+   "kn-IN": "Ringtone change ಮಾಡಿ",
+   "hi-IN": "Ringtone change कर दीजिए",
+   "bn-IN": "Ringtone change করুন",
+   "gu-IN": "Ringtone change કરો",
+   "ml-IN": "Ringtone change ചെയ്യൂ",
+   "mr-IN": "Ringtone change करा",
+   "od-IN": "Ringtone change କରନ୍ତୁ",
+   "pa-IN": "Ringtone change ਕਰੋ",
+   "ta-IN": "Ringtone-அ மாத்துங்க",
+   "te-IN": "Ringtone change చేయండి"
+  }
+ }
+}

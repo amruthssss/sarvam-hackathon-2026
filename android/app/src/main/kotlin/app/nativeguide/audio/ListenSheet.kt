@@ -3,14 +3,31 @@ package app.nativeguide.audio
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import app.nativeguide.core.contract.Language
 import java.lang.ref.WeakReference
 
 /**
  * The path-B listening sheet (P3-K). Main thread only. It never records by itself: only the user's
  * tap on "Tap to speak" reaches [open]'s `onTapToSpeak`, and the controller then starts recording.
+ *
+ * With [open]'s `typingAllowed` (spec 14.1, the person's own setting) the sheet also offers "Type":
+ * the person types into NativeGuide's own field, and Send hands the trimmed words to `onTyped`. The
+ * app types nothing. Without it, nothing about typing is shown. The sheet's words follow `language`,
+ * the session language (follow-up 2). `onSheetTop` gets the sheet's top edge in screen pixels as it
+ * moves (the keyboard pushes it up), so the bubble can keep off the sheet (item 6).
  */
 interface ListenSheetPort {
-    fun open(onShown: () -> Unit, onTapToSpeak: () -> Unit, onDone: () -> Unit, onCancel: () -> Unit)
+    fun open(
+        onShown: () -> Unit,
+        onTapToSpeak: () -> Unit,
+        onDone: () -> Unit,
+        onCancel: () -> Unit,
+        typingAllowed: Boolean = false,
+        onTyped: (String) -> Unit = {},
+        language: Language = Language.EN,
+        onSheetTop: (Int) -> Unit = {},
+    )
+
     fun close()
 }
 
@@ -25,6 +42,10 @@ internal object ListenSheetBridge {
         val onTapToSpeak: () -> Unit,
         val onDone: () -> Unit,
         val onCancel: () -> Unit,
+        val typingAllowed: Boolean = false,
+        val onTyped: (String) -> Unit = {},
+        val language: Language = Language.EN,
+        val onSheetTop: (Int) -> Unit = {},
     )
 
     const val EXTRA_GENERATION = "app.nativeguide.audio.LISTEN_GENERATION"
@@ -68,6 +89,28 @@ internal object ListenSheetBridge {
         callbacksFor(gen)?.onTapToSpeak?.invoke()
     }
 
+    /** The language the sheet of [gen] speaks in; English for a sheet that is no longer open. */
+    fun language(gen: Long): Language = callbacksFor(gen)?.language ?: Language.EN
+
+    /** Whether the sheet of [gen] may offer "Type" (spec 14.1). */
+    fun typingAllowed(gen: Long): Boolean = callbacksFor(gen)?.typingAllowed == true
+
+    /**
+     * Send in the sheet of [gen]: ends the generation and hands over the words, trimmed. Blank words,
+     * or a sheet that may not offer typing, change nothing. The words are not kept here.
+     */
+    fun typed(gen: Long, text: String) {
+        val cb = callbacksFor(gen)?.takeIf { it.typingAllowed } ?: return
+        val words = TypedRequest.toSend(text) ?: return
+        callbacks = null
+        cb.onTyped(words)
+    }
+
+    /** Item 6: the sheet of [gen] has its top edge at screen y [topPx], so the bubble keeps above it. */
+    fun sheetTop(gen: Long, topPx: Int) {
+        callbacksFor(gen)?.onSheetTop?.invoke(topPx)
+    }
+
     fun done(gen: Long) {
         val cb = callbacksFor(gen) ?: return
         callbacks = null
@@ -91,8 +134,19 @@ internal object ListenSheetBridge {
 class AndroidListenSheet(context: Context) : ListenSheetPort {
     private val appContext = context.applicationContext
 
-    override fun open(onShown: () -> Unit, onTapToSpeak: () -> Unit, onDone: () -> Unit, onCancel: () -> Unit) {
-        val gen = ListenSheetBridge.open(ListenSheetBridge.Callbacks(onShown, onTapToSpeak, onDone, onCancel))
+    override fun open(
+        onShown: () -> Unit,
+        onTapToSpeak: () -> Unit,
+        onDone: () -> Unit,
+        onCancel: () -> Unit,
+        typingAllowed: Boolean,
+        onTyped: (String) -> Unit,
+        language: Language,
+        onSheetTop: (Int) -> Unit,
+    ) {
+        val callbacks =
+            ListenSheetBridge.Callbacks(onShown, onTapToSpeak, onDone, onCancel, typingAllowed, onTyped, language, onSheetTop)
+        val gen = ListenSheetBridge.open(callbacks)
         val intent = Intent(appContext, ListenActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra(ListenSheetBridge.EXTRA_GENERATION, gen)

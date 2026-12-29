@@ -83,7 +83,8 @@ class Session:
         self, step_id: str, text: str, labels: Iterable[str], visit: Visit | None = None
     ) -> None:
         """Record a next_step: its text in the history, its labels, one more planned step and
-        its visit. A go_back visit first marks the visit that led here as a dead end.
+        its visit. A go_back visit first marks the visit that led here as a dead end, if one
+        did (navigation.mark_dead_end).
         """
         added = frozenset(labels) - self.given_labels
         self.history.append(text)
@@ -93,6 +94,7 @@ class Session:
         if visit is not None:
             if visit.action == "go_back":
                 marked = mark_dead_end(self.visits)
+                visit.goal_not_there = marked is not None
             visit.step_id = step_id
             self.visits.append(visit)
         self.last_given = GivenStep(

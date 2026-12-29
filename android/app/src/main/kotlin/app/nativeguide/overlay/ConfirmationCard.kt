@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
@@ -27,6 +28,8 @@ private const val SYSTEM_BARS_DP = 48
 /**
  * Shows what was heard and asks the user to confirm it (P3-L). [onConfirm] and [onReject] run only
  * from a tap on their own button, at most one of them, once. The transcript is shown, never logged.
+ * With [onReplay] (A5), a replay button beside "I heard" plays the spoken-back transcript again; it
+ * never answers the card.
  */
 @SuppressLint("ViewConstructor")
 internal class ConfirmationCard(
@@ -35,6 +38,7 @@ internal class ConfirmationCard(
     labels: ConfirmationLabels,
     onConfirm: () -> Unit,
     onReject: () -> Unit,
+    onReplay: (() -> Unit)? = null,
 ) : LinearLayout(context) {
     private val buttons = mutableListOf<Button>()
     private val words = line("“$transcript”", LARGE_SP, bold = true)
@@ -52,7 +56,7 @@ internal class ConfirmationCard(
         elevation = context.dp(3).toFloat()
         val padding = context.dp(PADDING_DP)
         setPadding(padding, padding, padding, padding)
-        addView(line(labels.heard, TEXT_SP, color = Slate600.toArgb()))
+        addView(heardRow(labels.heard, labels.replay, onReplay), LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(transcriptArea, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addButton(labels.confirm, filled = true, onConfirm)
         addButton(labels.reject, filled = false, onReject)
@@ -71,6 +75,16 @@ internal class ConfirmationCard(
         )
         transcriptArea.forceLayout()
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun heardRow(heard: String, replay: String, onReplay: (() -> Unit)?) = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(line(heard, TEXT_SP, color = Slate600.toArgb()), LayoutParams(0, WRAP_CONTENT, 1f))
+        if (onReplay != null) {
+            val size = context.dp(REPLAY_BUTTON_DP)
+            addView(context.replayButton(onReplay, replay), LayoutParams(size, size))
+        }
     }
 
     private fun line(value: String, sizeSp: Float, bold: Boolean = false, color: Int = Slate900.toArgb()) =

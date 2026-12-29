@@ -168,22 +168,15 @@ async def test_heard_response_has_confirmation_audio_of_exact_transcript() -> No
     assert response.transcript == TRANSCRIPT
 
 
-async def test_the_read_back_of_a_translated_phrase_keeps_the_transcript() -> None:
+@pytest.mark.parametrize("language", list(Language))
+async def test_the_read_back_in_every_language_keeps_the_transcript(language: Language) -> None:
+    # L-BE: every language reads back from its own table, with no translation call.
     port = TalkerPort()
-    port.translation = "heard {transcript} (ta)"
 
-    await heard(port, Language.TA)
+    response = await heard(port, language)
 
-    assert f"heard {TRANSCRIPT} (ta)" in port.spoken
-
-
-async def test_a_translation_that_loses_the_placeholder_reads_the_transcript_alone() -> None:
-    port = TalkerPort()
-    port.translation = "lost"
-
-    response = await heard(port, Language.TA)
-
-    assert response.confirmation_audio_mp3_b64 == audio_of(TRANSCRIPT)
+    said = phrase(PhraseKey.I_HEARD, language).replace("{transcript}", TRANSCRIPT)
+    assert response.confirmation_audio_mp3_b64 == audio_of(said)
 
 
 async def test_the_three_syntheses_run_concurrently() -> None:
@@ -350,15 +343,32 @@ async def test_ack_allows_spec_example(line: str) -> None:
     assert await Talker(TalkerPort(ack=line), MODEL).ack(TRANSCRIPT, Language.EN) == line
 
 
+# L-BE: every language's ack is checked; one instructing line per newly listed language.
 @pytest.mark.parametrize(
-    "language", [lang for lang in Language if lang not in (Language.EN, Language.HI, Language.KN)]
+    ("language", "line"),
+    [
+        (Language.BN, "সেটিংসে ট্যাপ করুন।"),
+        (Language.GU, "સેટિંગ્સ પર ટેપ કરો."),
+        (Language.ML, "സെറ്റിംഗ്സ് ടാപ്പ് ചെയ്യുക."),
+        (Language.MR, "सेटिंग्ज वर टॅप करा."),
+        (Language.OD, "ସେଟିଂସରେ ଟ୍ୟାପ୍ କରନ୍ତୁ।"),
+        (Language.PA, "ਸੈਟਿੰਗਾਂ 'ਤੇ ਟੈਪ ਕਰੋ।"),
+        (Language.TA, "அமைப்புகளைத் தட்டவும்."),
+        (Language.TE, "సెట్టింగ్‌లను నొక్కండి."),
+        (Language.BN, "সেটিংস খুলুন।"),
+        (Language.TA, "செட்டிங்ஸை ஓபன் செய்யுங்கள்."),
+    ],
 )
-async def test_ack_uses_fixed_phrase_for_unlisted_language(language: Language) -> None:
-    port = TalkerPort()
-    port.translation = "fixed line"
+async def test_ack_rejects_an_instruction_in_every_language(language: Language, line: str) -> None:
+    port = TalkerPort(ack=line)
 
-    assert await Talker(port, MODEL).ack(TRANSCRIPT, language) == "fixed line"
-    assert port.models == []
+    assert await Talker(port, MODEL).ack(TRANSCRIPT, language) == phrase(PhraseKey.ON_IT, language)
+    assert port.models == [MODEL]  # the talker was asked, as in English
+
+
+async def test_ack_in_a_newly_listed_language_is_used() -> None:
+    line = "சரி, உங்கள் திரையைப் பார்க்கிறேன்."
+    assert await Talker(TalkerPort(ack=line), MODEL).ack(TRANSCRIPT, Language.TA) == line
 
 
 # --- talker calls, the cached phrase, the budget --------------------------------
@@ -442,5 +452,35 @@ async def test_a_pending_ack_call_at_the_budget_leaves_the_fixed_text() -> None:
     ],
 )
 async def test_ack_rejects_other_instruction_words(language: Language, line: str) -> None:
+    result = await Talker(TalkerPort(ack=line), MODEL).ack(TRANSCRIPT, language)
+    assert result == phrase(PhraseKey.ON_IT, language)
+
+
+# Review LANG m-1: an ack is checked against its own language's verbs and English only.
+@pytest.mark.parametrize(
+    ("language", "line"),
+    [
+        (Language.HI, "मैं आपकी स्क्रीन देखने जा रही हूँ।"),  # Marathi "जा" is not Hindi's
+        (Language.TE, "సరే, టాప్ వార్తలు చూస్తున్నాను."),  # "top", not "tap"
+        (Language.TA, "சரி, டாப் செய்திகளைப் பார்க்கிறேன்."),
+        (Language.BN, "ঠিক আছে, নির্বাচন খবর দেখছি।"),  # "election"
+        (Language.GU, "સારું, તમારી પસંદ જોઈ રહ્યો છું."),  # "liking"
+    ],
+)
+async def test_an_ack_with_an_ordinary_word_is_used(language: Language, line: str) -> None:
+    assert await Talker(TalkerPort(ack=line), MODEL).ack(TRANSCRIPT, language) == line
+
+
+@pytest.mark.parametrize(
+    ("language", "line"),
+    [
+        (Language.BN, "ঠিক আছে, নির্বাচন করুন বোতামটি।"),
+        (Language.GU, "સારું, પસંદ કરો બટન."),
+        (Language.TA, "சரி, டேப் செய்யுங்கள்."),
+        (Language.TE, "సరే, ట్యాప్ చేయండి."),
+        (Language.HI, "ठीक है, tap कीजिए।"),  # English verbs count in every language
+    ],
+)
+async def test_an_ack_with_its_own_languages_verb_is_refused(language: Language, line: str) -> None:
     result = await Talker(TalkerPort(ack=line), MODEL).ack(TRANSCRIPT, language)
     assert result == phrase(PhraseKey.ON_IT, language)

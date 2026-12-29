@@ -3,6 +3,7 @@ package app.nativeguide.core.session
 import app.nativeguide.core.contract.Bounds
 import app.nativeguide.core.contract.LastStep
 import app.nativeguide.core.contract.ScreenSnapshot
+import app.nativeguide.core.contract.StepAction
 import app.nativeguide.core.contract.StepResponse
 import app.nativeguide.core.contract.StepResult
 import app.nativeguide.core.contract.StepStatus
@@ -22,6 +23,8 @@ enum class Phase { IDLE, LISTENING, THINKING, SPEAKING, WAITING, DONE, NEED_USER
  * [baselinePending] is set while the step has no usable baseline (its read at arrival was blocked,
  * empty or another app's); [snapshot] is then the sent screen, and the first non-empty read of the
  * step's app replaces it.
+ * [ringPending] is set while a step came back from a block without the ring its bounds call for,
+ * because nothing of that read lay at them (a frame still loading, say); a later read draws it.
  */
 data class ActiveStep(
     val response: StepResponse,
@@ -30,6 +33,7 @@ data class ActiveStep(
     val blockedSinceMs: Long? = null,
     val targetId: String? = response.elementId,
     val baselinePending: Boolean = false,
+    val ringPending: Boolean = false,
 )
 
 data class SessionState(
@@ -44,6 +48,11 @@ data class SessionState(
     val lastSentWithRecording: Boolean = false,
     /** Silent re-plans since the last accepted step, for targets that moved while planning (P0-2b). */
     val staleReplans: Int = 0,
+    /**
+     * Item 5: set in NEED_USER when the cannot_see retries ran out. The person was told to wait and
+     * tap again, so a tap sends the same request again ([lastSentLastStep]) instead of an answer turn.
+     */
+    val resendOnTap: Boolean = false,
 )
 
 sealed interface SessionEvent {
@@ -74,6 +83,12 @@ sealed interface SessionEvent {
     data class RequestFailed(val stepId: String) : SessionEvent
 
     data object StopRequested : SessionEvent
+
+    /**
+     * A4: the person says step [stepId] is done: "Done" on the typing card, or "Type it for me"
+     * filled the field. The field is never read back, so no screen read can tell.
+     */
+    data class StepDoneByUser(val stepId: String) : SessionEvent
 }
 
 /** Work for the app to carry out, in list order. */
@@ -93,11 +108,22 @@ sealed interface Effect {
 
     data object StopAudio : Effect
 
-    data class Highlight(val bounds: Bounds) : Effect
+    /** [scrollCue]: the step asks the user to scroll the list at [bounds], so a downward arrow is shown. */
+    data class Highlight(val bounds: Bounds, val scrollCue: Boolean = false) : Effect
 
     data object ClearHighlight : Effect
 
     data object ShowConnectionProblem : Effect
+
+    /** A3 follow-up: the step could not be matched to the screen twice in a row; said honestly, never as a connection problem. */
+    data object ShowCannotSee : Effect
+
+    /**
+     * ANS: the element a `task_done` names as showing the answer, found again on the read taken when
+     * it arrived ([snapshot]; [elementId] names it there). It is highlighted, never touchable, and
+     * stays after the session ends while the person reads it, until the app sees the screen move on.
+     */
+    data class HighlightAnswer(val bounds: Bounds, val snapshot: ScreenSnapshot, val elementId: String) : Effect
 
     /** Creates a session id before the next [SendStep]. */
     data object StartNewSession : Effect
@@ -125,6 +151,7 @@ class SessionMachine(private val newStepId: () -> String) {
             is SessionEvent.ScreenBlocked -> onScreenBlocked(state, event) ?: unchanged
             is SessionEvent.Tick -> onTick(state, event) ?: unchanged
             SessionEvent.StopRequested -> if (state.phase == Phase.IDLE) unchanged else stopped()
+            is SessionEvent.StepDoneByUser -> onStepDoneByUser(state, event) ?: unchanged
         }
     }
 
@@ -133,7 +160,11 @@ class SessionMachine(private val newStepId: () -> String) {
 
     private fun onBubbleTapped(state: SessionState): Transition? = when (state.phase) {
         Phase.NEED_USER ->
-            Transition(SessionState(Phase.LISTENING), listOf(Effect.StartRecording))
+            if (state.resendOnTap) {
+                resendAfterCannotSee(state)
+            } else {
+                Transition(SessionState(Phase.LISTENING), listOf(Effect.StartRecording))
+            }
         Phase.IDLE, Phase.DONE ->
             Transition(SessionState(Phase.LISTENING), listOf(Effect.StartNewSession, Effect.StartRecording))
         Phase.LISTENING -> {
@@ -186,11 +217,17 @@ class SessionMachine(private val newStepId: () -> String) {
                 // the first non-empty read of the step's app becomes one, the step keeps the sent
                 // screen only to find its target there again. The ring is drawn only over that app.
                 val sameApp = baseline?.packageName == event.sentSnapshot.packageName
+                // A3 stale evidence: a next_step whose bounds hold no element of the fresh read is
+                // never shown, spoken or highlighted; it is re-planned unshown, like a moved target.
+                val ring = if (sameApp && baseline != null) ringFor(response, baseline) else null
+                if (response.status == StepStatus.NEXT_STEP && sameApp && response.bounds != null && ring == null) {
+                    return staleReplan(state)
+                }
                 val usable = baseline?.takeIf { sameApp && it.elements.isNotEmpty() }
                 val waitingSince = if (playable) null else event.nowMs
                 val effects = buildList {
                     add(Effect.ShowInstruction(response.instruction, prominent = !playable))
-                    if (sameApp) response.bounds?.let { add(Effect.Highlight(it)) }
+                    ring?.let { add(it) }
                     if (playable && audio != null) add(Effect.PlayAudio(audio))
                 }
                 Transition(
@@ -210,8 +247,16 @@ class SessionMachine(private val newStepId: () -> String) {
                     effects,
                 )
             }
-            StepStatus.TASK_DONE, StepStatus.REFUSED ->
-                Transition(SessionState(Phase.DONE), listOf(Effect.ClearHighlight) + spokenOrShown + Effect.EndSession)
+            StepStatus.TASK_DONE, StepStatus.REFUSED -> {
+                val answer = if (response.status == StepStatus.TASK_DONE) answerFor(response, event) else null
+                val effects = if (answer == null) {
+                    listOf(Effect.ClearHighlight) + spokenOrShown + Effect.EndSession
+                } else {
+                    // ANS: the answer's ring replaces any step's, drawn with the instruction as a step's is.
+                    listOf(spokenOrShown.first(), answer) + spokenOrShown.drop(1) + Effect.EndSession
+                }
+                Transition(SessionState(Phase.DONE), effects)
+            }
             StepStatus.NEED_USER ->
                 Transition(SessionState(Phase.NEED_USER), listOf(Effect.ClearHighlight) + spokenOrShown)
             StepStatus.CANNOT_SEE ->
@@ -230,8 +275,14 @@ class SessionMachine(private val newStepId: () -> String) {
                             ),
                     )
                 } else {
+                    // Item 5: "wait a moment and tap me again". The request is kept for that tap.
                     Transition(
-                        SessionState(Phase.NEED_USER, cannotSeeRetries = state.cannotSeeRetries),
+                        SessionState(
+                            Phase.NEED_USER,
+                            cannotSeeRetries = state.cannotSeeRetries,
+                            lastSentLastStep = state.lastSentLastStep,
+                            resendOnTap = true,
+                        ),
                         spokenOrShown,
                     )
                 }
@@ -239,13 +290,34 @@ class SessionMachine(private val newStepId: () -> String) {
     }
 
     /**
-     * Asks again, silently, for a step whose target moved while it was planned: nothing is shown,
-     * said or highlighted, and the phase stays THINKING. Ruling X6: no `last_step` goes with it. The
-     * backend reads "skipped" as done, and the previous request's result was already consumed.
-     * After [MAX_STALE_REPLANS] such re-plans the existing error path ends the turn.
+     * Item 5: the person's tap after the cannot_see retries ran out sends the same request again, under
+     * a fresh id, at once: no recording, no answer turn. The "tap me again" line stops. The retry count
+     * stays spent, so each tap is one try: a cannot_see answer hands back to the person at once.
+     */
+    private fun resendAfterCannotSee(state: SessionState): Transition {
+        val id = newStepId()
+        return Transition(
+            SessionState(
+                Phase.THINKING,
+                pendingStepId = id,
+                cannotSeeRetries = state.cannotSeeRetries,
+                lastSentLastStep = state.lastSentLastStep,
+            ),
+            listOf(Effect.StopAudio, Effect.SendStep(id, lastStep = state.lastSentLastStep, withRecording = false)),
+        )
+    }
+
+    /**
+     * Asks again, silently, for a step whose target moved while it was planned, or whose bounds no
+     * element of the fresh read overlaps (A3): nothing is shown, said or highlighted, and the phase
+     * stays THINKING. The backend takes the unshown step back (its `_unshown_step`). Ruling X6: no
+     * `last_step` goes with it. The backend reads "skipped" as done, and the previous request's
+     * result was already consumed.
+     * After [MAX_STALE_REPLANS] such re-plans the turn ends with [Effect.ShowCannotSee]: the step does
+     * not match this screen, which is no connection problem (A3 follow-up).
      */
     private fun staleReplan(state: SessionState): Transition {
-        if (state.staleReplans >= MAX_STALE_REPLANS) return connectionProblem(state)
+        if (state.staleReplans >= MAX_STALE_REPLANS) return cannotSee(state)
         val id = newStepId()
         return Transition(
             state.copy(
@@ -268,6 +340,11 @@ class SessionMachine(private val newStepId: () -> String) {
     private fun connectionProblem(state: SessionState) = Transition(
         SessionState(Phase.NEED_USER, cannotSeeRetries = state.cannotSeeRetries),
         listOf(Effect.ClearHighlight, Effect.ShowConnectionProblem),
+    )
+
+    private fun cannotSee(state: SessionState) = Transition(
+        SessionState(Phase.NEED_USER, cannotSeeRetries = state.cannotSeeRetries),
+        listOf(Effect.ClearHighlight, Effect.ShowCannotSee),
     )
 
     private fun onPlaybackEnded(state: SessionState, event: SessionEvent.PlaybackEnded): Transition? {
@@ -293,7 +370,9 @@ class SessionMachine(private val newStepId: () -> String) {
     private fun onScreenSettled(state: SessionState, event: SessionEvent.ScreenSettled): Transition? {
         val active = state.active ?: return null
         val blockedSince = active.blockedSinceMs
-        if (blockedSince == null && !active.baselinePending) return verdictTransition(state, active, event)
+        if (blockedSince == null && !active.baselinePending) {
+            return verdictTransition(state, active, event) ?: owedRing(state, active, event.current)
+        }
         if (state.phase != Phase.SPEAKING && state.phase != Phase.WAITING) return null
         // The Tick that ends a block of MAX_BLOCKED_MS can be late (the clock runs on through CPU
         // sleep, the timer does not): a screen that settles after the limit does not resume the step.
@@ -310,7 +389,17 @@ class SessionMachine(private val newStepId: () -> String) {
         // The verdict runs as usual. A step that is not acted on comes back, because the block
         // cleared its spotlight and replaced its caption.
         val resumed = state.copy(active = unblocked)
-        return verdictTransition(resumed, unblocked, event) ?: Transition(resumed, restoredStep(unblocked.response))
+        verdictTransition(resumed, unblocked, event)?.let { return it }
+        val ring = ringFor(unblocked.response, event.current)
+        val restored = unblocked.copy(ringPending = unblocked.response.bounds != null && ring == null)
+        return Transition(state.copy(active = restored), restoredStep(unblocked.response, ring))
+    }
+
+    /** A ring held back after a block ([ActiveStep.ringPending]) is drawn by the first later read with something at its bounds. */
+    private fun owedRing(state: SessionState, active: ActiveStep, current: ScreenSnapshot): Transition? {
+        if (!active.ringPending || (state.phase != Phase.SPEAKING && state.phase != Phase.WAITING)) return null
+        val ring = ringFor(active.response, current) ?: return null
+        return Transition(state.copy(active = active.copy(ringPending = false)), listOf(ring))
     }
 
     /**
@@ -331,6 +420,10 @@ class SessionMachine(private val newStepId: () -> String) {
      * bounds; until then a step that comes back from a block has none, and a step that showed one at
      * arrival loses it when its target is not found or another app is read. A step with no ring
      * still waits, and the wait gives NOT_DONE.
+     *
+     * A scroll step's ring is the list, at its bounds, whether or not a target was located: it is
+     * usually sent with no element id (A3 follow-up). Held back while nothing of the adopted read
+     * lies inside the list, it is drawn by a later read ([ActiveStep.ringPending]).
      */
     private fun adoptBaseline(
         state: SessionState,
@@ -354,8 +447,15 @@ class SessionMachine(private val newStepId: () -> String) {
             }
         }
         val located = unblocked.targetId?.let { StepTarget.locate(sent, it, current) }
-        val adopted = unblocked.copy(snapshot = current, targetId = located?.id, baselinePending = false)
-        val ring = located?.let { Effect.Highlight(it.bounds) }
+        // A scroll step's ring is the list (its bounds); any other step's is the located target.
+        val response = unblocked.response
+        val scroll = response.action == StepAction.SCROLL
+        val ring = when {
+            scroll -> ringFor(response, current, response.bounds ?: located?.bounds)
+            else -> located?.let { ringFor(response, current, it.bounds) }
+        }
+        val owed = scroll && response.bounds != null && ring == null
+        val adopted = unblocked.copy(snapshot = current, targetId = located?.id, baselinePending = false, ringPending = owed)
         val effects = when {
             wasBlocked -> listOfNotNull(instruction, ring) // the block already cleared the ring
             else -> listOf(ring ?: Effect.ClearHighlight)
@@ -363,10 +463,41 @@ class SessionMachine(private val newStepId: () -> String) {
         return Transition(state.copy(active = adopted), effects)
     }
 
-    private fun restoredStep(response: StepResponse): List<Effect> = buildList {
+    /** The step shown again after the block, with [ring] from [ringFor] on the read that ended it. */
+    private fun restoredStep(response: StepResponse, ring: Effect.Highlight?): List<Effect> = buildList {
         add(Effect.ShowInstruction(response.instruction, prominent = !response.playable))
-        response.bounds?.let { add(Effect.Highlight(it)) }
+        ring?.let { add(it) }
     }
+
+    /**
+     * ANS: the answer a `task_done` points at, only when the read taken at its arrival still shows that
+     * element where it was planned (P0-2b) and the bounds lie on it. Null otherwise, and then the
+     * `task_done` is exactly as before: nothing is highlighted that the screen does not show.
+     */
+    private fun answerFor(response: StepResponse, event: SessionEvent.StepReceived): Effect.HighlightAnswer? {
+        val bounds = response.bounds ?: return null
+        val elementId = response.elementId ?: return null
+        val baseline = event.baseline ?: return null
+        val target = StepTarget.locate(event.sentSnapshot, elementId, baseline) ?: return null
+        if (!target.bounds.overlaps(bounds)) return null
+        // m-3: the ring frames the element itself, never wider bounds that merely overlap it.
+        return Effect.HighlightAnswer(target.bounds, baseline, target.id)
+    }
+
+    /**
+     * The spotlight for [response] at [bounds] on [screen], or null. A next_step's ring needs an
+     * element of [screen] overlapping [bounds] (A3 stale evidence: never a ring on a stale target).
+     * A user_input points at a password field, which is never among the elements, so its ring is
+     * drawn as before. A scroll step's ring carries the scroll cue.
+     */
+    private fun ringFor(response: StepResponse, screen: ScreenSnapshot, bounds: Bounds? = response.bounds): Effect.Highlight? {
+        val at = bounds ?: return null
+        val evidenced = response.status != StepStatus.NEXT_STEP || screen.elements.any { it.bounds.overlaps(at) }
+        return if (evidenced) Effect.Highlight(at, scrollCue = response.action == StepAction.SCROLL) else null
+    }
+
+    private fun Bounds.overlaps(other: Bounds): Boolean =
+        left < other.right && other.left < right && top < other.bottom && other.top < bottom
 
     /** The transition a verdict on [event]'s screen calls for, or null when the step goes on. */
     private fun verdictTransition(state: SessionState, active: ActiveStep, event: SessionEvent.ScreenSettled): Transition? {
@@ -389,6 +520,17 @@ class SessionMachine(private val newStepId: () -> String) {
             }
             else -> null
         }
+    }
+
+    /**
+     * A4: the person's own word that the step on screen is done ends it as a met condition would.
+     * Only for the step being carried out; a late tap for an earlier step does nothing.
+     */
+    private fun onStepDoneByUser(state: SessionState, event: SessionEvent.StepDoneByUser): Transition? {
+        if (state.phase != Phase.SPEAKING && state.phase != Phase.WAITING) return null
+        val active = state.active ?: return null
+        if (active.response.stepId != event.stepId) return null
+        return nextStep(state, active, StepResult.DONE, stopAudio = state.phase == Phase.SPEAKING)
     }
 
     private fun onTick(state: SessionState, event: SessionEvent.Tick): Transition? {

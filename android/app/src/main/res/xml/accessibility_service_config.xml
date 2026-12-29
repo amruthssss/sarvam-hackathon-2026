@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    NativeGuide reads windows and never acts on them: canPerformGestures is false, and no screenshot
-    capability is requested (P3-E). The event types below are replaced at run time: none while idle,
-    these two only from a session's first confirmed goal until it ends (ServiceEvents).
+    NativeGuide reads windows and never taps, scrolls or swipes for the user: canPerformGestures is
+    false, and no screenshot capability is requested (P3-E). Its one action on another app is
+    filling a text box (ACTION_SET_TEXT, typing/TypeForMe.kt), only after the user taps "Type it for
+    me" for that step (A4). The event types below are replaced at run time: none while idle,
+    these two only from a session's first confirmed goal until it ends, and after the final step
+    only for the short window its answer stays on screen, in the same app only; they stop on
+    another app, a protected window, the read timer or the next tap (ServiceEvents).
     flagRetrieveInteractiveWindows is needed for window titles.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"

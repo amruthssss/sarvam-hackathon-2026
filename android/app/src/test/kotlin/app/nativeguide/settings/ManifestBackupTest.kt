@@ -32,4 +32,19 @@ class ManifestBackupTest {
             assertEquals(domains, excluded, section)
         }
     }
+
+    /**
+     * Task A6: the encrypted Sarvam key's preference file is also excluded by name, so it stays out
+     * even if the blanket rules above are ever relaxed. (Its Keystore key never leaves the phone, so a
+     * restored blob could not be read anyway.)
+     */
+    @Test
+    fun keyPreferenceFileIsExcludedFromBackupAndTransfer() {
+        val xml = read("android/app/src/main/res/xml/data_extraction_rules.xml")
+        val rule = "<exclude domain=\"sharedpref\" path=\"${KeyVault.PREFS_FILE}.xml\" />"
+        for (section in listOf("cloud-backup", "device-transfer")) {
+            val body = xml.substringAfter("<$section>", "").substringBefore("</$section>", "")
+            assertTrue(body.contains(rule), "$section must exclude ${KeyVault.PREFS_FILE}.xml")
+        }
+    }
 }

@@ -13,6 +13,15 @@ class SarvamTimeout(SarvamError):
     """A Sarvam call timed out. Retrying it would likely time out again."""
 
 
+class SarvamCutOff(SarvamError):
+    """A chat reply stopped at the token limit (finish_reason "length"): what it wrote, if
+    anything, is cut short, so it is never read as a reply."""
+
+
+class SarvamRateLimited(SarvamError):
+    """HTTP 429: the key being used has sent too much for now."""
+
+
 @runtime_checkable
 class SarvamPort(Protocol):
     async def transcribe(self, audio_wav: bytes, language: Language, keyterms: list[str]) -> str:

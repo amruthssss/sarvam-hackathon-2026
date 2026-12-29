@@ -12,13 +12,16 @@ import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.util.TypedValue
+import android.view.Gravity
 import android.widget.TextView
 import androidx.compose.ui.graphics.toArgb
+import app.nativeguide.R
 import app.nativeguide.ui.theme.Amber500
 import app.nativeguide.ui.theme.Card
 import app.nativeguide.ui.theme.Outline
 import app.nativeguide.ui.theme.PrimaryContainer
 import app.nativeguide.ui.theme.Slate900
+import app.nativeguide.ui.theme.Teal700
 import app.nativeguide.ui.theme.Teal900
 
 private const val BODY_SP = 20f
@@ -27,6 +30,14 @@ private const val PADDING_DP = 16
 private const val ACCENT_INSET_DP = 12
 private const val ACCENT_WIDTH_DP = 6
 private const val CARD_CORNER_DP = 20
+private const val REPLAY_GLYPH_SP = 22f
+
+/** The replay button's size, and its gap from the caption's end edge. */
+internal const val REPLAY_BUTTON_DP = 48
+internal const val REPLAY_INSET_DP = 8
+
+/** How far a bottom-anchored caption may really sit from where it is estimated: the system bars. */
+internal const val REPLAY_FRAME_SLACK_DP = 48
 
 /** A white card with an amber accent bar holding one instruction or message. */
 @SuppressLint("ViewConstructor", "AppCompatCustomView")
@@ -43,6 +54,15 @@ internal class CaptionView(context: Context) : TextView(context) {
         elevation = context.dp(3).toFloat()
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
+
+    /** Leaves room at the end for the replay button, which lies over the caption's end edge. */
+    var replayRoom: Boolean = false
+        set(value) {
+            field = value
+            val padding = context.dp(PADDING_DP)
+            val end = if (value) padding + context.dp(REPLAY_BUTTON_DP + REPLAY_INSET_DP) else padding
+            setPadding(paddingLeft, padding, end, padding)
+        }
 
     fun show(message: String, prominent: Boolean) {
         text = styled(message)
@@ -75,6 +95,25 @@ internal class CaptionView(context: Context) : TextView(context) {
         }
         return text
     }
+}
+
+/**
+ * A round speaker button that plays speech again. Its glyph needs no translation; [label] is its
+ * screen-reader name in the session language (review minor 4).
+ */
+internal fun Context.replayButton(onReplay: () -> Unit, label: String): TextView = TextView(this).apply {
+    text = getString(R.string.replay_glyph)
+    contentDescription = label
+    gravity = Gravity.CENTER
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, REPLAY_GLYPH_SP)
+    background = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(PrimaryContainer.toArgb())
+        setStroke(dp(2), Teal700.toArgb())
+    }
+    isClickable = true
+    isFocusable = true
+    setOnClickListener { onReplay() }
 }
 
 /** The shared solid white card with a thin outline. */

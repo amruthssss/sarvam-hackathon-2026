@@ -1,0 +1,222 @@
+{
+ "source": "xml/home.xml",
+ "capture": "Android 14 (API 34) emulator, stock Settings, 1080x2400, dummy state; opened by intent, no taps; uiautomator dump 29 Dec 2026",
+ "privacy": "reviewed 29 Dec 2026: Settings labels only, no personal data",
+ "scrollable": true,
+ "snapshot": {
+  "package": "com.android.settings",
+  "title": null,
+  "has_focused_password": false,
+  "focused_password_bounds": null,
+  "elements": [
+   {
+    "id": "e1",
+    "role": "text",
+    "label": "Settings",
+    "state": null,
+    "bounds": [
+     63,
+     336,
+     408,
+     463
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e2",
+    "role": "button",
+    "label": "Search settings",
+    "state": null,
+    "bounds": [
+     42,
+     526,
+     1038,
+     663
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e3",
+    "role": "list_item",
+    "label": "Network & internet",
+    "state": null,
+    "bounds": [
+     0,
+     705,
+     1080,
+     936
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e4",
+    "role": "text",
+    "label": "Mobile, Wi‑Fi, hotspot",
+    "state": null,
+    "bounds": [
+     189,
+     830,
+     540,
+     881
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e5",
+    "role": "list_item",
+    "label": "Connected devices",
+    "state": null,
+    "bounds": [
+     0,
+     936,
+     1080,
+     1167
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e6",
+    "role": "text",
+    "label": "Bluetooth, pairing",
+    "state": null,
+    "bounds": [
+     189,
+     1061,
+     476,
+     1112
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e7",
+    "role": "list_item",
+    "label": "Apps",
+    "state": null,
+    "bounds": [
+     0,
+     1167,
+     1080,
+     1398
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e8",
+    "role": "text",
+    "label": "Recent apps, default apps",
+    "state": null,
+    "bounds": [
+     189,
+     1292,
+     614,
+     1343
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e9",
+    "role": "list_item",
+    "label": "Notifications",
+    "state": null,
+    "bounds": [
+     0,
+     1398,
+     1080,
+     1629
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e10",
+    "role": "text",
+    "label": "Notification history, conversations",
+    "state": null,
+    "bounds": [
+     189,
+     1523,
+     745,
+     1574
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e11",
+    "role": "list_item",
+    "label": "Battery",
+    "state": null,
+    "bounds": [
+     0,
+     1629,
+     1080,
+     1860
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e12",
+    "role": "text",
+    "label": "100%",
+    "state": null,
+    "bounds": [
+     189,
+     1754,
+     279,
+     1805
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e13",
+    "role": "list_item",
+    "label": "Storage",
+    "state": null,
+    "bounds": [
+     0,
+     1860,
+     1080,
+     2091
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e14",
+    "role": "text",
+    "label": "27% used - 5.82 GB free",
+    "state": null,
+    "bounds": [
+     189,
+     1985,
+     580,
+     2036
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e15",
+    "role": "list_item",
+    "label": "Sound & vibration",
+    "state": null,
+    "bounds": [
+     0,
+     2091,
+     1080,
+     2274
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e16",
+    "role": "text",
+    "label": "Volume, vibration, Do Not Disturb",
+    "state": null,
+    "bounds": [
+     189,
+     2216,
+     729,
+     2267
+    ],
+    "clickable": false
+   }
+  ]
+ }
+}

@@ -1,4 +1,4 @@
-"""Stage 1 of a voice turn: speech recognition only, into a short-lived pending record.
+"""Stage 1 of a turn: speech recognition, or typed words, into a short-lived pending record.
 
 The service recognises with a `Transcriber` and may hand a heard result to a `Voice`, which adds
 the spoken lines. It never plans, and no step is produced here. A heard transcript waits in the
@@ -13,7 +13,7 @@ import asyncio
 import logging
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Protocol
@@ -23,6 +23,7 @@ from nativeguide.domain.models import (
     CancelStatus,
     ConfirmedGoal,
     Language,
+    TextTurnRequest,
     TranscribeRequest,
     TranscribeResponse,
     TranscribeStatus,
@@ -30,6 +31,8 @@ from nativeguide.domain.models import (
 from nativeguide.services.sessions import Session, SessionNotFound, SessionStore
 
 _log = logging.getLogger(__name__)
+
+_BIDI_CONTROLS = frozenset(map(chr, (*range(0x202A, 0x202F), *range(0x2066, 0x206A))))
 
 PENDING_TTL_S = 90.0
 """An OPEN or HELD record can be confirmed for this long after it was returned or renewed."""
@@ -51,9 +54,17 @@ class Transcriber(Protocol):
 
 class Voice(Protocol):
     async def dress(
-        self, response: TranscribeResponse, language: Language, budget_s: float
+        self,
+        response: TranscribeResponse,
+        language: Language,
+        budget_s: float,
+        *,
+        read_back: bool = True,
     ) -> TranscribeResponse:
-        """`response` with whatever spoken lines were ready within `budget_s`."""
+        """`response` with whatever spoken lines were ready within `budget_s`.
+
+        `read_back=False` leaves out "I heard: …": typed words are already on screen.
+        """
         ...
 
 
@@ -91,6 +102,8 @@ class PendingTranscription:
     """The step_id that claimed the record."""
     ack_text: str | None = None
     """The ack line of a heard record, for a replay; erased with the transcript."""
+    read_back: bool = True
+    """Whether "I heard: …" is spoken for it: not for typed words, on either route."""
 
 
 class TranscriptionNotValid(Exception):
@@ -207,24 +220,50 @@ class TranscriptionService:
         self._response_budget_s = response_budget_s
 
     async def transcribe(self, req: TranscribeRequest, audio_wav: bytes) -> TranscribeResponse:
-        """Transcribe once into a new pending record; the same id replays its first answer.
+        """Transcribe once into a new pending record; the same id replays its first answer."""
 
-        The spoken lines of a `heard` answer are made outside the session lock, so they never
-        hold up a cancel. A replay speaks them again, with the ack text the record kept: no
-        audio is kept here.
+        async def recognise() -> str | None:
+            return await self._recognise(audio_wav, req.language)
+
+        return await self._accept(req, recognise, event="transcribed", read_back=True)
+
+    async def text_turn(self, req: TextTurnRequest) -> TranscribeResponse:
+        """Typed words in place of a recording: the same record, filters and ids."""
+
+        async def typed() -> str | None:
+            return _typed_words(req.text)
+
+        return await self._accept(req, typed, event="text_turn", read_back=False)
+
+    async def _accept(
+        self,
+        req: TranscribeRequest,
+        hear: Callable[[], Awaitable[str | None]],
+        *,
+        event: str,
+        read_back: bool,
+    ) -> TranscribeResponse:
+        """What both kinds of turn share: the record for the words `hear` returns, then the
+        spoken lines of a `heard` answer. Those are made outside the session lock, so they
+        never hold up a cancel. A replay speaks them again, with the ack text the record kept:
+        no audio is kept here.
         """
         started = self._clock()
-        response, record = await self._record(req, audio_wav)
+        response, record = await self._record(req, hear, event, read_back)
         if self._voice is None or response.status is not TranscribeStatus.heard:
             return response
         left = self._response_budget_s - (self._clock() - started)
-        dressed = await self._voice.dress(response, req.language, left)
+        dressed = await self._voice.dress(response, req.language, left, read_back=record.read_back)
         if record.state in CONFIRMABLE_STATES:  # not cancelled or replaced meanwhile
             record.ack_text = dressed.ack_text
         return dressed
 
     async def _record(
-        self, req: TranscribeRequest, audio_wav: bytes
+        self,
+        req: TranscribeRequest,
+        hear: Callable[[], Awaitable[str | None]],
+        event: str,
+        read_back: bool,
     ) -> tuple[TranscribeResponse, PendingTranscription]:
         session = self._session(req.session_id)
         async with session.lock:
@@ -244,7 +283,7 @@ class TranscriptionService:
                 if live.state in CONFIRMABLE_STATES:
                     close(live, PendingState.REPLACED)
             purpose: Literal["goal", "answer"] = "goal" if session.goal is None else "answer"
-            heard = await self._recognise(audio_wav, req.language)
+            heard = await hear()
             status = _status(heard, purpose)
             usable = status is TranscribeStatus.heard
             record = PendingTranscription(
@@ -255,9 +294,10 @@ class TranscriptionService:
                 purpose=purpose,
                 question_open=purpose == "answer" and session.awaiting_answer,
                 expires_at=self._clock() + self._ttl_s,
+                read_back=read_back,
             )
             insert(session, record)
-            _log.info("transcribed status=%s", status.value)
+            _log.info("%s status=%s", event, status.value)
             return _response(record, status), record
 
     async def cancel(self, session_id: str, transcription_id: str) -> CancelStatus:
@@ -319,6 +359,18 @@ class TranscriptionService:
             )
             return None
         return " ".join(heard.split())
+
+
+def _typed_words(text: str) -> str:
+    """Typed text on one line in NFC, without control characters and bidi controls, which
+    could split a secret word ("O\x00TP") past the filter.
+    """
+    kept = "".join(
+        char
+        for char in " ".join(text.split())
+        if unicodedata.category(char) != "Cc" and char not in _BIDI_CONTROLS
+    )
+    return unicodedata.normalize("NFC", " ".join(kept.split()))
 
 
 def _status(heard: str | None, purpose: Literal["goal", "answer"]) -> TranscribeStatus:

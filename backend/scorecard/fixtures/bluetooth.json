@@ -1,0 +1,118 @@
+{
+ "source": "xml/bluetooth.xml",
+ "capture": "Android 14 (API 34) emulator, stock Settings, 1080x2400, dummy state; opened by intent, no taps; uiautomator dump 29 Dec 2026",
+ "privacy": "reviewed 29 Dec 2026: Settings labels only, no personal data",
+ "scrollable": true,
+ "snapshot": {
+  "package": "com.android.settings",
+  "title": null,
+  "has_focused_password": false,
+  "focused_password_bounds": null,
+  "elements": [
+   {
+    "id": "e1",
+    "role": "text",
+    "label": "Connected devices",
+    "state": null,
+    "bounds": [
+     0,
+     0,
+     1080,
+     533
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e2",
+    "role": "button",
+    "label": "Navigate up",
+    "state": null,
+    "bounds": [
+     0,
+     63,
+     147,
+     210
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e3",
+    "role": "list_item",
+    "label": "Pair new device",
+    "state": null,
+    "bounds": [
+     0,
+     533,
+     1080,
+     688
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e4",
+    "role": "text",
+    "label": "Saved devices",
+    "state": null,
+    "bounds": [
+     63,
+     751,
+     1038,
+     802
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e5",
+    "role": "list_item",
+    "label": "See all",
+    "state": null,
+    "bounds": [
+     0,
+     823,
+     1080,
+     978
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e6",
+    "role": "list_item",
+    "label": "Connection preferences",
+    "state": null,
+    "bounds": [
+     0,
+     978,
+     1080,
+     1184
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e7",
+    "role": "text",
+    "label": "Bluetooth",
+    "state": null,
+    "bounds": [
+     63,
+     1091,
+     221,
+     1142
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e8",
+    "role": "text",
+    "label": "Visible as “Android SDK built for x86_64” to other devices",
+    "state": null,
+    "bounds": [
+     63,
+     1300,
+     997,
+     1414
+    ],
+    "clickable": false
+   }
+  ]
+ }
+}

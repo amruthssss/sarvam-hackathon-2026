@@ -13,7 +13,12 @@ import okhttp3.Request
  * must run off the main thread. It never throws, and nothing here logs: not the URL, not the body.
  */
 class HealthProbe(client: OkHttpClient) {
-    private val client = client.newBuilder().callTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+    // A redirect is not a health answer, and is never followed, to http or anywhere (review T2 M5).
+    private val client = client.newBuilder()
+        .callTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     fun check(baseUrl: String): ServerStatus {
         val text = try {

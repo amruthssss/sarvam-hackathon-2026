@@ -34,6 +34,7 @@ from nativeguide.api.keys import (
     sarvam_key,
     sarvam_key_header,
 )
+from nativeguide.api.limits import BodyLimit
 from nativeguide.api.schemas import (
     CancelResult,
     CancelTranscription,
@@ -49,15 +50,15 @@ from nativeguide.domain.models import (
     ScreenSnapshot,
     StepRequest,
     StepResponse,
+    TextTurnRequest,
     TranscribeRequest,
     TranscribeResponse,
 )
-from nativeguide.domain.phrases import PhraseKey
+from nativeguide.domain.phrases import PhraseKey, phrase
 from nativeguide.domain.policy import load_denylist
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.http import SarvamHttp
 from nativeguide.sarvam.port import SarvamPort
-from nativeguide.services.language import localised_phrase
 from nativeguide.services.sessions import SessionNotFound, SessionStore
 from nativeguide.services.speech import Speaker, SpeechService
 from nativeguide.services.steps import StepService
@@ -74,9 +75,10 @@ _log = logging.getLogger(__name__)
 MAX_AUDIO_BYTES = 960_044
 """30 s of 16 kHz mono 16-bit PCM plus the 44-byte WAV header."""
 
-PREWARM_LANGUAGES = (Language.KN, Language.HI, Language.EN)
+PREWARM_LANGUAGES = tuple(Language)  # every language alike (L-BE)
 PREWARM_CONCURRENCY = 3
-PREWARM_TIMEOUT_S = 60.0
+PREWARM_TIMEOUT_S = 180.0
+"""143 syntheses at 3 at once; best effort in the background, never blocking startup."""
 
 CANNED_DEMO_REPLY = json.dumps(
     {
@@ -240,6 +242,7 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
         )
     # KEY_MODE=user: step and explanation audio goes in no cache shared between people. A
     # session's own step replay store still keeps that session's responses, audio included.
+    # Fixed lines (the same words for everyone) still use the shared, cached `speech`.
     steps = StepService(
         raw,
         sessions,
@@ -250,6 +253,8 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
         talker_model=settings.talker_model,
         planner_speech_reserve_s=settings.planner_speech_reserve_s,
         planner_min_attempt_s=settings.planner_min_attempt_s,
+        phrase_speech=speech,
+        planner_parallel=settings.planner_parallel,
     )
     # Recognition goes through the timed port too, so every call is logged with its duration.
     transcriber: Transcriber = timed
@@ -260,7 +265,7 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # In the background, so the server answers at once; steps meanwhile synthesise as usual.
         warm = live and not user_keys  # in KEY_MODE=user there is no key until a request
-        prewarm = asyncio.create_task(_prewarm(speech, timed)) if warm else None
+        prewarm = asyncio.create_task(_prewarm(speech)) if warm else None
         app.state.prewarm = prewarm
         try:
             yield
@@ -291,6 +296,7 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
         key_check_per_minute=settings.key_check_per_minute,
     )
     app.add_middleware(InstallLimiter, tracker=tracker)
+    app.add_middleware(BodyLimit)  # added last, so it runs first: before any body is read
 
     @app.get("/healthz")
     async def healthz() -> Health:
@@ -317,6 +323,13 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
             raise AudioTooLarge
         async with sarvam_key(key):
             return await transcriptions.transcribe(req, audio_wav)
+
+    @app.post("/v1/text-turn", dependencies=auth)
+    async def text_turn(
+        body: TextTurnRequest, key: Annotated[str | None, Depends(read_key)]
+    ) -> TranscribeResponse:
+        async with sarvam_key(key):
+            return await transcriptions.text_turn(body)
 
     @app.post("/v1/transcribe/cancel", dependencies=auth)
     async def cancel_transcription(body: CancelTranscription) -> CancelResult:
@@ -362,8 +375,8 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     return app
 
 
-async def _prewarm(speech: Speaker, port: SarvamPort) -> None:
-    """Synthesise every fixed phrase in the tested languages so the speech cache holds them.
+async def _prewarm(speech: Speaker) -> None:
+    """Synthesise every fixed phrase in every language so the speech cache holds them.
 
     At most PREWARM_CONCURRENCY at once and PREWARM_TIMEOUT_S in all. Failures are logged by
     phrase key, never with content, and are not raised.
@@ -373,7 +386,7 @@ async def _prewarm(speech: Speaker, port: SarvamPort) -> None:
     async def warm(language: Language, key: PhraseKey) -> None:
         async with gate:
             try:
-                text = await localised_phrase(key, language, port)
+                text = phrase(key, language)
                 await speech.speak(text, language)
             except Exception as error:  # SarvamError or anything unexpected: carry on
                 _log.warning(

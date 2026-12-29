@@ -37,6 +37,22 @@ class HealthProbeTest {
         server.shutdown()
     }
 
+    /** Review T2 M5: a redirect is not a health answer, and is never followed (not to http, not anywhere). */
+    @Test
+    fun redirectIsUnreachableAndNotFollowed() {
+        val elsewhere = MockWebServer()
+        elsewhere.start()
+        try {
+            elsewhere.enqueue(MockResponse().setBody("""{"status":"ok","sarvam":"live"}"""))
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", elsewhere.url("/healthz").toString()))
+
+            assertEquals(ServerStatus.UNREACHABLE, probe.check(base))
+            assertEquals(0, elsewhere.requestCount)
+        } finally {
+            elsewhere.shutdown()
+        }
+    }
+
     @Test
     fun liveSarvamIsLive() {
         reply(200, """{"status":"ok","sarvam":"live"}""")

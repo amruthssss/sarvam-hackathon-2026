@@ -19,6 +19,7 @@ import app.nativeguide.core.contract.TranscribeRequest
 import app.nativeguide.core.contract.TranscribeResponse
 import app.nativeguide.core.contract.TranscribeStatus
 import app.nativeguide.core.contract.UiElement
+import app.nativeguide.core.screen.Blocked
 import app.nativeguide.core.screen.ScreenObservation
 import app.nativeguide.core.screen.ScreenRead
 import app.nativeguide.net.ApiResult
@@ -100,6 +101,10 @@ internal class FakeApi : GuideApi {
     val steps = mutableListOf<StepRequest>()
     val stepResults = ArrayDeque<(StepRequest) -> ApiResult<StepResponse>>()
 
+    /** Spec 14.2: typed turns, and scripted answers to them; unscripted, the words are heard as typed. */
+    val textTurns = mutableListOf<TextTurnCall>()
+    val textTurnResults = ArrayDeque<(TextTurnCall) -> ApiResult<TranscribeResponse>>()
+
     override fun createSession(language: Language): ApiResult<String> {
         createdFor += language
         sessionNumber += 1
@@ -110,6 +115,12 @@ internal class FakeApi : GuideApi {
         transcribes += request to wav
         val scripted = transcribeResults.removeFirstOrNull()
         return scripted?.invoke(request) ?: heard(request.transcriptionId, transcript)
+    }
+
+    override fun textTurn(sessionId: String, transcriptionId: String, language: Language, text: String): ApiResult<TranscribeResponse> {
+        val call = TextTurnCall(sessionId, transcriptionId, language, text)
+        textTurns += call
+        return textTurnResults.removeFirstOrNull()?.invoke(call) ?: heard(transcriptionId, text)
     }
 
     override fun cancelTranscription(request: CancelTranscriptionRequest): ApiResult<CancelStatus> {
@@ -123,6 +134,8 @@ internal class FakeApi : GuideApi {
         return scripted?.invoke(request) ?: ApiResult.Ok(response(request.stepId))
     }
 }
+
+internal data class TextTurnCall(val sessionId: String, val transcriptionId: String, val language: Language, val text: String)
 
 internal fun heard(id: String, text: String): ApiResult<TranscribeResponse> =
     ApiResult.Ok(TranscribeResponse(TranscribeStatus.HEARD, id, text))
@@ -183,12 +196,33 @@ internal class FakeSheet : ListenSheetPort {
     var onDone: (() -> Unit)? = null
     var onCancel: (() -> Unit)? = null
 
-    override fun open(onShown: () -> Unit, onTapToSpeak: () -> Unit, onDone: () -> Unit, onCancel: () -> Unit) {
+    /** Spec 14.1: whether the last sheet offered "Type", and where its typed words go. */
+    var typingAllowed: Boolean? = null
+    var onTyped: ((String) -> Unit)? = null
+    var language: Language? = null
+
+    /** Item 6: where the last sheet reports its top edge on screen. */
+    var onSheetTop: ((Int) -> Unit)? = null
+
+    override fun open(
+        onShown: () -> Unit,
+        onTapToSpeak: () -> Unit,
+        onDone: () -> Unit,
+        onCancel: () -> Unit,
+        typingAllowed: Boolean,
+        onTyped: (String) -> Unit,
+        language: Language,
+        onSheetTop: (Int) -> Unit,
+    ) {
         opens += 1
+        this.language = language
+        this.onSheetTop = onSheetTop
         this.onShown = onShown
         this.onTapToSpeak = onTapToSpeak
         this.onDone = onDone
         this.onCancel = onCancel
+        this.typingAllowed = typingAllowed
+        this.onTyped = onTyped
     }
 
     override fun close() {
@@ -206,15 +240,20 @@ internal class FakePlayer : PlayerPort {
     /** Shared with other fakes to check call order across ports. */
     var order: MutableList<String> = mutableListOf()
 
+    /** This player's own "play" and "stop" calls, in order (review minor 3: a stop comes before the next clip). */
+    val calls = mutableListOf<String>()
+
     override fun play(mp3: ByteArray, onEnded: () -> Unit): Int? {
         plays += mp3
         this.onEnded += onEnded
+        calls += "play"
         return duration
     }
 
     override fun stop() {
         stops += 1
         order += "player.stop"
+        calls += "stop"
     }
 
     override fun thinkingTone() {
@@ -227,6 +266,8 @@ internal class Confirmation(
     val labels: ConfirmationLabels,
     val onConfirm: () -> Unit,
     val onReject: () -> Unit,
+    /** The card's replay button; null when there is no spoken-back clip to replay. */
+    val onReplay: (() -> Unit)? = null,
 )
 
 /** Records every call in order in [log]. */
@@ -234,9 +275,21 @@ internal class FakeOverlay : OverlayPort {
     val log = mutableListOf<String>()
     val bubbles = mutableListOf<BubbleState>()
     val instructions = mutableListOf<Pair<String, Boolean>>()
+
+    /** The replay button each caption in [instructions] carried; null for none. */
+    val instructionReplays = mutableListOf<(() -> Unit)?>()
+
+    /** The screen-reader label given with each caption in [instructions]; null for none. */
+    val instructionReplayLabels = mutableListOf<String?>()
     val highlights = mutableListOf<Bounds>()
+
+    /** Whether each highlight in [highlights] carried the scroll cue. */
+    val scrollCues = mutableListOf<Boolean>()
     val confirmations = mutableListOf<Confirmation>()
     val voiceMessages = mutableListOf<String>()
+
+    /** Item 6: each sheet top the bubble was told to keep above; null when the sheet went. Not in [log]. */
+    val sheetTops = mutableListOf<Int?>()
 
     fun count(entry: String): Int = log.count { it == entry }
 
@@ -245,8 +298,10 @@ internal class FakeOverlay : OverlayPort {
         log += "bubble:$state"
     }
 
-    override fun showInstruction(text: String, prominent: Boolean) {
+    override fun showInstruction(text: String, prominent: Boolean, onReplay: (() -> Unit)?, replayLabel: String?) {
         instructions += text to prominent
+        instructionReplays += onReplay
+        instructionReplayLabels += replayLabel
         log += "instruction"
     }
 
@@ -254,8 +309,9 @@ internal class FakeOverlay : OverlayPort {
         log += "clearInstruction"
     }
 
-    override fun highlight(bounds: Bounds) {
+    override fun highlight(bounds: Bounds, scrollCue: Boolean) {
         highlights += bounds
+        scrollCues += scrollCue
         log += "highlight"
     }
 
@@ -280,8 +336,9 @@ internal class FakeOverlay : OverlayPort {
         labels: ConfirmationLabels,
         onConfirm: () -> Unit,
         onReject: () -> Unit,
+        onReplay: (() -> Unit)?,
     ) {
-        confirmations += Confirmation(transcript, labels, onConfirm, onReject)
+        confirmations += Confirmation(transcript, labels, onConfirm, onReject, onReplay)
         log += "confirmation"
     }
 
@@ -292,6 +349,10 @@ internal class FakeOverlay : OverlayPort {
     override fun showVoiceMessage(text: String) {
         voiceMessages += text
         log += "voice"
+    }
+
+    override fun keepBubbleOffSheet(sheetTopPx: Int?) {
+        sheetTops += sheetTopPx
     }
 
     override fun removeAll() {
@@ -308,6 +369,19 @@ internal class FakeScreen(var next: ScreenObservation) : ScreenPort {
         reads += 1
         readTimes += clock()
         return next
+    }
+
+    /** I-1: what the content-free probe says; null follows [next]. A probe is never a read. */
+    var window: WindowProbe? = null
+    var probes = 0
+
+    override fun activeWindow(): WindowProbe {
+        probes += 1
+        window?.let { return it }
+        return when (val shown = next) {
+            is ScreenRead -> WindowProbe.App(shown.snapshot.packageName)
+            is Blocked -> WindowProbe.Protected(shown.kind)
+        }
     }
 }
 

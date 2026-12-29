@@ -1,0 +1,326 @@
+{
+ "source": "xml/textreading.xml",
+ "capture": "Android 14 (API 34) emulator, stock Settings, 1080x2400, dummy state; opened by intent, no taps; uiautomator dump 29 Dec 2026",
+ "privacy": "reviewed 29 Dec 2026: Settings labels only, no personal data",
+ "scrollable": true,
+ "snapshot": {
+  "package": "com.android.settings",
+  "title": null,
+  "has_focused_password": false,
+  "focused_password_bounds": null,
+  "elements": [
+   {
+    "id": "e1",
+    "role": "text",
+    "label": "Display size and text",
+    "state": null,
+    "bounds": [
+     0,
+     0,
+     1080,
+     533
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e2",
+    "role": "button",
+    "label": "Navigate up",
+    "state": null,
+    "bounds": [
+     0,
+     63,
+     147,
+     210
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e3",
+    "role": "text",
+    "label": "Preview",
+    "state": null,
+    "bounds": [
+     469,
+     622,
+     632,
+     705
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e4",
+    "role": "text",
+    "label": "Preview",
+    "state": null,
+    "bounds": [
+     110,
+     705,
+     991,
+     1275
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e5",
+    "role": "text",
+    "label": "Calendar",
+    "state": null,
+    "bounds": [
+     172,
+     905,
+     340,
+     948
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e6",
+    "role": "text",
+    "label": "Camera",
+    "state": null,
+    "bounds": [
+     465,
+     905,
+     633,
+     948
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e7",
+    "role": "text",
+    "label": "Clock",
+    "state": null,
+    "bounds": [
+     758,
+     905,
+     926,
+     948
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e8",
+    "role": "text",
+    "label": "Contacts",
+    "state": null,
+    "bounds": [
+     172,
+     1148,
+     340,
+     1191
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e9",
+    "role": "text",
+    "label": "Gallery",
+    "state": null,
+    "bounds": [
+     465,
+     1148,
+     633,
+     1191
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e10",
+    "role": "text",
+    "label": "Phone",
+    "state": null,
+    "bounds": [
+     758,
+     1148,
+     926,
+     1191
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e11",
+    "role": "text",
+    "label": "Font size",
+    "state": null,
+    "bounds": [
+     63,
+     1454,
+     275,
+     1525
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e12",
+    "role": "text",
+    "label": "Make text bigger or smaller",
+    "state": null,
+    "bounds": [
+     63,
+     1525,
+     513,
+     1576
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e13",
+    "role": "button",
+    "label": "Make smaller",
+    "state": null,
+    "bounds": [
+     63,
+     1576,
+     189,
+     1702
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e14",
+    "role": "text",
+    "label": "Font size",
+    "state": null,
+    "bounds": [
+     189,
+     1576,
+     912,
+     1702
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e15",
+    "role": "button",
+    "label": "Make larger",
+    "state": null,
+    "bounds": [
+     912,
+     1576,
+     1038,
+     1702
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e16",
+    "role": "text",
+    "label": "Display size",
+    "state": null,
+    "bounds": [
+     63,
+     1765,
+     342,
+     1836
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e17",
+    "role": "text",
+    "label": "Make everything bigger or smaller",
+    "state": null,
+    "bounds": [
+     63,
+     1836,
+     622,
+     1887
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e18",
+    "role": "button",
+    "label": "Make smaller",
+    "state": null,
+    "bounds": [
+     63,
+     1887,
+     189,
+     2013
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e19",
+    "role": "text",
+    "label": "Display size",
+    "state": null,
+    "bounds": [
+     189,
+     1887,
+     912,
+     2013
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e20",
+    "role": "button",
+    "label": "Make larger",
+    "state": null,
+    "bounds": [
+     912,
+     1887,
+     1038,
+     2013
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e21",
+    "role": "list_item",
+    "label": "Bold text",
+    "state": null,
+    "bounds": [
+     0,
+     2034,
+     1080,
+     2189
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e22",
+    "role": "switch",
+    "label": "",
+    "state": "off",
+    "bounds": [
+     892,
+     2048,
+     1038,
+     2174
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e23",
+    "role": "list_item",
+    "label": "High contrast text",
+    "state": null,
+    "bounds": [
+     0,
+     2189,
+     1080,
+     2274
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e24",
+    "role": "switch",
+    "label": "",
+    "state": "off",
+    "bounds": [
+     892,
+     2250,
+     1038,
+     2274
+    ],
+    "clickable": false
+   }
+  ]
+ }
+}

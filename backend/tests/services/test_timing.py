@@ -75,3 +75,14 @@ async def test_speech_over_timed_port_times_only_real_calls(
     caplog.clear()
     await speech.speak("hello", Language.HI)  # cache hit: no Sarvam call
     assert timings(caplog) == []
+
+
+async def test_the_translate_options_are_passed_through() -> None:
+    # The port protocol keeps source and model (sarvam/port.py); since L-BE no product path
+    # sets them, so the wrapper's forwarding is pinned here.
+    fake = FakeSarvam([])
+    port = TimedPort(fake)
+
+    await port.translate("hello", Language.TA, source="en-IN", model="sarvam-translate:v1")
+
+    assert fake.calls[-1] == ("translate", "ta-IN", "sarvam-translate:v1")

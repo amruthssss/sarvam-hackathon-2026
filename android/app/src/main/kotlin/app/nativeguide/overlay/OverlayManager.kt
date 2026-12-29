@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
@@ -14,15 +15,22 @@ import android.view.WindowManager.LayoutParams.MATCH_PARENT
 import android.view.WindowManager.LayoutParams.WRAP_CONTENT
 import app.nativeguide.R
 import app.nativeguide.core.contract.Bounds
+import app.nativeguide.core.screen.WindowKind
+import app.nativeguide.screen.WindowKinds
 import kotlin.math.roundToInt
 
 /** Everything the controller draws over other apps. All calls are made on the main thread. */
 interface OverlayPort {
     fun showBubble(state: BubbleState)
-    fun showInstruction(text: String, prominent: Boolean)
+    /**
+     * [onReplay], when given, adds a replay button to the caption: it plays the step's speech again.
+     * [replayLabel] is the button's screen-reader label in the session language.
+     */
+    fun showInstruction(text: String, prominent: Boolean, onReplay: (() -> Unit)? = null, replayLabel: String? = null)
     /** Removes the caption, prominent or not. The caller decides when an instruction's step has ended. */
     fun clearInstruction()
-    fun highlight(bounds: Bounds)
+    /** [scrollCue] adds a downward arrow inside the ring: the step asks the user to scroll there. */
+    fun highlight(bounds: Bounds, scrollCue: Boolean)
     fun clearHighlight()
     fun showConnectionProblem()
     fun showMicrophoneProblem()
@@ -32,9 +40,16 @@ interface OverlayPort {
         labels: ConfirmationLabels,
         onConfirm: () -> Unit,
         onReject: () -> Unit,
+        /** When given, the card has a replay button: it plays the spoken-back transcript again. */
+        onReplay: (() -> Unit)? = null,
     )
     fun clearGoalConfirmation()
     fun showVoiceMessage(text: String)
+    /**
+     * Item 6: the listen sheet shows with its top edge at screen y [sheetTopPx], so the bubble keeps
+     * above it, or hides when there is no room; null when the sheet has gone.
+     */
+    fun keepBubbleOffSheet(sheetTopPx: Int?)
     fun removeAll()
 }
 
@@ -48,14 +63,25 @@ class OverlayManager(
     private val service: AccessibilityService,
     private val onTap: () -> Unit,
     private val onLongPress: () -> Unit,
-) : OverlayPort {
+) : OverlayPort, TypeCardPort {
     private val windows: WindowManager = service.getSystemService(WindowManager::class.java)
 
     private var spotlight: SpotlightView? = null
     private var bubble: BubbleView? = null
     private var caption: CaptionView? = null
+
+    /** The caption's replay button (A5), in its own small window: the caption itself takes no touch. */
+    private var replay: View? = null
+
+    /** What the caption's replay button does, and its screen-reader label, while the caption offers one. */
+    private var replayAction: (() -> Unit)? = null
+    private var replayLabel: String? = null
     private var card: ConfirmationCard? = null
     private var highlighted: Bounds? = null
+
+    /** A4: the typing card, placed by [TypeCardPlacement] so the field and the keyboard stay free. */
+    private var typeCard: TypeCardView? = null
+    private val typeCardParams = params(WRAP_CONTENT, WRAP_CONTENT, LayoutParams.FLAG_NOT_FOCUSABLE)
 
     // Where the bubble is, kept while its window is removed. While dragging, x is measured from the left.
     private var bubbleOnRight = true
@@ -63,6 +89,19 @@ class OverlayManager(
     private var bubbleY = service.resources.displayMetrics.heightPixels / 3
     private var dragStartX = 0
     private var dragStartY = 0
+    private var dragging = false
+
+    // Item 6: what the bubble keeps off while it shows. [bubbleY] stays the person's own place, which the
+    // bubble goes back to; bubbleParams.y is where it shows meanwhile.
+    /** The typing card's area in the overlay frame, and its field's on screen. */
+    private var typeCardArea: Bounds? = null
+    private var typeFieldArea: Bounds? = null
+
+    /** The listen sheet's top edge on screen. */
+    private var sheetTop: Int? = null
+
+    /** No spot is clear of them: the bubble is hidden and takes no touch until they go. */
+    private var bubbleHidden = false
 
     private val bubbleParams = params(WRAP_CONTENT, WRAP_CONTENT, LayoutParams.FLAG_NOT_FOCUSABLE)
     // Never touchable, so a caption lying over the target does not block the user's tap.
@@ -71,11 +110,14 @@ class OverlayManager(
         WRAP_CONTENT,
         LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE,
     )
+    private val replayParams = service.dp(REPLAY_BUTTON_DP).let { params(it, it, LayoutParams.FLAG_NOT_FOCUSABLE) }
 
     override fun showBubble(state: BubbleState) {
         val existing = bubble
         if (existing != null) {
             existing.state = state
+            // A label changes the bubble's size, which may now reach the card or the sheet (item 6).
+            relayoutBubble()
             return
         }
         val view = BubbleView(service, ::startDrag, ::drag, ::release).apply {
@@ -87,13 +129,15 @@ class OverlayManager(
             }
         }
         placeBubble()
+        showOrHide(view)
         windows.addView(view, bubbleParams)
         bubble = view
     }
 
-    override fun showInstruction(text: String, prominent: Boolean) {
+    override fun showInstruction(text: String, prominent: Boolean, onReplay: (() -> Unit)?, replayLabel: String?) {
         val existing = caption
         val view = existing ?: CaptionView(service)
+        view.replayRoom = onReplay != null
         view.show(text, prominent)
         // Placed on every message: a longer one may now reach the highlighted target.
         placeCaption(view)
@@ -103,26 +147,34 @@ class OverlayManager(
         } else {
             windows.updateViewLayout(view, captionParams)
         }
+        showReplay(onReplay, replayLabel)
     }
 
     override fun clearInstruction() {
+        showReplay(null, null)
         remove(caption)
         caption = null
     }
 
-    override fun highlight(bounds: Bounds) {
+    override fun highlight(bounds: Bounds, scrollCue: Boolean) {
         highlighted = bounds
         repositionCaption()
         spotlight?.let {
             it.target = bounds
+            it.scrollCue = scrollCue
             return
         }
-        val view = SpotlightView(service).apply { target = bounds }
+        val view = SpotlightView(service).apply {
+            target = bounds
+            this.scrollCue = scrollCue
+        }
         windows.addView(view, spotlightParams())
         spotlight = view
         // Windows of one type stack in the order added: keep the controls above the dim.
         raise(caption, captionParams)
+        raise(replay, replayParams)
         raise(card, cardParams())
+        raise(typeCard, typeCardParams)
         raise(bubble, bubbleParams)
     }
 
@@ -144,10 +196,11 @@ class OverlayManager(
         labels: ConfirmationLabels,
         onConfirm: () -> Unit,
         onReject: () -> Unit,
+        onReplay: (() -> Unit)?,
     ) {
         clearGoalConfirmation()
         clearInstruction()
-        val view = ConfirmationCard(service, transcript, labels, onConfirm, onReject)
+        val view = ConfirmationCard(service, transcript, labels, onConfirm, onReject, onReplay)
         windows.addView(view, cardParams())
         card = view
     }
@@ -157,12 +210,73 @@ class OverlayManager(
         card = null
     }
 
+    override fun showTypeOffer(content: TypeCardContent, onTypeMyself: () -> Unit, onTypeForMe: () -> Unit) =
+        showTypeCard(
+            content,
+            notice = null,
+            listOf(
+                TypeCardAction(content.labels.typeItMyself, filled = false, onTypeMyself),
+                TypeCardAction(content.labels.typeItForMe, filled = true, onTypeForMe),
+            ),
+        )
+
+    override fun showTypeDone(content: TypeCardContent, notice: String?, onDone: () -> Unit) =
+        showTypeCard(content, notice, listOf(TypeCardAction(content.labels.done, filled = true, onDone)))
+
+    override fun clearTypeCard() {
+        removeTypeCard()
+        relayoutBubble()
+    }
+
+    /** Leaves the bubble where it is: a card that replaces this one places it again. */
+    private fun removeTypeCard() {
+        remove(typeCard)
+        typeCard = null
+        typeCardArea = null
+        typeFieldArea = null
+    }
+
+    /** The card shows the step's instruction itself, so it replaces the caption, as the goal card does. */
+    private fun showTypeCard(content: TypeCardContent, notice: String?, actions: List<TypeCardAction>) {
+        removeTypeCard()
+        clearInstruction()
+        val metrics = service.resources.displayMetrics
+        typeCardParams.width = metrics.widthPixels - 2 * service.dp(16)
+        typeCardParams.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        typeCardParams.y = TypeCardPlacement.y(content.field, frameTop(), metrics.heightPixels, service.dp(8))
+        val view = TypeCardView(service, content, notice, actions)
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(typeCardParams.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        val left = (metrics.widthPixels - typeCardParams.width) / 2
+        typeCardArea = Bounds(left, typeCardParams.y, left + typeCardParams.width, typeCardParams.y + view.measuredHeight)
+        typeFieldArea = content.field
+        windows.addView(view, typeCardParams)
+        typeCard = view
+        // The bubble stays reachable above the card, off its buttons and its field (item 6).
+        bubble?.let {
+            placeBubble()
+            showOrHide(it)
+        }
+        raise(bubble, bubbleParams)
+    }
+
     override fun showVoiceMessage(text: String) = showInstruction(text, prominent = true)
+
+    override fun keepBubbleOffSheet(sheetTopPx: Int?) {
+        if (sheetTopPx == sheetTop) return
+        sheetTop = sheetTopPx
+        relayoutBubble()
+    }
 
     override fun removeAll() {
         clearHighlight()
         clearInstruction()
         clearGoalConfirmation()
+        removeTypeCard()
+        sheetTop = null
+        dragging = false
         remove(bubble)
         bubble = null
     }
@@ -184,7 +298,10 @@ class OverlayManager(
         val location = IntArray(2)
         view.getLocationOnScreen(location)
         dragStartX = location[0]
-        dragStartY = bubbleY
+        // From where it shows, which is aside while a card or the sheet is up (item 6).
+        dragStartY = bubbleParams.y
+        bubbleY = dragStartY
+        dragging = true
         bubbleOnRight = false
         bubbleX = dragStartX
     }
@@ -203,7 +320,9 @@ class OverlayManager(
         val screenWidth = service.resources.displayMetrics.widthPixels
         bubbleOnRight = EdgeSnap.snapX(bubbleX + view.width / 2, screenWidth, view.width) != 0
         bubbleX = 0
+        dragging = false
         placeBubble()
+        showOrHide(view)
         windows.updateViewLayout(view, bubbleParams)
         repositionCaption()
     }
@@ -213,13 +332,144 @@ class OverlayManager(
     private fun placeBubble() {
         bubbleParams.gravity = Gravity.TOP or if (bubbleOnRight) Gravity.RIGHT else Gravity.LEFT
         bubbleParams.x = bubbleX
-        bubbleParams.y = bubbleY
+        // Item 6: off the typing card and the sheet; the person's own drag goes where they put it.
+        val areas = if (dragging) emptyList() else keepClear()
+        val top = if (areas.isEmpty()) bubbleY else clearTop(areas)
+        bubbleHidden = top == null
+        // A hidden bubble keeps its place, which frameTop() reads.
+        if (top != null) bubbleParams.y = top
+        bubbleParams.flags = if (bubbleHidden) {
+            bubbleParams.flags or LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            bubbleParams.flags and LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+    }
+
+    private fun showOrHide(view: View) {
+        view.visibility = if (bubbleHidden) View.INVISIBLE else View.VISIBLE
+    }
+
+    /** Item 6: moves, hides or shows the bubble when what it keeps off, or its size, changes. */
+    private fun relayoutBubble() {
+        val view = bubble ?: return
+        val y = bubbleParams.y
+        val flags = bubbleParams.flags
+        placeBubble()
+        showOrHide(view)
+        if (bubbleParams.y != y || bubbleParams.flags != flags) windows.updateViewLayout(view, bubbleParams)
+    }
+
+    /**
+     * The typing card and its field, the listen sheet and, while one of those shows, the keyboard (M1),
+     * in the overlay frame; empty when no card, field or sheet shows.
+     */
+    private fun keepClear(): List<Bounds> {
+        if (typeCardArea == null && typeFieldArea == null && sheetTop == null) return emptyList()
+        val metrics = service.resources.displayMetrics
+        return BubblePlacement.areas(
+            card = typeCardArea,
+            fieldOnScreen = typeFieldArea,
+            sheetTopOnScreen = sheetTop,
+            keyboardOnScreen = keyboardOnScreen(),
+            frameTop = frameTop(),
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+        )
+    }
+
+    /** The keyboard's window on screen, when one shows; only its bounds are read, never its content. */
+    private fun keyboardOnScreen(): Bounds? = try {
+        service.windows.firstOrNull { WindowKinds.of(it.type) == WindowKind.INPUT_METHOD }?.let {
+            val rect = Rect()
+            it.getBoundsInScreen(rect)
+            if (rect.isEmpty) null else Bounds(rect.left, rect.top, rect.right, rect.bottom)
+        }
+    } catch (e: RuntimeException) {
+        null // the window list can fail while the service connects or disconnects
+    }
+
+    /** Where [BubblePlacement] puts the bubble, on its edge, clear of [areas]; null when nowhere is. */
+    private fun clearTop(areas: List<Bounds>): Int? {
+        val metrics = service.resources.displayMetrics
+        // The size it is about to have: a new label is measured before the next layout.
+        val size = bubble?.let {
+            val any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            it.measure(any, any)
+            it.measuredHeight
+        } ?: service.dp(64)
+        val right = if (bubbleOnRight) metrics.widthPixels - bubbleX else bubbleX + size
+        return BubblePlacement.top(
+            preferredTop = bubbleY,
+            left = right - size,
+            right = right,
+            sizePx = size,
+            keepClear = areas,
+            gapPx = service.dp(8),
+            minTop = 0,
+            maxTop = metrics.heightPixels - size,
+        )
     }
 
     private fun repositionCaption() {
         val view = caption ?: return
         placeCaption(view)
         windows.updateViewLayout(view, captionParams)
+        layoutReplay(view)
+    }
+
+    private fun showReplay(onReplay: (() -> Unit)?, label: String?) {
+        remove(replay)
+        replay = null
+        replayAction = onReplay
+        replayLabel = label
+        caption?.let(::layoutReplay)
+    }
+
+    /** Adds, moves or removes the caption's replay button as the caption and the target move. */
+    private fun layoutReplay(view: CaptionView) {
+        val action = replayAction
+        if (action == null || !placeReplay(view)) {
+            remove(replay)
+            replay = null
+            return
+        }
+        val button = replay
+        if (button == null) {
+            val label = replayLabel ?: service.getString(R.string.replay)
+            replay = service.replayButton(action, label).also { windows.addView(it, replayParams) }
+        } else {
+            windows.updateViewLayout(button, replayParams)
+        }
+    }
+
+    /**
+     * Sets [replayParams] on the caption's end edge, where [ReplayPlacement] finds a spot clear of the
+     * highlighted target, its ring and its scroll arrow. The caption alone does not keep the button off
+     * the target: a tall target such as a scroll list can lie under the caption wherever it goes, and
+     * the button takes touches. False when no spot is clear: the caption then has no replay button
+     * (the confirmation card keeps its own). A caption anchored to the bottom is placed from the
+     * frame's bottom, which is only estimated here, so its clearance allows [REPLAY_FRAME_SLACK_DP].
+     */
+    @SuppressLint("RtlHardcoded")
+    private fun placeReplay(view: CaptionView): Boolean {
+        val metrics = service.resources.displayMetrics
+        val atTop = (captionParams.gravity and Gravity.VERTICAL_GRAVITY_MASK) == Gravity.TOP
+        val origin = frameTop()
+        val left = (metrics.widthPixels - captionParams.width) / 2
+        val top = if (atTop) origin + captionParams.y else metrics.heightPixels - captionParams.y - view.measuredHeight
+        val bottom = top + view.measuredHeight.coerceAtLeast(1)
+        val spot = ReplayPlacement.spot(
+            caption = Bounds(left, top, left + captionParams.width, bottom),
+            target = highlighted,
+            clearancePx = service.dp(SPOTLIGHT_MARGIN_DP + SPOTLIGHT_RING_DP),
+            sizePx = service.dp(REPLAY_BUTTON_DP),
+            insetPx = service.dp(REPLAY_INSET_DP),
+            slackPx = if (atTop) 0 else service.dp(REPLAY_FRAME_SLACK_DP),
+        ) ?: return false
+        replayParams.gravity = (if (atTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.RIGHT
+        replayParams.x = metrics.widthPixels - spot.right
+        replayParams.y = if (atTop) spot.top - origin else captionParams.y + (bottom - spot.bottom)
+        return true
     }
 
     /**
@@ -237,7 +487,7 @@ class OverlayManager(
             target = highlighted,
             originY = frameTop(),
             marginPx = service.dp(SPOTLIGHT_MARGIN_DP),
-            bubbleY = bubbleY,
+            bubbleY = bubbleParams.y,
             bubbleHeight = bubble?.height?.takeIf { it > 0 } ?: service.dp(56),
             captionHeight = view.measuredHeight,
             gapPx = service.dp(8),
@@ -252,7 +502,8 @@ class OverlayManager(
         val view = bubble?.takeIf { it.isLaidOut } ?: return 0
         val location = IntArray(2)
         view.getLocationOnScreen(location)
-        return (location[1] - bubbleY).coerceAtLeast(0)
+        // Where the bubble shows, which is aside from bubbleY while a card or the sheet is up (item 6).
+        return (location[1] - bubbleParams.y).coerceAtLeast(0)
     }
 
     private fun cardParams(): LayoutParams =

@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test
 
 class ReadinessTest {
     private fun row(kind: ReadinessKind, serviceOn: Boolean, micAllowed: Boolean, server: ServerStatus) =
-        readinessRows(serviceOn, micAllowed, server).single { it.kind == kind }
+        readinessRows(serviceOn, micAllowed, server, devSettings = true).single { it.kind == kind }
 
     private fun serverRow(server: ServerStatus) = row(ReadinessKind.SERVER, true, true, server)
 
@@ -17,7 +17,7 @@ class ReadinessTest {
         for (server in ServerStatus.entries) {
             for (serviceOn in listOf(true, false)) {
                 for (micAllowed in listOf(true, false)) {
-                    assertEquals(order, readinessRows(serviceOn, micAllowed, server).map { it.kind })
+                    assertEquals(order, readinessRows(serviceOn, micAllowed, server, devSettings = true).map { it.kind })
                 }
             }
         }
@@ -66,7 +66,7 @@ class ReadinessTest {
         for (server in ServerStatus.entries) {
             for (serviceOn in listOf(true, false)) {
                 for (micAllowed in listOf(true, false)) {
-                    readinessRows(serviceOn, micAllowed, server).forEach { row ->
+                    readinessRows(serviceOn, micAllowed, server, devSettings = true).forEach { row ->
                         assertEquals(row.status in readyStatuses, row.ready, row.toString())
                     }
                 }
@@ -76,7 +76,7 @@ class ReadinessTest {
 
     @Test
     fun readyRowsHaveNoAction() {
-        readinessRows(serviceOn = true, micAllowed = true, server = ServerStatus.LIVE).forEach { row ->
+        readinessRows(serviceOn = true, micAllowed = true, server = ServerStatus.LIVE, devSettings = true).forEach { row ->
             assertEquals(null, row.actionLabel, row.toString())
         }
         assertEquals(null, serverRow(ServerStatus.DEMO).actionLabel)

@@ -6,6 +6,7 @@ import app.nativeguide.audio.PlaybackWatchdog
 import app.nativeguide.audio.PlayerPort
 import app.nativeguide.audio.RecorderPort
 import app.nativeguide.audio.StartResult
+import app.nativeguide.audio.TypedRequest
 import app.nativeguide.core.contract.CancelTranscriptionRequest
 import app.nativeguide.core.contract.ConfirmedGoal
 import app.nativeguide.core.contract.DoneWhenKind
@@ -27,14 +28,21 @@ import app.nativeguide.core.session.Phase
 import app.nativeguide.core.session.SessionEvent
 import app.nativeguide.core.session.SessionMachine
 import app.nativeguide.core.session.SessionState
+import app.nativeguide.net.ApiError
 import app.nativeguide.net.ApiResult
 import app.nativeguide.net.GuideApi
+import app.nativeguide.overlay.ApiErrorText
 import app.nativeguide.overlay.BubbleState
 import app.nativeguide.overlay.ConfirmationLabels
 import app.nativeguide.overlay.ConfirmationText
 import app.nativeguide.overlay.OverlayPort
+import app.nativeguide.overlay.TypeCardPort
+import app.nativeguide.overlay.TypeCardText
 import app.nativeguide.overlay.bubbleStateFor
 import app.nativeguide.screen.OtpFilter
+import app.nativeguide.typing.Typer
+import app.nativeguide.typing.TypingHelp
+import app.nativeguide.privacy.ConsentText
 import java.util.Base64
 
 /**
@@ -66,6 +74,13 @@ class GuideController(
     private val newTranscriptionId: () -> String,
     private val ownPackage: String,
     private val onActiveChanged: (Boolean) -> Unit,
+    /** A4: the typing card, and the fill "Type it for me" runs. Without them no typing help is offered. */
+    private val typeCard: TypeCardPort = TypeCardPort.NONE,
+    private val typer: Typer = Typer.NONE,
+    /** Spec 14.1: whether the person chose "Type my request instead of speaking". Read at each turn. */
+    private val typedRequests: () -> Boolean = { false },
+    /** P-AN: whether the person has agreed to the privacy notice. Without it nothing is read, heard or sent. */
+    private val consented: () -> Boolean = { true },
 ) {
     /** What the caption currently shows: a step's spoken instruction, or a message that stays. */
     private enum class Caption { NONE, STEP, MESSAGE }
@@ -83,6 +98,11 @@ class GuideController(
 
     /** Exposed read-only for tests. */
     val gate = GoalGate()
+
+    /** A4: a type step's card, and the one fill the person consents to, for that step only. */
+    private val typing = TypingHelp(typeCard, typer, { TypeCardText.forLanguage(language()) }) { stepId ->
+        dispatch(SessionEvent.StepDoneByUser(stepId))
+    }
 
     private val queue = ArrayDeque<() -> Unit>()
     private var draining = false
@@ -103,8 +123,21 @@ class GuideController(
     /** A recording or its stop is in progress, so a session end must discard it. */
     private var recorderBusy = false
     private var sheetNumber = 0L
+
+    /** Item 6: when the sheet goes, by any path, the bubble goes back to its place. */
     private var sheetOpen = false
+        set(value) {
+            val closing = field && !value
+            field = value
+            if (closing) overlay.keepBubbleOffSheet(null)
+        }
     private var sheetShown = false
+
+    /** Spec 14.1: the person's typed words, from Send until their turn's request; memory only. */
+    private var typedText: String? = null
+
+    /** Follow-up 3: the session's latest turn was typed, so a retry line says "type", never "say". */
+    private var typedTurn = false
 
     private val tracker = ClipTracker()
     private var currentClip = 0L
@@ -114,6 +147,55 @@ class GuideController(
     private var finalClip: Long? = null
     private var caption = Caption.NONE
     private var heldSend: HeldSend? = null
+
+    /**
+     * The owner's rule and ANS: a finished task (task_done or refused) leaves its caption, and the
+     * answer's ring when the task_done named one, while the person reads them: [FINAL_READ_MS] or
+     * [ANSWER_READ_MS] from the end of the final line, or at once when the screen moves on or the
+     * bubble is tapped. [reference] is the screen read when the final arrived; [packageName] is its
+     * app, or the sent screen's when that read was protected (I-1). With no app to compare with, the
+     * screen is not [watching] at all. [answer] goes alone when its element moves (m-1). Memory only.
+     */
+    private class Finished(
+        val reference: ScreenSnapshot?,
+        val packageName: String?,
+        var answer: Effect.HighlightAnswer?,
+        val watching: Boolean,
+    )
+
+    private var finished: Finished? = null
+    private var readTimer: Cancellable? = null
+    private var readEndsAt = 0L
+
+    /** m-2: when the final's watch first heard an event it has not yet looked at; null when none waits. */
+    private var finalWatchSince: Long? = null
+
+    /** The answer's ring, from its effect until it is cleared. */
+    private var answerShown: Effect.HighlightAnswer? = null
+
+    /** The screen read when a task_done or refused arrived, until its session end takes it. */
+    private var finalReference: ScreenSnapshot? = null
+
+    /** I-1: that screen's app, or the sent screen's when the read was protected; null when neither is known. */
+    private var finalPackage: String? = null
+
+    // A5 speech, decoded and held in memory only, never logged: the spoken-back transcript while its
+    // card is open, the "I'm on it" line until "Yes", and "One moment" for the rest of the session.
+    private var confirmationClip: ByteArray? = null
+    private var ackClip: ByteArray? = null
+    private var waitClip: ByteArray? = null
+
+    /** A clip the controller started itself (spoken back, ack or wait): its end is not a step's. */
+    private var cueClip: Long? = null
+
+    /** A step's speech replayed from its caption; it stops when that step ends. */
+    private var replayClip: Long? = null
+
+    /** For tests: whether any A5 speech is still held in memory (none once the session ends). */
+    internal val holdsSpeech: Boolean get() = confirmationClip != null || ackClip != null || waitClip != null
+
+    /** A6 follow-up: the backend's reason for the step failure being reduced now, if it named one. */
+    private var failureError: ApiError? = null
 
     private inner class Timer : Cancellable {
         lateinit var posted: Cancellable
@@ -131,13 +213,27 @@ class GuideController(
     private var watchdog: Cancellable? = null
     private var sheetTimeout: Cancellable? = null
     private var confirmTimeout: Cancellable? = null
+    private var waitCueTimer: Cancellable? = null
 
     // ---- Inputs, all on the controller thread -----------------------------------------------
 
     fun onBubbleTapped() {
+        if (!consented()) return askForConsent()
         val confirming = gate.state == GateState.TRANSCRIBING || gate.state == GateState.AWAITING_CONFIRMATION
         if (confirming || sheetOpen) return
         dispatch(SessionEvent.BubbleTapped)
+    }
+
+    /**
+     * P-AN: before the person has agreed to the privacy notice, a tap only says so. A session the
+     * agreement was withdrawn during ends first. Nothing is recorded, read or sent.
+     */
+    private fun askForConsent() {
+        if (state.phase != Phase.IDLE) onStopRequested()
+        enqueue {
+            overlay.showVoiceMessage(ConsentText.forLanguage(language()).bubbleLine)
+            caption = Caption.MESSAGE
+        }
     }
 
     /**
@@ -150,7 +246,11 @@ class GuideController(
     }
 
     fun onScreenEvent(packageName: String?) {
+        if (!consented()) return // P-AN: no read without the person's agreement
+        if (finished?.watching == true && !guiding(state.phase) && packageName != ownPackage) return watchFinished()
         if (!guiding(state.phase) || packageName == ownPackage) return
+        // m-4: lays the bubble out again, clear of the card and of a keyboard that opened under it.
+        if (typing.cardShown) refreshBubble()
         settleTimer?.cancel()
         settleTimer = schedule(SETTLE_QUIET_MS) {
             settleTimer = null
@@ -252,8 +352,13 @@ class GuideController(
         } else if (tickTimer == null) {
             scheduleTick()
         }
+        // A5: whatever ends the wait (a step shown, a message, Stop) pre-empts the ack and "One moment".
+        if (from == Phase.THINKING && to != Phase.THINKING) endWaitCues()
+        if (from == Phase.WAITING && to == Phase.THINKING) stopReplay()
+        if (guiding(from) && to == Phase.THINKING) armWaitCue()
         if (from != Phase.THINKING && to == Phase.THINKING) player.thinkingTone()
         for (effect in transition.effects) run(effect, from)
+        typing.onState(state)
         refreshBubble()
     }
 
@@ -267,22 +372,37 @@ class GuideController(
                     else -> sendStep(effect.stepId, effect.lastStep)
                 }
             is Effect.ShowInstruction -> {
-                overlay.showInstruction(effect.text, effect.prominent)
+                overlay.showInstruction(effect.text, effect.prominent, stepReplay(effect), labels().replay)
                 caption = if (effect.prominent) Caption.MESSAGE else Caption.STEP
             }
             is Effect.PlayAudio -> play(effect.mp3B64)
             Effect.StopAudio -> stopAudio()
-            is Effect.Highlight -> overlay.highlight(effect.bounds)
-            Effect.ClearHighlight -> overlay.clearHighlight()
+            is Effect.Highlight -> overlay.highlight(effect.bounds, effect.scrollCue)
+            Effect.ClearHighlight -> {
+                answerShown = null
+                overlay.clearHighlight()
+            }
             Effect.ShowConnectionProblem -> {
-                overlay.showConnectionProblem()
+                val error = failureError
+                if (error != null) overlay.showVoiceMessage(ApiErrorText.forLanguage(language(), error)) else overlay.showConnectionProblem()
+                caption = Caption.MESSAGE
+            }
+            Effect.ShowCannotSee -> {
+                overlay.showVoiceMessage(labels().cannotSee)
                 caption = Caption.MESSAGE
             }
             Effect.StartNewSession -> {
                 sessionId = null
+                dropSpeech()
+                clearFinished() // a tap after a finished task: what it left goes at once
                 clearCaption()
             }
             Effect.EndSession -> endSession()
+            is Effect.HighlightAnswer -> {
+                // ANS: not touchable, like a step's ring; it stays after the session ends (see Finished).
+                overlay.highlight(effect.bounds, scrollCue = false)
+                answerShown = effect
+            }
         }
     }
 
@@ -292,6 +412,8 @@ class GuideController(
         epoch += 1
         cancelAllTimers()
         heldSend = null
+        typedText = null
+        typedTurn = false
         recording += 1
         if (recorderBusy) {
             recorderBusy = false
@@ -299,6 +421,7 @@ class GuideController(
         }
         closeSheet()
         overlay.clearGoalConfirmation()
+        dropSpeech()
 
         val toCancel = LinkedHashSet<String>()
         gate.reject()?.let { toCancel += it }
@@ -317,7 +440,93 @@ class GuideController(
             }
         }
         endPlayback()
-        onActiveChanged(false)
+        val reference = finalReference
+        val referencePackage = finalPackage
+        finalReference = null
+        finalPackage = null
+        finished = null
+        finalWatchSince = null
+        if (state.phase == Phase.DONE) {
+            // Owner rule: at rest at once, nothing more is sent; the screen is watched, and read
+            // locally, only to clear what the task left once the screen moves on, in the same app.
+            finished = Finished(reference, referencePackage, answerShown, watching = referencePackage != null)
+            // I-1: with no app to compare with, nothing is watched: the read time and the next tap end it.
+            if (referencePackage == null) onActiveChanged(false)
+            if (finalClip == null) startReadTime() // a text-only final is read from now
+        } else {
+            onActiveChanged(false)
+        }
+    }
+
+    /** The read time of what a finished task left, from now: the final line has been said, or there was none. */
+    private fun startReadTime() {
+        val done = finished ?: return
+        scheduleReadTime(if (done.answer != null) ANSWER_READ_MS else FINAL_READ_MS)
+    }
+
+    private fun scheduleReadTime(ms: Long) {
+        readTimer?.cancel()
+        readEndsAt = clock() + ms
+        readTimer = schedule(ms) {
+            readTimer = null
+            clearFinished()
+        }
+    }
+
+    /**
+     * A screen event after a finished task: looked at once the screen settles, or at the latest
+     * [FINAL_WATCH_MAX_WAIT_MS] after the first event while events keep coming (m-2). Never sent.
+     */
+    private fun watchFinished() {
+        val now = clock()
+        val since = finalWatchSince ?: now.also { finalWatchSince = it }
+        settleTimer?.cancel()
+        val wait = minOf(SETTLE_QUIET_MS, (since + FINAL_WATCH_MAX_WAIT_MS - now).coerceAtLeast(0L))
+        settleTimer = schedule(wait) {
+            settleTimer = null
+            finalWatchSince = null
+            lookAtFinishedScreen()
+        }
+    }
+
+    /**
+     * I-1: another app, or a protected window, is told apart by the content-free probe and clears at
+     * once, with nothing of it read. Only the same app is read: for an in-page change, or the answer.
+     */
+    private fun lookAtFinishedScreen() {
+        val done = finished ?: return
+        val probe = screen.activeWindow()
+        if (probe !is WindowProbe.App || probe.packageName != done.packageName) return clearFinished()
+        val read = readForStep()
+        val answer = done.answer
+        if (answer != null && FinalScreen.answerMoved(answer, read)) dropAnswerRing(done)
+        if (FinalScreen.movedOn(done.reference, read)) clearFinished()
+    }
+
+    /** m-1: the ring goes, as it would point elsewhere; the caption quoting the answer stays, on the short read time. */
+    private fun dropAnswerRing(done: Finished) {
+        done.answer = null
+        answerShown = null
+        overlay.clearHighlight()
+        // Still being said: the short read time starts at the line's end. Already running: no longer than it.
+        if (readTimer != null && readEndsAt - clock() > FINAL_READ_MS) scheduleReadTime(FINAL_READ_MS)
+    }
+
+    /** What a finished task left goes: its caption and the answer's ring. Screen events stop. */
+    private fun clearFinished() {
+        val done = finished ?: return
+        finished = null
+        readTimer?.cancel()
+        readTimer = null
+        settleTimer?.cancel()
+        settleTimer = null
+        finalWatchSince = null
+        clearCaption()
+        if (answerShown != null) {
+            answerShown = null
+            overlay.clearHighlight()
+        }
+        if (done.watching && !confirmedThisSession) onActiveChanged(false)
     }
 
     /** A final `task_done` or `refused` clip plays out; any other session end stops the player now. */
@@ -336,11 +545,13 @@ class GuideController(
     private fun startRecording() {
         // A final clip or a spoken question may still be playing: the microphone must not record it.
         if (tracker.isCurrent(currentClip)) stopAudio()
+        // Spec 14.1: with typing allowed, the sheet comes first and offers "Tap to speak" and "Type".
+        if (typedRequests()) {
+            openSheet()
+            return
+        }
         when {
-            !recorder.isSupported() -> stopThen {
-                overlay.showVoiceUnsupported()
-                caption = Caption.MESSAGE
-            }
+            !recorder.isSupported() -> stopThen(::showVoiceUnsupported)
             !recorder.hasPermission() -> stopThen(::showMicrophoneProblem)
             else -> when (startRecorder()) {
                 StartResult.RECORDING -> Unit
@@ -368,6 +579,7 @@ class GuideController(
         recorderBusy = false
         recorder.discard()
         if (sheetOpen) failCapture() else openSheet()
+        refreshBubble() // item 7: the sheet waits for "Tap to speak"; nothing records
     }
 
     private fun onCaptureFailed() {
@@ -383,10 +595,19 @@ class GuideController(
 
     private fun openSheet() {
         val number = ++sheetNumber
+        val typing = typedRequests()
         sheetOpen = true
         sheetShown = false
         sheetTimeout = schedule(SHEET_SHOW_TIMEOUT_MS) {
-            if (isOpenSheet(number) && !sheetShown) failCapture()
+            if (isOpenSheet(number) && !sheetShown) {
+                // A sheet that also offers "Type" never appeared: not the microphone's fault (follow-up 3).
+                if (typing) {
+                    closeSheet()
+                    endTurn { it.boxDidNotOpen }
+                } else {
+                    failCapture()
+                }
+            }
         }
         sheet.open(
             onShown = {
@@ -401,8 +622,13 @@ class GuideController(
                 if (isOpenSheet(number)) {
                     sheetOpen = false
                     dispatch(SessionEvent.StopRequested)
+                    enqueue(::clearCaption) // owner rule: Cancel is a final end, as Stop is
                 }
             },
+            typingAllowed = typing,
+            onTyped = { if (isOpenSheet(number)) onTyped(it) },
+            language = language(),
+            onSheetTop = { top -> if (isOpenSheet(number)) overlay.keepBubbleOffSheet(top) },
         )
     }
 
@@ -411,7 +637,30 @@ class GuideController(
     /** Only the user's tap in the sheet starts a path-B recording. */
     private fun onTapToSpeak() {
         if (recorderBusy || state.phase != Phase.LISTENING) return
-        if (startRecorder() != StartResult.RECORDING) failCapture()
+        if (!recorder.isSupported()) {
+            // Android 8 and 9 with typing on: the sheet opened without the usual check (review T1 M3).
+            closeSheet()
+            stopThen(::showVoiceUnsupported)
+            return
+        }
+        if (startRecorder() == StartResult.RECORDING) {
+            refreshBubble() // item 7: only now does the bubble say "Listening"
+        } else {
+            failCapture()
+        }
+    }
+
+    /** Spec 14.1: the sheet's Send. The typed words take the turn a recording would. */
+    private fun onTyped(text: String) {
+        if (state.phase != Phase.LISTENING) return
+        val words = TypedRequest.toSend(text) ?: return
+        if (recorderBusy) {
+            recorderBusy = false
+            recording += 1
+            recorder.discard()
+        }
+        typedText = words
+        dispatch(SessionEvent.BubbleTapped)
     }
 
     private fun closeSheet() {
@@ -425,12 +674,19 @@ class GuideController(
     // ---- Stage 1: transcription only, no screen -------------------------------------------------
 
     private fun beginTranscription(stepId: String) {
+        val typed = typedText
+        typedText = null
+        typedTurn = typed != null
         val transcriptionId = newTranscriptionId()
         if (!gate.begin(transcriptionId, stepId)) {
-            endTurn { it.tryAgain }
+            endTurn(::againLine)
             return
         }
         closeSheet()
+        if (typed != null) {
+            textTurn(transcriptionId, typed, recreated = false)
+            return
+        }
         val number = recording
         val issuedIn = epoch
         if (!recorderBusy) {
@@ -453,23 +709,46 @@ class GuideController(
 
     /** [wav] is referenced only by this call chain and dropped when its result is final (P3-J). */
     private fun transcribe(transcriptionId: String, wav: ByteArray, recreated: Boolean) {
-        val client = api() ?: return endTurn { it.connectionProblem }
+        val client = api() ?: return endTurn { it.noServer }
         val issuedIn = epoch
-        withSession(client, onFailed = { endTurn { it.connectionProblem } }) { sid ->
+        withSession(client, onFailed = { error -> endTurn { failureLine(it, error) } }) { sid ->
             val request = TranscribeRequest(sid, transcriptionId, language())
             background.run({ client.transcribe(request, wav) }) { result ->
                 if (issuedIn == epoch && transcribing(transcriptionId)) {
-                    onTranscribed(transcriptionId, wav, recreated, result)
+                    onTranscribed(transcriptionId, recreated, result, typed = false) {
+                        transcribe(transcriptionId, wav, recreated = true)
+                    }
                 }
             }
         }
     }
 
+    /**
+     * Spec 14.1: a typed turn, goal or answer as the backend's session decides. [text] is referenced
+     * only by this call chain and dropped when its result is final.
+     */
+    private fun textTurn(transcriptionId: String, text: String, recreated: Boolean) {
+        val client = api() ?: return endTurn { it.noServer }
+        val issuedIn = epoch
+        withSession(client, onFailed = { error -> endTurn { failureLine(it, error) } }) { sid ->
+            val lang = language()
+            background.run({ client.textTurn(sid, transcriptionId, lang, text) }) { result ->
+                if (issuedIn == epoch && transcribing(transcriptionId)) {
+                    onTranscribed(transcriptionId, recreated, result, typed = true) {
+                        textTurn(transcriptionId, text, recreated = true)
+                    }
+                }
+            }
+        }
+    }
+
+    /** A spoken or [typed] turn's result; [resend] sends it again once, after a new session. */
     private fun onTranscribed(
         transcriptionId: String,
-        wav: ByteArray,
         recreated: Boolean,
         result: ApiResult<TranscribeResponse>,
+        typed: Boolean,
+        resend: () -> Unit,
     ) {
         when (result) {
             is ApiResult.Ok -> {
@@ -480,12 +759,14 @@ class GuideController(
                         when {
                             // The result already belongs to this request, so another id in the body is malformed.
                             response.transcriptionId != transcriptionId -> endTurn { it.connectionProblem }
-                            text.isNullOrBlank() -> endTurn { it.tryAgain }
-                            else -> showConfirmation(transcriptionId, text)
+                            text.isNullOrBlank() -> endTurn(::againLine)
+                            typed -> confirmTyped(transcriptionId, text, response)
+                            else -> showConfirmation(transcriptionId, text, response)
                         }
                     }
-                    TranscribeStatus.NOT_HEARD, TranscribeStatus.FAILED -> endTurn { it.tryAgain }
-                    TranscribeStatus.WITHHELD -> endTurn { it.sayOnlyTheTask }
+                    // A typed turn returns only heard or withheld; anything else is handled as for speech.
+                    TranscribeStatus.NOT_HEARD, TranscribeStatus.FAILED -> endTurn(::againLine)
+                    TranscribeStatus.WITHHELD -> endTurn { if (typed) it.typeOnlyTheTask else it.sayOnlyTheTask }
                 }
             }
             ApiResult.SessionGone ->
@@ -493,24 +774,49 @@ class GuideController(
                     endTurn { it.connectionProblem }
                 } else {
                     sessionId = null
-                    transcribe(transcriptionId, wav, recreated = true)
+                    resend()
                 }
-            is ApiResult.Failed -> endTurn { if (result.httpStatus == 409) it.tryAgain else it.connectionProblem }
+            is ApiResult.Failed -> endTurn { if (result.httpStatus == 409) againLine(it) else failureLine(it, result.error) }
         }
     }
 
-    private fun showConfirmation(transcriptionId: String, transcript: String) {
+    /** [speech] brings the A5 clips: the card says back what was heard, and replays it on request. */
+    private fun showConfirmation(transcriptionId: String, transcript: String, speech: TranscribeResponse) {
         if (!gate.heard(transcriptionId, transcript)) return
         val issuedIn = epoch
+        val spokenBack = speech.confirmationAudioMp3B64?.let(::decode)
+        confirmationClip = spokenBack
+        ackClip = speech.ackAudioMp3B64?.let(::decode)
+        waitClip = speech.waitAudioMp3B64?.let(::decode)
         overlay.showGoalConfirmation(
             transcript,
             labels(),
             onConfirm = { onConfirm(issuedIn, transcriptionId) },
             onReject = { onReject(issuedIn, transcriptionId) },
+            onReplay = spokenBack?.let { { replayConfirmation(issuedIn, transcriptionId) } },
         )
         caption = Caption.NONE // the card replaces any caption
         confirmTimeout = schedule(CONFIRM_TIMEOUT_MS) { onReject(issuedIn, transcriptionId) }
         refreshBubble()
+        spokenBack?.let(::playCue)
+    }
+
+    /**
+     * Spec 14.1: the person wrote these words themself, so the returned record is confirmed at once,
+     * with no read-back card. The ack and wait clips come as they do for speech.
+     */
+    private fun confirmTyped(transcriptionId: String, transcript: String, speech: TranscribeResponse) {
+        if (!gate.heard(transcriptionId, transcript)) return
+        ackClip = speech.ackAudioMp3B64?.let(::decode)
+        waitClip = speech.waitAudioMp3B64?.let(::decode)
+        onConfirm(epoch, transcriptionId)
+    }
+
+    /** The card's replay button: only while that card is still open. */
+    private fun replayConfirmation(issuedIn: Long, transcriptionId: String) {
+        if (issuedIn != epoch || gate.state != GateState.AWAITING_CONFIRMATION) return
+        if (gate.transcriptionId != transcriptionId) return
+        confirmationClip?.let(::playCue)
     }
 
     // ---- Stage 2: the confirmed goal --------------------------------------------------------------
@@ -520,6 +826,7 @@ class GuideController(
         val goal = gate.confirm() ?: return
         val stepId = gate.deferredStepId
         overlay.clearGoalConfirmation()
+        dropConfirmationClip()
         confirmTimeout?.cancel()
         confirmTimeout = null
         heldGoal.hold(goal)
@@ -529,9 +836,10 @@ class GuideController(
         }
         refreshBubble()
         if (stepId == null || stepId != state.pendingStepId) {
-            endTurn { it.tryAgain }
+            endTurn(::againLine)
             return
         }
+        coverFirstStep()
         sendStep(stepId, lastStep = null)
     }
 
@@ -539,7 +847,7 @@ class GuideController(
     private fun onReject(issuedIn: Long, transcriptionId: String) {
         if (issuedIn != epoch || gate.state != GateState.AWAITING_CONFIRMATION) return
         if (gate.transcriptionId != transcriptionId) return
-        endTurn { it.tryAgain }
+        endTurn(::againLine)
     }
 
     // ---- Step requests ----------------------------------------------------------------------------
@@ -612,7 +920,9 @@ class GuideController(
     private fun issueStep(stepId: String, lastStep: LastStep?, goal: ConfirmedGoal?, snapshot: ScreenSnapshot) {
         val client = api() ?: return onStepFailed(stepId, goal, conflictOrGone = false)
         val issuedIn = epoch
-        val onFailed = { if (state.pendingStepId == stepId) onStepFailed(stepId, goal, conflictOrGone = false) }
+        val onFailed = { error: ApiError? ->
+            if (state.pendingStepId == stepId) onStepFailed(stepId, goal, conflictOrGone = false, error)
+        }
         withSession(client, onFailed) { sid ->
             val request = StepRequest(sid, stepId, language(), snapshot, lastStep, goal)
             background.run({ client.step(request) }) { result ->
@@ -638,7 +948,7 @@ class GuideController(
                     else -> dispatch(SessionEvent.RequestFailed(stepId))
                 }
             }
-            is ApiResult.Failed -> onStepFailed(stepId, goal, conflictOrGone = result.httpStatus == 409)
+            is ApiResult.Failed -> onStepFailed(stepId, goal, conflictOrGone = result.httpStatus == 409, result.error)
         }
     }
 
@@ -650,6 +960,15 @@ class GuideController(
         heldGoal.onResponse(received.status)
         if (gate.state == GateState.CONFIRMED && gate.deferredStepId == stepId) gate.reset()
         val response = withCheckableDoneWhen(received)
+        if (response.status == StepStatus.TASK_DONE || response.status == StepStatus.REFUSED) {
+            // ANS: an answer is ringed only where this read still shows it. The read is never sent;
+            // it is also the screen a finished task's caption belongs to (owner rule).
+            val baseline = (readForStep() as? ScreenRead)?.snapshot
+            finalReference = baseline
+            finalPackage = baseline?.packageName ?: request.screen.packageName.takeIf { it.isNotBlank() }
+            dispatch(SessionEvent.StepReceived(response, request.screen, clock(), baseline))
+            return
+        }
         if (response.status != StepStatus.NEXT_STEP && response.status != StepStatus.USER_INPUT) {
             dispatch(SessionEvent.StepReceived(response, request.screen, clock()))
             return
@@ -684,19 +1003,27 @@ class GuideController(
 
     /**
      * A request carrying a goal that failed for good ends the session; the goal is cancelled once and
-     * never re-sent under a new step id. Without a goal, the Phase 2 rule applies.
+     * never re-sent under a new step id. Without a goal, the Phase 2 rule applies. A key, credit or
+     * rate [error] from the backend replaces the connection line in both cases (A6 follow-up).
      */
-    private fun onStepFailed(stepId: String, goal: ConfirmedGoal?, conflictOrGone: Boolean) {
+    private fun onStepFailed(stepId: String, goal: ConfirmedGoal?, conflictOrGone: Boolean, error: ApiError? = null) {
         if (goal == null) {
+            // Read by the machine's ShowConnectionProblem for this failure only, then cleared.
+            failureError = error
             dispatch(SessionEvent.RequestFailed(stepId))
+            enqueue { failureError = null }
             return
         }
         heldGoal.onFailed()?.let { failedGoalIds += it.transcriptionId }
-        endTurn { if (conflictOrGone) it.tryAgain else it.connectionProblem }
+        endTurn { if (conflictOrGone) againLine(it) else failureLine(it, error) }
     }
 
+    /** The connection line, or the backend's key, credit or rate reason when it named one. */
+    private fun failureLine(labels: ConfirmationLabels, error: ApiError?): String =
+        error?.let { ApiErrorText.forLanguage(language(), it) } ?: labels.connectionProblem
+
     /** Runs [onReady] with this session's id, creating the session first when there is none. */
-    private fun withSession(client: GuideApi, onFailed: () -> Unit, onReady: (String) -> Unit) {
+    private fun withSession(client: GuideApi, onFailed: (ApiError?) -> Unit, onReady: (String) -> Unit) {
         val existing = sessionId
         if (existing != null) {
             onReady(existing)
@@ -711,7 +1038,7 @@ class GuideController(
                 sessionId = result.value
                 onReady(result.value)
             } else {
-                onFailed()
+                onFailed((result as? ApiResult.Failed)?.error)
             }
         }
     }
@@ -719,24 +1046,34 @@ class GuideController(
     // ---- Playback ---------------------------------------------------------------------------------
 
     private fun play(mp3B64: String) {
-        val mp3 = try {
-            Base64.getDecoder().decode(mp3B64)
-        } catch (e: IllegalArgumentException) {
-            null
-        }
+        val mp3 = decode(mp3B64)
         if (mp3 == null) {
             dispatch(SessionEvent.PlaybackEnded(clock()))
             return
         }
+        startClip(mp3, cue = false)
+    }
+
+    private fun decode(mp3B64: String): ByteArray? = try {
+        Base64.getDecoder().decode(mp3B64)
+    } catch (e: IllegalArgumentException) {
+        null
+    }
+
+    /** Starts [mp3] as the only clip playing. A [cue] is the controller's own: its end is not reported. */
+    private fun startClip(mp3: ByteArray, cue: Boolean): Long {
         watchdog?.cancel()
         val clip = tracker.start()
         currentClip = clip
         finalClip = null
+        cueClip = if (cue) clip else null
+        replayClip = null
         val duration = player.play(mp3) { onClipEnded(clip, byWatchdog = false) }
         currentClipTimeoutMs = PlaybackWatchdog.timeoutMs(duration)
         if (tracker.isCurrent(clip)) {
             watchdog = schedule(currentClipTimeoutMs) { onClipEnded(clip, byWatchdog = true) }
         }
+        return clip
     }
 
     private fun onClipEnded(clip: Long, byWatchdog: Boolean) {
@@ -746,6 +1083,12 @@ class GuideController(
         watchdog = null
         if (byWatchdog || clip == finalClip) player.stop()
         finalClip = null
+        if (finished != null && readTimer == null) startReadTime() // the final line has been said
+        // The machine never asked for a cue, so its end says nothing about a step.
+        if (clip == cueClip) {
+            cueClip = null
+            return
+        }
         dispatch(SessionEvent.PlaybackEnded(clock()))
     }
 
@@ -754,7 +1097,85 @@ class GuideController(
         watchdog?.cancel()
         watchdog = null
         finalClip = null
+        cueClip = null
+        replayClip = null
         player.stop()
+    }
+
+    // ---- A5: speech that is not a step's ------------------------------------------------------------
+
+    private fun playCue(mp3: ByteArray) {
+        startClip(mp3, cue = true)
+    }
+
+    /** Stops a cue still playing; a step's own speech is left alone. */
+    private fun stopCue() {
+        val cue = cueClip ?: return
+        if (tracker.isCurrent(cue)) stopAudio() else cueClip = null
+    }
+
+    private fun stopReplay() {
+        val replay = replayClip ?: return
+        if (tracker.isCurrent(replay)) stopAudio() else replayClip = null
+    }
+
+    /** The card closed: its spoken-back clip stops and is dropped. */
+    private fun dropConfirmationClip() {
+        confirmationClip = null
+        stopCue()
+    }
+
+    /** The session's speech goes with it. */
+    private fun dropSpeech() {
+        confirmationClip = null
+        ackClip = null
+        waitClip = null
+    }
+
+    /** After "Yes", the "I'm on it" line covers the first step's planning, or "One moment" does without one. */
+    private fun coverFirstStep() {
+        val ack = ackClip
+        ackClip = null
+        if (ack != null) playCue(ack) else armWaitCue()
+    }
+
+    /**
+     * "One moment", once, when the step now being planned takes over [WAIT_CUE_MS]: not while another
+     * clip plays, and not while a protected window holds the request back (the user has a task then).
+     */
+    private fun armWaitCue() {
+        waitCueTimer?.cancel()
+        waitCueTimer = null
+        if (waitClip == null) return
+        waitCueTimer = schedule(WAIT_CUE_MS) {
+            waitCueTimer = null
+            val wait = waitClip
+            if (wait != null && state.phase == Phase.THINKING && heldSend == null && !tracker.isCurrent(currentClip)) {
+                playCue(wait)
+            }
+        }
+    }
+
+    private fun endWaitCues() {
+        waitCueTimer?.cancel()
+        waitCueTimer = null
+        stopCue()
+    }
+
+    /** A spoken step's caption replays that step's speech, only while that step is the current one. */
+    private fun stepReplay(effect: Effect.ShowInstruction): (() -> Unit)? {
+        val step = state.active?.response ?: return null
+        if (effect.prominent || !step.playable || !guiding(state.phase) || step.instruction != effect.text) return null
+        val issuedIn = epoch
+        val stepId = step.stepId
+        return { replayStep(issuedIn, stepId) }
+    }
+
+    private fun replayStep(issuedIn: Long, stepId: String) {
+        if (issuedIn != epoch || !guiding(state.phase)) return
+        val step = state.active?.response?.takeIf { it.stepId == stepId && it.playable } ?: return
+        val mp3 = step.audioMp3B64?.let(::decode) ?: return
+        replayClip = startClip(mp3, cue = false)
     }
 
     // ---- Small helpers ----------------------------------------------------------------------------
@@ -784,6 +1205,8 @@ class GuideController(
         watchdog = null
         sheetTimeout = null
         confirmTimeout = null
+        waitCueTimer = null
+        readTimer = null
     }
 
     private fun transcribing(transcriptionId: String) =
@@ -805,14 +1228,27 @@ class GuideController(
         caption = Caption.MESSAGE
     }
 
+    private fun showVoiceUnsupported() {
+        overlay.showVoiceUnsupported()
+        caption = Caption.MESSAGE
+    }
+
+    /** "Tap the bubble and say it again", or its typed variant after a typed turn (follow-up 3). */
+    private fun againLine(labels: ConfirmationLabels): String = if (typedTurn) labels.typeAgain else labels.tryAgain
+
     private fun clearCaption() {
         if (caption == Caption.NONE) return
         overlay.clearInstruction()
         caption = Caption.NONE
     }
 
+    /** Item 7: "Listening" only while something records, not while the sheet waits for "Tap to speak". */
     private fun refreshBubble() {
-        val shown = if (gate.state == GateState.AWAITING_CONFIRMATION) BubbleState.WAITING else bubbleStateFor(state.phase)
+        val shown = if (gate.state == GateState.AWAITING_CONFIRMATION) {
+            BubbleState.WAITING
+        } else {
+            bubbleStateFor(state.phase, recording = recorderBusy)
+        }
         overlay.showBubble(shown)
     }
 
@@ -832,5 +1268,17 @@ class GuideController(
 
         /** Below the backend's `PENDING_TTL_S` (90 s), so the record is still open when the phone gives up. */
         const val CONFIRM_TIMEOUT_MS = 60_000L
+
+        /** A step planned longer than this gets "One moment" (spec 6.3). */
+        const val WAIT_CUE_MS = 2_000L
+
+        /** Owner rule: how long a finished task's caption stays after its final line, unless the screen moves on. */
+        const val FINAL_READ_MS = 6_000L
+
+        /** ANS: the same for a task_done that rings its answer, which takes longer to read. */
+        const val ANSWER_READ_MS = 15_000L
+
+        /** m-2: the longest a finished task's watch waits to look while screen events keep coming. */
+        const val FINAL_WATCH_MAX_WAIT_MS = 1_000L
     }
 }

@@ -22,11 +22,14 @@ import httpx
 
 from nativeguide.domain.models import Language
 from nativeguide.domain.voices import pace_for, speaker_for
-from nativeguide.sarvam.port import SarvamError, SarvamTimeout
+from nativeguide.sarvam.port import SarvamCutOff, SarvamError, SarvamRateLimited, SarvamTimeout
 
 # Timeouts in seconds, per attempt.
 _STT_TIMEOUT = 20.0
-_CHAT_TIMEOUT = 30.0
+# Above the 34 s planner call cap, so the service's own per-call limit governs a planner call
+# (review ANS-PAR, m-5). The talker's acknowledgement and replies have their own shorter
+# limits; /v1/explain's talker call (reasoning off) has only this one.
+_CHAT_TIMEOUT = 36.0
 _TTS_TIMEOUT = 15.0
 _TEXT_TIMEOUT = 10.0  # language identification and translation
 
@@ -160,6 +163,8 @@ class SarvamHttp:
             body["response_format"] = self._response_format(json_schema)
         reply = await self._post("chat", "/v2/chat/completions", _CHAT_TIMEOUT, json=body)
         _log_chat_usage(reply)  # before the content, so a truncated empty reply is visible
+        if _finish_reason(reply) == "length":
+            raise SarvamCutOff("chat: cut off at the token limit")
         try:
             content = reply["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
@@ -235,6 +240,8 @@ class SarvamHttp:
             if verdict is not None and verdict.status is None:
                 verdict.status = refusal
             raise SarvamKeyRejected(operation, response.status_code, refusal)
+        if response.status_code == 429:
+            raise SarvamRateLimited(f"{operation}: HTTP 429")
         if not response.is_success:
             raise SarvamError(f"{operation}: HTTP {response.status_code}")
         try:
@@ -265,16 +272,20 @@ class SarvamHttp:
         raise SarvamError(f"{operation}: request failed")
 
 
-def _log_chat_usage(reply: dict[str, Any]) -> None:
-    """Token counts and an allow-listed finish reason; never text from the server."""
+def _finish_reason(reply: dict[str, Any]) -> str:
+    """The reply's finish reason if it is an allow-listed one, else "other" or "none"."""
     try:
         reason = reply["choices"][0]["finish_reason"]
     except (KeyError, IndexError, TypeError):
         reason = None
     if not isinstance(reason, str):
-        reason = "none"
-    elif reason not in _FINISH_REASONS:
-        reason = "other"
+        return "none"
+    return reason if reason in _FINISH_REASONS else "other"
+
+
+def _log_chat_usage(reply: dict[str, Any]) -> None:
+    """Token counts and an allow-listed finish reason; never text from the server."""
+    reason = _finish_reason(reply)
     _log.info(
         "sarvam_usage name=chat finish_reason=%s prompt_tokens=%s completion_tokens=%s "
         "reasoning_tokens=%s cached_tokens=%s",

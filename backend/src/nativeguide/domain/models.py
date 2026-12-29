@@ -53,10 +53,6 @@ class Language(StrEnum):
     TA = "ta-IN"
     TE = "te-IN"
 
-    @property
-    def tested(self) -> bool:
-        return self in (Language.KN, Language.HI, Language.EN)
-
 
 class UiElement(_Model):
     id: str
@@ -168,6 +164,8 @@ class PlannerDecision(_Model):
 
 MAX_ID_CHARS = 64
 """`step_id` and `transcription_id` are 1-64 characters; the phone sends UUIDs."""
+MAX_TYPED_CHARS = 500
+MAX_RAW_TYPED_CHARS = 4 * MAX_TYPED_CHARS
 
 MAX_CONFIRMED_GOAL_CHARS = 2000
 
@@ -203,6 +201,27 @@ class TranscribeRequest(_Model):
     session_id: str
     transcription_id: str = Field(min_length=1, max_length=MAX_ID_CHARS)
     language: Language
+
+
+class TextTurnRequest(TranscribeRequest):
+    """Stage 1 of a typed turn (spec 14.2): the words instead of the recording."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    text: str = Field(max_length=MAX_RAW_TYPED_CHARS)
+    """1 to MAX_TYPED_CHARS characters once trimmed and NFC-normalised. The raw cap is checked
+    first: NFC is quadratic on long runs of combining marks and runs on the event loop.
+    """
+
+    @field_validator("text")
+    @classmethod
+    def _typed_text(cls, value: str) -> str:
+        text = unicodedata.normalize("NFC", value.strip())
+        kinds = [unicodedata.category(char) for char in text]
+        visible = any(kind[0] not in "CZ" for kind in kinds)
+        if not visible or "Cs" in kinds or len(text) > MAX_TYPED_CHARS:
+            raise ValueError(f"must be 1 to {MAX_TYPED_CHARS} characters")
+        return text
 
 
 class TranscribeResponse(_Model):
@@ -244,8 +263,14 @@ class StepResponse(_Model):
     """Contract v0.3: what a next_step asks the user to do; null means a tap (v0.2)."""
     text_to_type: str | None = Field(default=None, repr=False)
     """Contract v0.3: words the phone may type for the user, after they agree; only with
-    action "type". Never logged, and kept out of repr. model_copy skips this check, so a
-    response that sets it is built with the constructor or model_validate."""
+    action "type". Never logged, and kept out of repr. A blank value reads as null, as on
+    PlannerDecision. model_copy skips these checks, so a response that sets it is built with
+    the constructor or model_validate."""
+
+    @field_validator("text_to_type")
+    @classmethod
+    def _blank_text_is_null(cls, value: str | None) -> str | None:
+        return None if value is None or not value.strip() else value
 
     @model_validator(mode="after")
     def _text_only_for_type(self) -> Self:

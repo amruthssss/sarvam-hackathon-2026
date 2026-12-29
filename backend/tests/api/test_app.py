@@ -27,7 +27,6 @@ from nativeguide.domain.models import Language, ScreenSnapshot
 from nativeguide.domain.phrases import PhraseKey
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.port import SarvamError
-from nativeguide.services.language import clear_phrase_cache
 from nativeguide.services.sessions import SessionStore
 from nativeguide.services.steps import StepService
 
@@ -35,7 +34,7 @@ TOKEN = "test-token-0123456789"
 AUTH = {"X-Demo-Token": TOKEN}
 SECRET_LABEL = "Zebra Lantern 42"
 WAV = b"RIFF0000WAVEfmt "
-TESTED = (Language.KN, Language.HI, Language.EN)
+TESTED = tuple(Language)  # L-BE: every language is prewarmed
 
 
 @pytest.fixture(autouse=True)
@@ -55,14 +54,13 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "PLANNER_CALL_TIMEOUT_S",
         "PLANNER_SPEECH_RESERVE_S",
         "PLANNER_MIN_ATTEMPT_S",
+        "PLANNER_PARALLEL",
         "TALKER_MODEL",
     ):
         monkeypatch.delenv(name, raising=False)
     logger = logging.getLogger("nativeguide")
     level = logger.level
-    clear_phrase_cache()
     yield
-    clear_phrase_cache()
     logger.setLevel(level)
 
 
@@ -304,7 +302,8 @@ async def test_a_configured_key_builds_the_http_adapter_and_closes_it_on_shutdow
     assert http.speaker == "anushka"
     assert http.voices == ({Language.HI: "priya_hi_customer"}, False)
     assert http.schema_mode == "json_object"
-    assert http.speaks == 36
+    # TYPE_YOURSELF shares USER_INPUT's text: synthesised once; 13 in each of 11 languages.
+    assert http.speaks == 143
     assert http.closed
 
 
@@ -332,7 +331,7 @@ async def test_live_mode_thinks_with_reasoning_and_talks_with_the_talker_by_defa
     monkeypatch.setattr(app_module, "SarvamHttp", RecordingHttp)
     create_app(settings(sarvam_api_key="placeholder-not-a-key"))
     (http,) = RecordingHttp.instances
-    assert http.decoding == (0.5, "low", 4096)
+    assert http.decoding == (0.5, "low", 8192)
     assert http.models == ("reasoning", "sarvam-105b-conversations")
 
 
@@ -368,6 +367,7 @@ def test_create_app_gives_the_step_service_the_call_limit_and_talker(
             planner_call_timeout_s=9.5,
             planner_speech_reserve_s=2.5,
             planner_min_attempt_s=6.0,
+            planner_parallel=3,
             talker_model="talker-x",
         ),
         port=FakeSarvam(chat_replies=[]),
@@ -376,6 +376,7 @@ def test_create_app_gives_the_step_service_the_call_limit_and_talker(
     assert kwargs["planner_call_timeout_s"] == 9.5
     assert kwargs["planner_speech_reserve_s"] == 2.5
     assert kwargs["planner_min_attempt_s"] == 6.0
+    assert kwargs["planner_parallel"] == 3
     assert kwargs["talker_model"] == "talker-x"
 
 
@@ -574,7 +575,8 @@ async def test_startup_prewarms_fixed_phrases_in_live_mode_only() -> None:
     async with running(app):
         await app.state.prewarm
     speaks = [call for call in live.calls if call[0] == "speak"]
-    assert len(speaks) == (len(PhraseKey) - 1) * len(TESTED) == 36  # not the I_HEARD template
+    # Not the I_HEARD template; TYPE_YOURSELF shares USER_INPUT's text, synthesised once.
+    assert len(speaks) == (len(PhraseKey) - 2) * len(TESTED) == 143  # 11 languages
     assert sorted(set(speaks)) == sorted(("speak", lang.value) for lang in TESTED)
 
     fake = FakeSarvam(chat_replies=[])
@@ -611,7 +613,7 @@ async def test_a_prewarm_failure_is_logged_and_does_not_stop_startup(
         await app.state.prewarm
     assert response.status_code == 200
     failures = [r for r in caplog.records if r.getMessage().startswith("prewarm_failed")]
-    assert len(failures) == 36
+    assert len(failures) == 154  # 14 phrases in 11 languages (L-BE)
     assert "All done" not in caplog.text
 
 
@@ -654,7 +656,8 @@ async def test_prewarm_runs_at_most_three_syntheses_at_once() -> None:
     async with running(app):
         await app.state.prewarm
     assert port.most_active == 3
-    assert len([call for call in port.calls if call[0] == "speak"]) == 36
+    # Distinct texts: 13 in each of 11 languages (L-BE).
+    assert len([call for call in port.calls if call[0] == "speak"]) == 143
 
 
 async def test_prewarm_stops_at_its_time_cap(
@@ -741,8 +744,8 @@ async def test_session_then_step_returns_next_step() -> None:
     assert base64.b64decode(body["audio_mp3_b64"]).startswith(b"ID3")
     assert body["delivery"] == "spoken"
     assert body["transcript"] is None
-    # Contract v0.3: present and null until the backend sets them for scroll and type steps.
-    assert body["action"] is None
+    # Contract v0.3 (B5): every next_step names its action; words only for a type step.
+    assert body["action"] == "tap"
     assert body["text_to_type"] is None
 
 
@@ -872,10 +875,12 @@ async def test_an_unsafe_snapshot_gets_422_without_echoing_it(request_field: str
     assert SECRET_LABEL not in response.text
 
 
-async def test_a_request_field_over_1_mb_gets_400_from_the_framework() -> None:
+async def test_a_request_field_over_1_mb_gets_413_too_large() -> None:
+    # The body cap (api/limits.py, 256 KiB on /v1/step) refuses it before the framework parses it.
     async with running(create_app(settings(), port=FakeSarvam(chat_replies=[]))) as client:
         response = await client.post("/v1/step", files={"request": (None, "x" * (1024 * 1024 + 1))})
-    assert response.status_code == 400
+    assert response.status_code == 413
+    assert response.json() == {"error": "too_large"}
     assert "xxxx" not in response.text
 
 
@@ -964,7 +969,8 @@ async def test_slow_speech_gives_text_only_responses_within_the_bound(
     port = StalledSpeech(chat_replies=[reply(), "This is the settings screen."], transcript=GOAL)
     loop = asyncio.get_running_loop()
     start = loop.time()
-    async with running(create_app(settings(), port=port)) as client:
+    # One planner call, so the second scripted reply is the explanation's.
+    async with running(create_app(settings(planner_parallel=1), port=port)) as client:
         request = await confirmed_step(client)
         session_id = json.loads(request)["session_id"]
         step = await client.post("/v1/step", data={"request": request})
@@ -1113,11 +1119,12 @@ def test_planner_decoding_defaults_load(monkeypatch: pytest.MonkeyPatch) -> None
     loaded = load_settings(env_file=None)
     assert loaded.planner_temperature == 0.5
     assert loaded.planner_reasoning_effort == "low"
-    assert loaded.planner_max_tokens == 4096
+    assert loaded.planner_max_tokens == 8192
     assert loaded.planner_mode == "reasoning"
-    assert loaded.planner_call_timeout_s == 25.0
+    assert loaded.planner_call_timeout_s == 34.0
     assert loaded.planner_speech_reserve_s == 3.0
     assert loaded.planner_min_attempt_s == 8.0
+    assert loaded.planner_parallel == 2
     assert loaded.talker_model == "sarvam-105b-conversations"
 
 
@@ -1125,9 +1132,11 @@ def test_the_planner_time_settings_are_read(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("DEMO_TOKEN", TOKEN)
     monkeypatch.setenv("PLANNER_SPEECH_RESERVE_S", "2.5")
     monkeypatch.setenv("PLANNER_MIN_ATTEMPT_S", "6")
+    monkeypatch.setenv("PLANNER_PARALLEL", "1")
     loaded = load_settings(env_file=None)
     assert loaded.planner_speech_reserve_s == 2.5
     assert loaded.planner_min_attempt_s == 6.0
+    assert loaded.planner_parallel == 1
 
 
 def test_the_planner_mode_call_limit_and_talker_model_are_read(
@@ -1169,6 +1178,8 @@ def test_planner_temperature_and_the_other_decoding_settings_are_read(
         ("PLANNER_SPEECH_RESERVE_S", "20"),
         ("PLANNER_MIN_ATTEMPT_S", "0.1"),
         ("PLANNER_MIN_ATTEMPT_S", "60"),
+        ("PLANNER_PARALLEL", "1"),
+        ("PLANNER_PARALLEL", "3"),
     ],
 )
 def test_planner_decoding_range_ends_are_accepted(
@@ -1199,6 +1210,9 @@ def test_planner_decoding_range_ends_are_accepted(
         ("PLANNER_MIN_ATTEMPT_S", "0"),
         ("PLANNER_MIN_ATTEMPT_S", "60.5"),
         ("PLANNER_MIN_ATTEMPT_S", "nan"),
+        ("PLANNER_PARALLEL", "0"),
+        ("PLANNER_PARALLEL", "4"),
+        ("PLANNER_PARALLEL", "1.5"),
         ("TALKER_MODEL", " "),
     ],
 )

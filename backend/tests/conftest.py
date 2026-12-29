@@ -11,7 +11,7 @@ and one `SpyPort`, which counts calls and can block `chat` or `speak` on an asyn
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
 
 import pytest
 
@@ -28,7 +28,6 @@ from nativeguide.domain.models import (
     UiElement,
 )
 from nativeguide.sarvam.fake import FakeSarvam
-from nativeguide.services.language import clear_phrase_cache
 from nativeguide.services.sessions import Session, SessionStore
 from nativeguide.services.speech import SpeechService
 from nativeguide.services.steps import StepService
@@ -91,13 +90,6 @@ def seed_goal() -> SeedGoal:
 @pytest.fixture
 def confirmed_turn() -> ConfirmedTurn:
     return confirm_text
-
-
-@pytest.fixture(autouse=True)
-def _fresh_phrase_cache() -> Iterator[None]:
-    clear_phrase_cache()
-    yield
-    clear_phrase_cache()
 
 
 @pytest.fixture(autouse=True)

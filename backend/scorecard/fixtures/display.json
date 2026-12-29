@@ -1,0 +1,248 @@
+{
+ "source": "xml/display.xml",
+ "capture": "Android 14 (API 34) emulator, stock Settings, 1080x2400, dummy state; opened by intent, no taps; uiautomator dump 29 Dec 2026",
+ "privacy": "reviewed 29 Dec 2026: Settings labels only, no personal data",
+ "scrollable": true,
+ "snapshot": {
+  "package": "com.android.settings",
+  "title": null,
+  "has_focused_password": false,
+  "focused_password_bounds": null,
+  "elements": [
+   {
+    "id": "e1",
+    "role": "text",
+    "label": "Display",
+    "state": null,
+    "bounds": [
+     0,
+     0,
+     1080,
+     533
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e2",
+    "role": "button",
+    "label": "Navigate up",
+    "state": null,
+    "bounds": [
+     0,
+     63,
+     147,
+     210
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e3",
+    "role": "text",
+    "label": "Brightness",
+    "state": null,
+    "bounds": [
+     63,
+     596,
+     1038,
+     647
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e4",
+    "role": "list_item",
+    "label": "Brightness level",
+    "state": null,
+    "bounds": [
+     0,
+     668,
+     1080,
+     874
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e5",
+    "role": "text",
+    "label": "83%",
+    "state": null,
+    "bounds": [
+     63,
+     781,
+     132,
+     832
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e6",
+    "role": "text",
+    "label": "Lock display",
+    "state": null,
+    "bounds": [
+     63,
+     937,
+     1038,
+     988
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e7",
+    "role": "list_item",
+    "label": "Lock screen",
+    "state": null,
+    "bounds": [
+     0,
+     1009,
+     1080,
+     1215
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e8",
+    "role": "text",
+    "label": "Show all notification content",
+    "state": null,
+    "bounds": [
+     63,
+     1122,
+     527,
+     1173
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e9",
+    "role": "list_item",
+    "label": "Screen timeout",
+    "state": null,
+    "bounds": [
+     0,
+     1215,
+     1080,
+     1421
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e10",
+    "role": "text",
+    "label": "Not set",
+    "state": null,
+    "bounds": [
+     63,
+     1328,
+     182,
+     1379
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e11",
+    "role": "text",
+    "label": "Appearance",
+    "state": null,
+    "bounds": [
+     63,
+     1484,
+     1038,
+     1535
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e12",
+    "role": "list_item",
+    "label": "Dark theme",
+    "state": null,
+    "bounds": [
+     0,
+     1556,
+     1080,
+     1762
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e13",
+    "role": "switch",
+    "label": "Dark theme",
+    "state": "off",
+    "bounds": [
+     849,
+     1556,
+     1038,
+     1762
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e14",
+    "role": "text",
+    "label": "Will never turn on automatically",
+    "state": null,
+    "bounds": [
+     63,
+     1669,
+     577,
+     1720
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e15",
+    "role": "list_item",
+    "label": "Display size and text",
+    "state": null,
+    "bounds": [
+     0,
+     1762,
+     1080,
+     1917
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e16",
+    "role": "text",
+    "label": "Color",
+    "state": null,
+    "bounds": [
+     63,
+     1980,
+     1038,
+     2031
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e17",
+    "role": "list_item",
+    "label": "Colors",
+    "state": null,
+    "bounds": [
+     0,
+     2052,
+     1080,
+     2207
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e18",
+    "role": "text",
+    "label": "Other display controls",
+    "state": null,
+    "bounds": [
+     63,
+     2270,
+     1038,
+     2274
+    ],
+    "clickable": false
+   }
+  ]
+ }
+}

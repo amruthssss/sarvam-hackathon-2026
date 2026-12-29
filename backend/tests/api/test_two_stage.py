@@ -15,7 +15,6 @@ from nativeguide.api import app as app_module
 from nativeguide.api.app import create_app
 from nativeguide.config import Settings
 from nativeguide.sarvam.fake import FakeSarvam
-from nativeguide.services.language import clear_phrase_cache
 from nativeguide.services.sessions import SessionStore
 from nativeguide.services.transcriptions import TranscriptionService
 
@@ -35,17 +34,15 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.delenv(name, raising=False)
     logger = logging.getLogger("nativeguide")
     level = logger.level
-    clear_phrase_cache()
     yield
-    clear_phrase_cache()
     logger.setLevel(level)
 
 
 # --- helpers --------------------------------------------------------------------
 
 
-def settings() -> Settings:
-    return Settings(_env_file=None, demo_token=TOKEN)  # type: ignore[call-arg]
+def settings(**changes: object) -> Settings:
+    return Settings(_env_file=None, demo_token=TOKEN, **changes)  # type: ignore[arg-type]
 
 
 def screen(package: str = "com.android.settings") -> dict[str, object]:
@@ -141,7 +138,9 @@ async def app_prewarmed(client: httpx.AsyncClient) -> None:
 
 
 async def _boundary_flow(port: FakeSarvam, mode: str) -> None:
-    app = create_app(settings(), port=port)
+    # One planner call per attempt, so the calls counted are the planning calls (PAR: the
+    # parallel calls are tested in test_steps.py).
+    app = create_app(settings(planner_parallel=1), port=port)
     async with running(app) as client:
         if app.state.prewarm is not None:
             await app.state.prewarm

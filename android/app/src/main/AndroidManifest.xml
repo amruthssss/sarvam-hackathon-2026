@@ -32,7 +32,7 @@
             android:taskAffinity=""
             android:noHistory="true"
             android:theme="@style/Theme.NativeGuide.Sheet" />
-        <!-- Reads the screen only during a session and never acts on it. Only the system can bind it. -->
+        <!-- Reads the screen only during a session, and while its final caption is still up, and never acts on it. Only the system can bind it. -->
         <service
             android:name=".service.GuideAccessibilityService"
             android:exported="true"

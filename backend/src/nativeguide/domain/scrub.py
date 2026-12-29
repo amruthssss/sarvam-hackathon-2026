@@ -43,7 +43,19 @@ def has_code(text: str) -> bool:
 
 
 def scrub_snapshot(snapshot: ScreenSnapshot) -> ScreenSnapshot:
-    """`snapshot` without the text that may hold a code. Kept elements are unchanged."""
+    """`snapshot` without the text that may hold a code. Kept elements are unchanged.
+
+    Idempotent: dropping an element can join two short digit runs into one, so the rule is
+    applied again until nothing more is dropped. Scrubbing a scrubbed snapshot changes nothing.
+    """
+    while True:
+        scrubbed = _scrubbed_once(snapshot)
+        if scrubbed == snapshot:
+            return scrubbed
+        snapshot = scrubbed
+
+
+def _scrubbed_once(snapshot: ScreenSnapshot) -> ScreenSnapshot:
     elements: list[UiElement] = []
     for is_part, group in groupby(snapshot.elements, key=lambda e: _split_digits(e) > 0):
         run = list(group)

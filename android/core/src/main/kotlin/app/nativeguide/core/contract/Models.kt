@@ -1,6 +1,8 @@
 package app.nativeguide.core.contract
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -11,25 +13,33 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 
 // Kotlin side of shared/contract/step-api.md, which is the source of truth for every name here.
 
 const val MAX_ELEMENTS = 60
 
+/**
+ * The 11 session languages. [tested]: L-AN, all 11 have run end to end (scorecard
+ * docs/scorecard/2026-12-29-multilingual-run1.md, 0 wrong of 88), so every language is offered the
+ * same way as English; none is set apart.
+ */
 @Serializable
 enum class Language(val code: String, val tested: Boolean) {
     @SerialName("kn-IN") KN("kn-IN", true),
     @SerialName("hi-IN") HI("hi-IN", true),
     @SerialName("en-IN") EN("en-IN", true),
-    @SerialName("bn-IN") BN("bn-IN", false),
-    @SerialName("gu-IN") GU("gu-IN", false),
-    @SerialName("ml-IN") ML("ml-IN", false),
-    @SerialName("mr-IN") MR("mr-IN", false),
-    @SerialName("od-IN") OD("od-IN", false),
-    @SerialName("pa-IN") PA("pa-IN", false),
-    @SerialName("ta-IN") TA("ta-IN", false),
-    @SerialName("te-IN") TE("te-IN", false),
+    @SerialName("bn-IN") BN("bn-IN", true),
+    @SerialName("gu-IN") GU("gu-IN", true),
+    @SerialName("ml-IN") ML("ml-IN", true),
+    @SerialName("mr-IN") MR("mr-IN", true),
+    @SerialName("od-IN") OD("od-IN", true),
+    @SerialName("pa-IN") PA("pa-IN", true),
+    @SerialName("ta-IN") TA("ta-IN", true),
+    @SerialName("te-IN") TE("te-IN", true),
 }
 
 /** Screen pixels, written on the wire as `[left, top, right, bottom]`. */
@@ -83,6 +93,10 @@ data class ScreenSnapshot(
     @SerialName("has_focused_password") val hasFocusedPassword: Boolean = false,
     @SerialName("focused_password_bounds") val focusedPasswordBounds: Bounds? = null,
     val elements: List<UiElement>,
+    /** v0.3: the page's main list can still scroll forward. For code only; never shown to the planner. */
+    @SerialName("more_below") val moreBelow: Boolean = false,
+    /** v0.3: the bounds of that scrolling list, when known. */
+    @SerialName("more_below_bounds") val moreBelowBounds: Bounds? = null,
 ) {
     init {
         require(elements.size <= MAX_ELEMENTS) { "at most $MAX_ELEMENTS elements" }
@@ -123,6 +137,15 @@ enum class StepStatus {
     @SerialName("refused") REFUSED,
 }
 
+/** v0.3: what the person does for a `next_step`. */
+@Serializable
+enum class StepAction {
+    @SerialName("tap") TAP,
+    @SerialName("type") TYPE,
+    @SerialName("scroll") SCROLL,
+    @SerialName("go_back") GO_BACK,
+}
+
 @Serializable
 enum class Delivery {
     @SerialName("spoken") SPOKEN,
@@ -146,7 +169,9 @@ data class StepRequest(
     @SerialName("confirmed_goal") val confirmedGoal: ConfirmedGoal? = null,
 )
 
-@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+@KeepGeneratedSerializer
+@Serializable(with = StepResponseSerializer::class)
 data class StepResponse(
     val status: StepStatus,
     @SerialName("step_id") val stepId: String,
@@ -157,9 +182,30 @@ data class StepResponse(
     @SerialName("audio_mp3_b64") val audioMp3B64: String? = null,
     val delivery: Delivery = Delivery.TEXT_ONLY,
     val transcript: String? = null,
+    /** v0.3: null on a v0.2 response. */
+    val action: StepAction? = null,
+    /** v0.3: the words for a `type` step. Never logged. */
+    @SerialName("text_to_type") val textToType: String? = null,
 ) {
     /** There is audio to play; otherwise the instruction must be shown. */
     val playable: Boolean get() = delivery == Delivery.SPOKEN && audioMp3B64 != null
+}
+
+/**
+ * Reads a step response with a lenient `action` (A3 ruling): a value the phone does not know, or
+ * any non-string, is dropped before decoding, so it becomes null and the step is shown as a tap.
+ * Every other field, the other enums included, stays strict. Encoding is unchanged.
+ */
+object StepResponseSerializer : JsonTransformingSerializer<StepResponse>(StepResponse.generatedSerializer()) {
+    private val knownActions: Set<String> =
+        StepAction.serializer().descriptor.let { d -> (0 until d.elementsCount).map(d::getElementName).toSet() }
+
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        if (element !is JsonObject) return element
+        val action = element["action"] ?: return element
+        val known = action is JsonPrimitive && action.isString && action.content in knownActions
+        return if (known) element else JsonObject(element - "action")
+    }
 }
 
 @Serializable
@@ -189,6 +235,13 @@ data class TranscribeResponse(
     val status: TranscribeStatus,
     @SerialName("transcription_id") val transcriptionId: String,
     val transcript: String? = null,
+    /** v0.3: speech of "I heard: <transcript>. Is that right?". */
+    @SerialName("confirmation_audio_mp3_b64") val confirmationAudioMp3B64: String? = null,
+    /** v0.3: the short line said after the person confirms, and its speech. */
+    @SerialName("ack_text") val ackText: String? = null,
+    @SerialName("ack_audio_mp3_b64") val ackAudioMp3B64: String? = null,
+    /** v0.3: speech of "One moment.", played once when a step is slow. */
+    @SerialName("wait_audio_mp3_b64") val waitAudioMp3B64: String? = null,
 )
 
 @Serializable

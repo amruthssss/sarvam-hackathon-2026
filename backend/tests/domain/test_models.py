@@ -63,11 +63,10 @@ def test_bounds_must_be_ordered(bounds: list[int]) -> None:
         )
 
 
-def test_language_tested_flags() -> None:
-    assert Language.KN.tested
-    assert Language.HI.tested
-    assert Language.EN.tested
-    assert not Language.TA.tested
+def test_every_language_is_served_alike() -> None:
+    # L-BE: no language is second-class; the "tested" flag is gone.
+    assert len(Language) == 11
+    assert not hasattr(Language.TA, "tested")
 
 
 def test_unknown_language_rejected() -> None:
@@ -364,12 +363,18 @@ def test_step_response_action_has_four_values(action: str) -> None:
 
 
 @pytest.mark.parametrize("action", ["tap", "scroll", "go_back", None])
-@pytest.mark.parametrize("text", ["cooking videos", ""])
-def test_text_to_type_only_with_type_action(action: str | None, text: str) -> None:
+def test_text_to_type_only_with_type_action(action: str | None) -> None:
     with pytest.raises(ValueError, match="text_to_type"):
-        type_step(action=action, text_to_type=text)
+        type_step(action=action, text_to_type="cooking videos")
     # The same response without the text is valid.
     assert type_step(action=action, text_to_type=None).text_to_type is None
+
+
+@pytest.mark.parametrize("action", ["type", "tap", "scroll", "go_back", None])
+@pytest.mark.parametrize("text", ["", "   ", "\t\n"])
+def test_a_blank_text_to_type_reads_as_null(action: str | None, text: str) -> None:
+    # As PlannerDecision reads it (review, 29 Dec): never a blank card to type.
+    assert type_step(action=action, text_to_type=text).text_to_type is None
 
 
 def test_a_type_step_may_leave_out_its_text() -> None:

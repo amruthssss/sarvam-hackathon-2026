@@ -8,13 +8,26 @@ enum class ReadinessKind { GUIDE_SERVICE, MICROPHONE, SERVER }
 /**
  * One line of the home screen's readiness card. [actionLabel] is the button shown for a row that is not
  * ready, or null when there is nothing for the user to do. Every action only opens a system screen, the
- * permission prompt or the demo setup; the app never turns anything on by itself.
+ * permission prompt or the demo setup; the app never turns anything on by itself. [waiting] shows a
+ * spinner: a row not ready with nothing to do is still being checked, unless it says otherwise.
  */
-data class ReadinessRow(val kind: ReadinessKind, val ready: Boolean, val status: String, val actionLabel: String?)
+data class ReadinessRow(
+    val kind: ReadinessKind,
+    val ready: Boolean,
+    val status: String,
+    val actionLabel: String?,
+    val waiting: Boolean = !ready && actionLabel == null,
+)
 
 private const val TURN_ON = "Turn on"
 
-fun readinessRows(serviceOn: Boolean, micAllowed: Boolean, server: ServerStatus): List<ReadinessRow> = listOf(
+/** [devSettings] (T2): only a dev-settings build can set a server up, in Demo setup. */
+fun readinessRows(
+    serviceOn: Boolean,
+    micAllowed: Boolean,
+    server: ServerStatus,
+    devSettings: Boolean,
+): List<ReadinessRow> = listOf(
     if (serviceOn) {
         ReadinessRow(ReadinessKind.GUIDE_SERVICE, ready = true, status = "On", actionLabel = null)
     } else {
@@ -25,16 +38,21 @@ fun readinessRows(serviceOn: Boolean, micAllowed: Boolean, server: ServerStatus)
     } else {
         ReadinessRow(ReadinessKind.MICROPHONE, ready = false, status = "Not allowed", actionLabel = TURN_ON)
     },
-    serverRow(server),
+    serverRow(server, devSettings),
 )
 
-private fun serverRow(server: ServerStatus): ReadinessRow = when (server) {
+private fun serverRow(server: ServerStatus, devSettings: Boolean): ReadinessRow = when (server) {
     ServerStatus.LIVE -> ReadinessRow(ReadinessKind.SERVER, ready = true, status = "Live", actionLabel = null)
     ServerStatus.DEMO -> ReadinessRow(ReadinessKind.SERVER, ready = true, status = "Demo mode", actionLabel = null)
     ServerStatus.UNREACHABLE ->
         ReadinessRow(ReadinessKind.SERVER, ready = false, status = "Can't reach", actionLabel = "Retry")
     ServerStatus.NOT_SET ->
-        ReadinessRow(ReadinessKind.SERVER, ready = false, status = "Not set up", actionLabel = "Set up")
+        if (devSettings) {
+            ReadinessRow(ReadinessKind.SERVER, ready = false, status = "Not set up", actionLabel = "Set up")
+        } else {
+            // The person's build has nothing to set up: the server comes with the app.
+            ReadinessRow(ReadinessKind.SERVER, ready = false, status = NO_SERVER_YET, actionLabel = null, waiting = false)
+        }
     ServerStatus.CHECKING ->
         ReadinessRow(ReadinessKind.SERVER, ready = false, status = "Checking\u2026", actionLabel = null)
 }

@@ -189,3 +189,19 @@ def test_password_focus_survives() -> None:
         elements=[],
     )
     assert scrub_snapshot(s) == s
+
+
+def test_scrubbing_twice_changes_nothing() -> None:
+    # Fix round 1, M6: plan_step scrubs again what /v1/step already scrubbed. A code dropped
+    # between short digit texts joins them into one run, which goes in the same call.
+    before, _, after = BROKEN_RUN
+    code = el("c", CODE, role="button", clickable=True)
+    parts = [el(f"p{i}", part) for i, part in enumerate([*before, *after])]
+    screen = snap(*parts[:2], code, *parts[2:])
+
+    once = scrub_snapshot(screen)
+
+    stable = scrub_snapshot(once) == once
+    joined_run_dropped = once.elements == []
+    assert stable is True, "scrubbed twice"
+    assert joined_run_dropped is True, "run joined by a dropped code"

@@ -6,6 +6,7 @@ import app.nativeguide.core.contract.DoneWhen
 import app.nativeguide.core.contract.DoneWhenKind
 import app.nativeguide.core.contract.LastStep
 import app.nativeguide.core.contract.ScreenSnapshot
+import app.nativeguide.core.contract.StepAction
 import app.nativeguide.core.contract.StepResponse
 import app.nativeguide.core.contract.StepResult
 import app.nativeguide.core.contract.StepStatus
@@ -15,6 +16,7 @@ import app.nativeguide.core.session.Effect.EndSession
 import app.nativeguide.core.session.Effect.Highlight
 import app.nativeguide.core.session.Effect.PlayAudio
 import app.nativeguide.core.session.Effect.SendStep
+import app.nativeguide.core.session.Effect.ShowCannotSee
 import app.nativeguide.core.session.Effect.ShowConnectionProblem
 import app.nativeguide.core.session.Effect.ShowInstruction
 import app.nativeguide.core.session.Effect.StartNewSession
@@ -189,16 +191,84 @@ class SessionMachineTest {
     @ParameterizedTest
     @EnumSource(StepStatus::class, names = ["TASK_DONE", "REFUSED"])
     fun finishedOrRefusedEndsTheSession(status: StepStatus) {
-        val spoken = machine.reduce(thinking(retries = 2), received(response(status, instruction = "All set")))
+        val spoken = machine.reduce(
+            thinking(retries = 2),
+            received(response(status, instruction = "All set", bounds = null)),
+        )
         assertEquals(SessionState(Phase.DONE), spoken.state)
         assertEquals(
             listOf(ClearHighlight, ShowInstruction("All set", false), PlayAudio(audio), EndSession),
             spoken.effects,
         )
 
-        val silent = machine.reduce(thinking(), received(response(status, instruction = "All set", spoken = false)))
+        val silent = machine.reduce(
+            thinking(),
+            received(response(status, instruction = "All set", bounds = null, spoken = false)),
+        )
         assertEquals(SessionState(Phase.DONE), silent.state)
         assertEquals(listOf(ClearHighlight, ShowInstruction("All set", true), EndSession), silent.effects)
+    }
+
+    // --- ANS: a task_done that points at its answer ---
+
+    /** The answer's element, still on the fresh read: highlighted instead of cleared, and the session ends. */
+    @Test
+    fun taskDoneWithBoundsHighlightsTheAnswer() {
+        val answer = Effect.HighlightAnswer(target, settings, "e1")
+        val spoken = machine.reduce(
+            thinking(retries = 2),
+            received(response(StepStatus.TASK_DONE, instruction = "It is 24 degrees")),
+        )
+        assertEquals(SessionState(Phase.DONE), spoken.state)
+        assertEquals(
+            listOf(ShowInstruction("It is 24 degrees", false), answer, PlayAudio(audio), EndSession),
+            spoken.effects,
+        )
+
+        val silent = machine.reduce(
+            thinking(),
+            received(response(StepStatus.TASK_DONE, instruction = "It is 24 degrees", spoken = false)),
+        )
+        assertEquals(SessionState(Phase.DONE), silent.state)
+        assertEquals(listOf(ShowInstruction("It is 24 degrees", true), answer, EndSession), silent.effects)
+
+        // The element is named by its id in the fresh read, which is renumbered on every read.
+        val renumbered = settings.copy(elements = settings.elements.map { it.copy(id = "e9") })
+        val fresh = machine.reduce(
+            thinking(),
+            StepReceived(response(StepStatus.TASK_DONE, spoken = false), settings, 5_000, baseline = renumbered),
+        )
+        assertEquals(Effect.HighlightAnswer(target, renumbered, "e9"), fresh.effects[1])
+
+        // m-3: the ring frames the element itself, never wider bounds that merely overlap it.
+        val wide = machine.reduce(
+            thinking(),
+            received(response(StepStatus.TASK_DONE, spoken = false).copy(bounds = Bounds(0, 0, 1_080, 2_400))),
+        )
+        assertEquals(answer, wide.effects[1])
+    }
+
+    /** Never a ring on something the screen does not show: the task_done is then exactly as before. */
+    @Test
+    fun anAnswerNotOnTheScreenIsNotHighlighted() {
+        val done = response(StepStatus.TASK_DONE, instruction = "All set", spoken = false)
+        val asBefore = listOf(ClearHighlight, ShowInstruction("All set", true), EndSession)
+        val cases = mapOf(
+            "the read at arrival was blocked" to StepReceived(done, settings, 5_000, baseline = null),
+            "the element is gone" to StepReceived(done, settings, 5_000, baseline = display),
+            "another app is in front" to StepReceived(done, settings, 5_000, baseline = screen("Display", "com.other")),
+            "bounds without an element" to received(done.copy(elementId = null)),
+            "an element the bounds miss" to received(done.copy(bounds = Bounds(0, 500, 100, 600))),
+            "an unknown element" to received(done.copy(elementId = "e7")),
+        )
+        for ((case, event) in cases) {
+            val t = machine.reduce(thinking(), event)
+            assertEquals(SessionState(Phase.DONE), t.state, case)
+            assertEquals(asBefore, t.effects, case)
+        }
+        // A refusal never points at anything.
+        val refused = machine.reduce(thinking(), received(done.copy(status = StepStatus.REFUSED)))
+        assertEquals(asBefore, refused.effects)
     }
 
     @Test
@@ -346,7 +416,7 @@ class SessionMachineTest {
             thinking(retries = 3),
             received(response(StepStatus.CANNOT_SEE, instruction = "I can't see the screen", bounds = null)),
         )
-        assertEquals(SessionState(Phase.NEED_USER, cannotSeeRetries = 3), t.state)
+        assertEquals(SessionState(Phase.NEED_USER, cannotSeeRetries = 3, resendOnTap = true), t.state)
         assertEquals(listOf(ShowInstruction("I can't see the screen", false), PlayAudio(audio)), t.effects)
 
         val silent = machine.reduce(
@@ -361,6 +431,64 @@ class SessionMachineTest {
     fun anyOtherResponseResetsTheRetries() {
         val t = machine.reduce(thinking(retries = 3), received(response()))
         assertEquals(0, t.state.cannotSeeRetries)
+    }
+
+    /**
+     * Item 5: when the cannot_see retries run out, the person hears "wait a moment and tap me again".
+     * That tap sends the same request again, under a fresh id: no recording, no answer turn.
+     */
+    @Test
+    fun tapAfterTheCannotSeeRetriesRunOutSendsTheStepAgain() {
+        val notDone = LastStep("s0", StepResult.NOT_DONE)
+        var state = machine.reduce(waiting(response(stepId = "s0"), since = 0), Tick(45_000)).state // s1
+        repeat(SessionMachine.MAX_CANNOT_SEE_RETRIES + 1) {
+            state = machine.reduce(
+                state,
+                received(response(StepStatus.CANNOT_SEE, stepId = state.pendingStepId!!, bounds = null)),
+            ).state
+        }
+        assertEquals(Phase.NEED_USER, state.phase)
+        assertEquals(notDone, state.lastSentLastStep)
+
+        val tap = machine.reduce(state, BubbleTapped)
+        assertEquals(listOf(StopAudio, SendStep("s5", notDone, withRecording = false)), tap.effects)
+        assertEquals(
+            SessionState(
+                Phase.THINKING,
+                pendingStepId = "s5",
+                cannotSeeRetries = SessionMachine.MAX_CANNOT_SEE_RETRIES,
+                lastSentLastStep = notDone,
+            ),
+            tap.state,
+        )
+
+        // One try per tap: a cannot_see again hands back to the person at once, with the same tap.
+        val again = machine.reduce(tap.state, received(response(StepStatus.CANNOT_SEE, stepId = "s5", bounds = null)))
+        assertEquals(Phase.NEED_USER, again.state.phase)
+        assertTrue(again.effects.none { it is SendStep })
+        assertEquals(SendStep("s6", notDone, withRecording = false), machine.reduce(again.state, BubbleTapped).effects.last())
+
+        // A step for the retry is accepted as usual, and the next need_user is an answer turn again.
+        val shown = machine.reduce(tap.state, received(response(stepId = "s5", spoken = false)))
+        assertEquals(Phase.WAITING, shown.state.phase)
+        assertEquals(0, shown.state.cannotSeeRetries)
+        assertEquals(false, shown.state.resendOnTap)
+    }
+
+    /** Item 5: a NEED_USER that is not an exhausted cannot_see keeps the answer turn. */
+    @Test
+    fun otherHandOversStillTakeAnAnswerTurn() {
+        val asked = machine.reduce(
+            thinking(retries = 3),
+            received(response(StepStatus.NEED_USER, instruction = "Which song?", bounds = null, spoken = false)),
+        ).state
+        val failed = machine.reduce(thinking(retries = 3), RequestFailed("s1")).state
+        for (handedOver in listOf(asked, failed)) {
+            assertEquals(Phase.NEED_USER, handedOver.phase)
+            val t = machine.reduce(handedOver, BubbleTapped)
+            assertEquals(SessionState(Phase.LISTENING), t.state)
+            assertEquals(listOf(StartRecording), t.effects)
+        }
     }
 
     // --- Request failures ---
@@ -562,6 +690,29 @@ class SessionMachineTest {
         assertEquals(listOf(ShowInstruction("Tap Display", prominent = true)), t.effects)
     }
 
+    /** A3 stale evidence: a ring comes back only where an element of the fresh read lies at its bounds. */
+    @Test
+    fun restoringAStepWhoseBoundsHoldNothingGetsNoRing() {
+        val blocked = machine.reduce(waiting(), ScreenBlocked(20_000)).state
+        // "Display" is still on screen, so the step goes on, but nothing lies at the step's bounds now.
+        val moved = ScreenSnapshot(
+            "com.android.settings",
+            "Settings",
+            elements = listOf(UiElement("e1", "button", "Display", null, Bounds(0, 1500, 1080, 1600), clickable = true)),
+        )
+        val t = machine.reduce(blocked, ScreenSettled(moved, 25_000))
+        assertNull(t.state.active?.blockedSinceMs)
+        assertEquals(listOf(ShowInstruction("Tap Display", prominent = false)), t.effects)
+    }
+
+    @Test
+    fun restoringAScrollStepKeepsTheScrollCue() {
+        val scroll = response().copy(action = StepAction.SCROLL)
+        val blocked = machine.reduce(waiting(scroll), ScreenBlocked(20_000)).state
+        val t = machine.reduce(blocked, ScreenSettled(settings, 25_000))
+        assertEquals(listOf(ShowInstruction("Tap Display", prominent = false), Highlight(target, scrollCue = true)), t.effects)
+    }
+
     @Test
     fun blockedScreenWhileThinkingWithAStepIsANoOp() {
         // THINKING keeps the step it reported, so only the phase guard stops a block from marking it.
@@ -681,6 +832,7 @@ class SessionMachineTest {
         assertEquals(listOf(SendStep("s1", null, withRecording = false)), t.effects)
     }
 
+    /** A3 follow-up: giving up on a stale step says it cannot be seen here, never "connection problem". */
     @Test
     fun aSecondStaleTargetGivesUp() {
         val t = machine.reduce(
@@ -688,7 +840,15 @@ class SessionMachineTest {
             StepReceived(response(stepId = "s9"), settings, 5_000, baseline = null),
         )
         assertEquals(Phase.NEED_USER, t.state.phase)
-        assertEquals(listOf(ClearHighlight, ShowConnectionProblem), t.effects)
+        assertEquals(listOf(ClearHighlight, ShowCannotSee), t.effects)
+        // Stale by its bounds (A3) gives up the same way.
+        val moved = settings.copy(elements = settings.elements.map { it.copy(bounds = Bounds(0, 1500, 1080, 1600)) })
+        val unlocated = response(stepId = "s9", bounds = target).copy(elementId = null)
+        val byBounds = machine.reduce(
+            thinking(pending = "s9").copy(staleReplans = 1),
+            StepReceived(unlocated, settings, 5_000, baseline = moved),
+        )
+        assertEquals(listOf(ClearHighlight, ShowCannotSee), byBounds.effects)
     }
 
     @Test
@@ -1174,6 +1334,28 @@ class SessionMachineTest {
         assertEquals(listOf(ShowInstruction("I can't see", true)), fourth.effects)
     }
 
+    // --- The person says the step is done (A4 typing card) ---
+
+    @Test
+    fun stepDoneByUserReportsTheStepDone() {
+        val spoken = machine.reduce(speaking(), SessionEvent.StepDoneByUser("s1"))
+        assertEquals(Phase.THINKING, spoken.state.phase)
+        assertEquals("s1", spoken.state.pendingStepId)
+        assertEquals(LastStep("s1", StepResult.DONE), spoken.state.lastSentLastStep)
+        assertEquals(listOf(StopAudio, ClearHighlight, SendStep("s1", LastStep("s1", StepResult.DONE), withRecording = false)), spoken.effects)
+
+        val waited = machine.reduce(waiting(), SessionEvent.StepDoneByUser("s1"))
+        assertEquals(listOf(ClearHighlight, SendStep("s2", LastStep("s1", StepResult.DONE), withRecording = false)), waited.effects)
+    }
+
+    @Test
+    fun stepDoneByUserForAnotherStepIsANoOp() {
+        assertNoOp(waiting(), SessionEvent.StepDoneByUser("old"))
+        assertNoOp(thinking(), SessionEvent.StepDoneByUser("s1"))
+        assertNoOp(SessionState(), SessionEvent.StepDoneByUser("s1"))
+        assertNoOp(SessionState(Phase.DONE), SessionEvent.StepDoneByUser("s1"))
+    }
+
     @Test
     fun unlistedPairsAreNoOps() {
         assertNoOp(SessionState(), PlaybackEnded(1_000))
@@ -1216,5 +1398,109 @@ class SessionMachineTest {
         Phase.SPEAKING -> speaking().copy(pendingStepId = pending, cannotSeeRetries = retries)
         Phase.WAITING -> waiting().copy(pendingStepId = pending, cannotSeeRetries = retries)
         else -> SessionState(phase, pendingStepId = pending, cannotSeeRetries = retries)
+    }
+
+    // --- A3 follow-up: scroll rings after a late baseline, and rings lost to a loading frame ---
+
+    /** The list a scroll step names. The backend sends a scroll step with the list's bounds and no element_id. */
+    private val list = Bounds(0, 300, 1080, 1800)
+    private val listScreen = ScreenSnapshot(
+        "com.android.settings",
+        "Settings",
+        elements = listOf(UiElement("e1", "button", "Display", null, Bounds(0, 400, 1080, 500), clickable = true)),
+    )
+
+    private fun scrollStep(elementId: String? = null, status: StepStatus = StepStatus.NEXT_STEP) = StepResponse(
+        status = status,
+        stepId = "s9",
+        elementId = elementId,
+        bounds = list,
+        instruction = "Scroll down",
+        doneWhen = changed,
+        audioMp3B64 = null,
+        delivery = Delivery.TEXT_ONLY,
+        action = StepAction.SCROLL,
+    )
+
+    /** Items 1 and 2: with no element_id nothing is located, yet the adopted baseline still shows the list ring. */
+    @Test
+    fun aScrollStepThatStartsBlockedGetsItsListRingOnAdoption() {
+        val blocked = machine.reduce(thinking(pending = "s9"), StepReceived(scrollStep(), listScreen, 5_000, baseline = null))
+        assertEquals(Phase.WAITING, blocked.state.phase)
+        assertEquals(true, blocked.state.active?.baselinePending)
+        assertEquals(listOf(ShowInstruction("Scroll down", true)), blocked.effects)
+
+        val adopted = machine.reduce(blocked.state, ScreenSettled(listScreen, 6_000))
+        assertEquals(listOf(ShowInstruction("Scroll down", true), Highlight(list, scrollCue = true)), adopted.effects)
+        assertEquals(false, adopted.state.active?.baselinePending)
+
+        // Still no ring where nothing of the adopted read lies inside the list's bounds (A3 stale evidence).
+        val elsewhere = listScreen.copy(elements = listOf(listScreen.elements[0].copy(bounds = Bounds(0, 1900, 1080, 2000))))
+        val stale = machine.reduce(blocked.state, ScreenSettled(elsewhere, 6_000))
+        assertEquals(listOf(ShowInstruction("Scroll down", true)), stale.effects)
+    }
+
+    /** Item 1: a located scroll step's ring is the list (its bounds), not the located element, after a blocked or empty arrival. */
+    @Test
+    fun aLateBaselineGivesALocatedScrollStepTheListRing() {
+        val ask = scrollStep(elementId = "e1", status = StepStatus.USER_INPUT)
+        val renumbered = listScreen.copy(elements = listOf(listScreen.elements[0].copy(id = "e5")))
+
+        val blocked = machine.reduce(thinking(pending = "s9"), StepReceived(ask, listScreen, 5_000, baseline = null)).state
+        val adopted = machine.reduce(blocked, ScreenSettled(renumbered, 6_000))
+        assertEquals("e5", adopted.state.active?.targetId)
+        assertEquals(listOf(ShowInstruction("Scroll down", true), Highlight(list, scrollCue = true)), adopted.effects)
+
+        val loading = listScreen.copy(elements = emptyList())
+        val empty = machine.reduce(thinking(pending = "s9"), StepReceived(ask, listScreen, 5_000, baseline = loading))
+        assertEquals(listOf(ShowInstruction("Scroll down", true), Highlight(list, scrollCue = true)), empty.effects)
+        assertEquals(listOf(Highlight(list, scrollCue = true)), machine.reduce(empty.state, ScreenSettled(renumbered, 6_000)).effects)
+    }
+
+    /** An empty read at arrival holds nothing at a next_step's bounds, so the step is re-planned unshown, as an unlocated target is. */
+    @Test
+    fun aScrollNextStepArrivingOnAnEmptyReadIsReplanned() {
+        val loading = listScreen.copy(elements = emptyList())
+        val t = machine.reduce(thinking(pending = "s9"), StepReceived(scrollStep(), listScreen, 5_000, baseline = loading))
+        assertEquals(Phase.THINKING, t.state.phase)
+        assertEquals(listOf(SendStep("s1", null, withRecording = false)), t.effects)
+    }
+
+    /** Item 3: a ring held back after a block (a loading frame had nothing at its bounds) comes back on a later read. */
+    @Test
+    fun aRestoredRingLostToALoadingFrameComesBackOnALaterRead() {
+        val blocked = machine.reduce(waiting(), ScreenBlocked(20_000)).state
+        val partial = ScreenSnapshot(
+            "com.android.settings",
+            "Settings",
+            elements = listOf(UiElement("e1", "button", "Display", null, Bounds(0, 1500, 1080, 1600), clickable = true)),
+        )
+        val restored = machine.reduce(blocked, ScreenSettled(partial, 25_000))
+        assertEquals(listOf(ShowInstruction("Tap Display", prominent = false)), restored.effects)
+        assertNoOp(restored.state, ScreenSettled(partial, 26_000)) // still nothing there: still no ring
+
+        val settled = machine.reduce(restored.state, ScreenSettled(settings, 27_000))
+        assertEquals(listOf(Highlight(target)), settled.effects)
+        assertEquals(Phase.WAITING, settled.state.phase)
+        assertNoOp(settled.state, ScreenSettled(settings, 28_000)) // drawn once
+
+        // A step that never had a ring (no bounds) never gets one this way.
+        val noBounds = machine.reduce(waiting(response(bounds = null)), ScreenBlocked(20_000)).state
+        val back = machine.reduce(noBounds, ScreenSettled(partial, 25_000)).state
+        assertNoOp(back, ScreenSettled(settings, 27_000))
+    }
+
+    /** Item 3, the late-baseline path: a scroll ring held back by the adopted read comes back on a later one. */
+    @Test
+    fun anAdoptedScrollStepGetsItsRingWhenTheListFillsIn() {
+        val step = scrollStep().copy(doneWhen = fontSize) // not met by the list filling in
+        val blocked = machine.reduce(thinking(pending = "s9"), StepReceived(step, listScreen, 5_000, baseline = null)).state
+        val header = listScreen.copy(elements = listOf(listScreen.elements[0].copy(bounds = Bounds(0, 100, 1080, 200))))
+        val adopted = machine.reduce(blocked, ScreenSettled(header, 6_000))
+        assertEquals(listOf(ShowInstruction("Scroll down", true)), adopted.effects)
+        val filled = header.copy(elements = header.elements + listScreen.elements[0].copy(id = "e2"))
+        val later = machine.reduce(adopted.state, ScreenSettled(filled, 7_000))
+        assertEquals(listOf(Highlight(list, scrollCue = true)), later.effects)
+        assertEquals(Phase.WAITING, later.state.phase)
     }
 }

@@ -6,8 +6,8 @@ from nativeguide.domain.guards import mentions_secret
 from nativeguide.domain.models import Language
 from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
 
-TESTED = [language for language in Language if language.tested]
-UNTESTED = [language for language in Language if not language.tested]
+# L-BE: every language has its fixed lines, as English does.
+TESTED = list(Language)
 
 
 def test_english_source_texts() -> None:
@@ -36,6 +36,8 @@ def test_english_source_texts() -> None:
         PhraseKey.CANT_SEE_HERE: (
             "I'm not sure. I can't identify the correct option on this screen."
         ),
+        PhraseKey.TYPE_YOURSELF: "Please type it yourself. I will wait.",
+        PhraseKey.TAP_WHEN_READY: "Tap me when it's ready.",
     }
 
 
@@ -47,7 +49,18 @@ def test_english_phrase_is_the_source_text(key: PhraseKey) -> None:
 @pytest.mark.parametrize("key", PhraseKey)
 @pytest.mark.parametrize(
     ("language", "first", "last"),
-    [(Language.KN, "\u0c80", "\u0cff"), (Language.HI, "\u0900", "\u097f")],
+    [
+        (Language.KN, "\u0c80", "\u0cff"),
+        (Language.HI, "\u0900", "\u097f"),
+        (Language.BN, "\u0980", "\u09ff"),
+        (Language.GU, "\u0a80", "\u0aff"),
+        (Language.ML, "\u0d00", "\u0d7f"),
+        (Language.MR, "\u0900", "\u097f"),
+        (Language.OD, "\u0b00", "\u0b7f"),
+        (Language.PA, "\u0a00", "\u0a7f"),
+        (Language.TA, "\u0b80", "\u0bff"),
+        (Language.TE, "\u0c00", "\u0c7f"),
+    ],
 )
 def test_translation_is_in_native_script(
     key: PhraseKey, language: Language, first: str, last: str
@@ -68,9 +81,11 @@ def test_phrase_is_speakable(key: PhraseKey, language: Language) -> None:
 
 
 @pytest.mark.parametrize("key", PhraseKey)
-@pytest.mark.parametrize("language", UNTESTED)
-def test_untested_language_has_no_fixed_phrase(key: PhraseKey, language: Language) -> None:
-    assert phrase(key, language) is None
+@pytest.mark.parametrize("language", [lang for lang in Language if lang is not Language.EN])
+def test_every_language_has_every_fixed_phrase(key: PhraseKey, language: Language) -> None:
+    text = phrase(key, language)
+    assert text and text != ENGLISH[key]
+    assert text.count("{transcript}") == ENGLISH[key].count("{transcript}")
 
 
 def test_goal_withheld_translations() -> None:
@@ -116,3 +131,15 @@ def test_cant_see_here_translations() -> None:
     assert phrase(PhraseKey.CANT_SEE_HERE, Language.KN) == (
         "ನನಗೆ ಖಚಿತವಿಲ್ಲ. ಈ ಸ್ಕ್ರೀನ್ ಮೇಲೆ ಸರಿಯಾದ ಆಯ್ಕೆಯನ್ನು ಗುರುತಿಸಲು ಆಗುತ್ತಿಲ್ಲ."
     )
+
+
+def test_type_yourself_reads_like_the_user_input_line() -> None:
+    # B5: a typing step whose words could not be offered; the person types them.
+    for language in TESTED:
+        assert phrase(PhraseKey.TYPE_YOURSELF, language) == phrase(PhraseKey.USER_INPUT, language)
+
+
+def test_tap_when_ready_translations() -> None:
+    # Review ANS-PAR, m-4: added to the planner's own cannot_see line.
+    assert phrase(PhraseKey.TAP_WHEN_READY, Language.HI) == "तैयार होने पर मुझे दबाइए।"
+    assert phrase(PhraseKey.TAP_WHEN_READY, Language.KN) == "ಸಿದ್ಧವಾದಾಗ ನನ್ನನ್ನು ಒತ್ತಿ."

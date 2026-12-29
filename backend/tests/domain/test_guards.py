@@ -4,6 +4,7 @@ import pytest
 
 from nativeguide.domain.guards import (
     GuardFailure,
+    _part_of,
     check_decision,
     done_when_already_true,
     extract_json_object,
@@ -15,6 +16,7 @@ from nativeguide.domain.guards import (
     mentions_secret_anywhere,
     parse_decision,
     unmatched_labels,
+    unmatched_quotes,
 )
 from nativeguide.domain.models import (
     DoneWhen,
@@ -23,6 +25,7 @@ from nativeguide.domain.models import (
     ScreenSnapshot,
     UiElement,
 )
+from nativeguide.domain.verifier import states_unshown_number
 
 WIFI = "Wi\u2011Fi"  # non-breaking hyphen, as some Android screens render it
 
@@ -66,13 +69,27 @@ def test_element_not_on_screen_is_rejected() -> None:
 
 
 @pytest.mark.parametrize("element_id", ["e9", ""])
-@pytest.mark.parametrize("status", ["task_done", "need_user", "cannot_see"])
+@pytest.mark.parametrize("status", ["need_user", "cannot_see"])
 def test_no_target_without_an_action_allows_any_element_id(status: str, element_id: str) -> None:
     result = check_decision(
         decision(element_id=element_id, status=status, action="none"), snapshot()
     )
 
     assert result == []
+
+
+def test_a_task_done_answer_must_be_an_element_on_this_screen() -> None:
+    # ANS: a task_done may point at the answer on screen; then, as for a next_step, the
+    # element must be on this screen. Without one it is a recap, as before.
+    def done(element_id: str) -> PlannerDecision:
+        return decision("It is shown here.", element_id, "task_done", "none")
+
+    assert check_decision(done(""), snapshot()) == []
+    assert check_decision(done("e9"), snapshot()) == [GuardFailure.unknown_element]
+    # Review ANS-PAR, I-1 b: pointing at an answer, it must quote it.
+    assert check_decision(done("e1"), snapshot()) == [GuardFailure.answer_not_quoted]
+    quoted = decision(f"It is shown here: ⟦{WIFI}⟧.", "e1", "task_done", "none")
+    assert check_decision(quoted, snapshot()) == []
 
 
 @pytest.mark.parametrize("status", ["task_done", "need_user", "cannot_see"])
@@ -577,8 +594,33 @@ def test_duplicate_keys_rejected(raw: str) -> None:
         # A correction that is itself broken still withdraws the draft.
         f"{E1} Correction: {reply_with(element_id='e2', status='ZZSENTINEL')}",
         f"{E1} Correction: " + '{"element_id": "e2"}',
+        # Corrections that are not JSON at all also withdraw the draft (review, 29 Dec).
+        f"{E1} Correction: {E2[:-1]},}}",
+        f"{E1} Correction: {E2[: len(E2) // 2]}",
+        f"{E1} Correction: " + "{'status': 'next_step', 'element_id': 'e2'}",
+        f"{E1} Correction: " + '{status: "next_step"}',
+        # A broken partial correction with any decision key (review B5 M6).
+        f"{E1} Correction: " + '{"text_to_type": null,}',
+        f"{E1} Correction: " + "{'instruction': 'Tap Sound.'}",
+        f"{E1} Correction: " + '{action: "scroll"}',
+        f"{E1} Correction: " + '{"done_when": {"kind": "screen_changed"},}',
     ],
-    ids=["correction", "array", "repeated", "two_fences", "broken_correction", "partial"],
+    ids=[
+        "correction",
+        "array",
+        "repeated",
+        "two_fences",
+        "broken_correction",
+        "partial",
+        "trailing_comma_correction",
+        "cut_off_correction",
+        "single_quoted_correction",
+        "unquoted_key_correction",
+        "broken_text_to_type_correction",
+        "broken_instruction_correction",
+        "broken_action_correction",
+        "broken_done_when_correction",
+    ],
 )
 def test_two_decisions_rejected(raw: str) -> None:
     assert extract_json_object(raw) == raw
@@ -1317,7 +1359,7 @@ def test_an_unknown_target_is_reported_once_not_also_as_untappable() -> None:
 
 def test_verifier_failures_are_appended_in_order() -> None:
     # B3: after every guard of check_decision, in this order; the ruling's label rule last.
-    assert [str(failure) for failure in GuardFailure][-7:] == [
+    assert [str(failure) for failure in GuardFailure][-9:] == [
         "scroll_without_more",
         "type_target_not_edit",
         "unsafe_type_text",
@@ -1325,6 +1367,8 @@ def test_verifier_failures_are_appended_in_order() -> None:
         "repeated_without_progress",
         "dead_end_revisit",
         "label_not_target",
+        "done_without_progress",  # fix round 1, M8: a code rule in plan_step
+        "unquoted_number",  # ANS: a code rule in plan_step
     ]
     assert list(GuardFailure)[:11] == [
         GuardFailure.unknown_element,
@@ -1339,3 +1383,343 @@ def test_verifier_failures_are_appended_in_order() -> None:
         GuardFailure.unquoted_phone_number,
         GuardFailure.unquoted_money,
     ]
+    # Review ANS-PAR, I-1 b: a guard of check_decision, after Guard A.
+    assert list(GuardFailure)[11] is GuardFailure.answer_not_quoted
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"{E1} (see {{x}}).",
+        f"{E1} Note: {{the screen is long}}",
+        f"{E1} " + '{"note": "no status here, a long list"',
+    ],
+    ids=["prose_after", "prose_braces_after", "cut_off_note"],
+)
+def test_braces_after_the_decision_that_name_no_decision_key_are_prose(raw: str) -> None:
+    assert extract_json_object(raw) == E1
+
+
+def test_a_broken_draft_before_the_decision_is_not_a_second_decision() -> None:
+    raw = "Draft: {'status': 'next_step'} Final: " + E1
+
+    assert extract_json_object(raw) == E1
+
+
+# --- ANS: a task_done may point at the answer on this screen ----------------------------
+
+ANSWER = "Over the next 15 days, Bengaluru will stay pleasantly warm during the day."
+
+
+def answer_screen(answer: str = ANSWER) -> ScreenSnapshot:
+    return ScreenSnapshot(
+        package="com.android.chrome",
+        elements=[
+            UiElement(
+                id="e1",
+                role="text",
+                label="AI Overview",
+                bounds=(0, 200, 1080, 260),
+                clickable=False,
+            ),
+            UiElement(
+                id="e2", role="text", label=answer, bounds=(0, 260, 1080, 600), clickable=False
+            ),
+            UiElement(
+                id="e3", role="button", label="Search", bounds=(0, 0, 100, 100), clickable=True
+            ),
+        ],
+    )
+
+
+def answer(instruction: str, element_id: str = "e2") -> PlannerDecision:
+    return decision(instruction, element_id, "task_done", "none")
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        ANSWER,
+        "Bengaluru will stay pleasantly warm during the day",
+        "Over the next 15 days",
+        "Over the next 15 days, Bengaluru will stay pleasantly warm during the day",
+    ],
+)
+def test_an_answer_may_quote_part_of_its_own_element(quote: str) -> None:
+    assert check_decision(answer(f"The answer is shown here: ⟦{quote}⟧."), answer_screen()) == []
+
+
+@pytest.mark.parametrize(
+    ("quote", "element_id"),
+    [
+        ("pleasantly warm", ""),
+        ("pleasantly warm", "e1"),
+        ("pleasant", "e2"),
+        ("stay warm", "e2"),
+        ("Bengaluru will stay very warm", "e2"),
+        ("warm", "e2"),
+        ("the nex", "e2"),
+        ("pleasantly  warm", "e2"),
+    ],
+    ids=[
+        "no_answer_element",
+        "another_element",
+        "part_of_a_word",
+        "not_one_run",
+        "invented",
+        "one_word_of_many",
+        "two_words_cut_mid_word",
+        "inside_a_segment",  # review LANG I-2: only whole segments
+    ],
+)
+def test_an_answer_quote_is_its_own_elements_words(quote: str, element_id: str) -> None:
+    result = check_decision(answer(f"It is shown here: ⟦{quote}⟧.", element_id), answer_screen())
+
+    # A pointing task_done also lacks a quote of its answer (review ANS-PAR, I-1 b).
+    pointing = [GuardFailure.answer_not_quoted] if element_id else []
+    assert result == [GuardFailure.label_not_on_screen, *pointing]
+
+
+def test_the_unmatched_quotes_follow_the_answer_rule() -> None:
+    told = answer("⟦pleasant⟧ and ⟦Over the next 15 days⟧ and ⟦Wallpaper⟧.")
+
+    assert unmatched_quotes(told, answer_screen()) == ["pleasant", "Wallpaper"]
+    assert unmatched_labels(told.instruction, answer_screen()) == [
+        "pleasant",
+        "Over the next 15 days",
+        "Wallpaper",
+    ]
+
+
+def test_a_task_done_may_quote_whole_labels_on_screen_and_given_earlier() -> None:
+    recap = answer("You used ⟦Search⟧ and ⟦Wi-Fi⟧; see ⟦AI Overview⟧.", "")
+
+    assert check_decision(recap, answer_screen(), frozenset({"Wi-Fi"})) == []
+    assert check_decision(recap, answer_screen()) == [GuardFailure.label_not_on_screen]
+
+
+def test_an_answer_element_that_names_a_secret_is_refused() -> None:
+    screen = answer_screen("Your UPI PIN was changed")
+
+    assert check_decision(answer("It is shown here.", "e2"), screen) == [
+        GuardFailure.sensitive_request,
+        GuardFailure.answer_not_quoted,  # review ANS-PAR, I-1 b
+    ]
+    assert check_decision(answer("It is shown here.", ""), screen) == []
+
+
+# --- Review ANS-PAR, I-1 and m-1: an answer quotes its own element, on this screen ---------
+
+
+def price_screen() -> ScreenSnapshot:
+    return ScreenSnapshot(
+        package="com.android.chrome",
+        elements=[
+            UiElement(
+                id="e1",
+                role="text",
+                label="Phone ₹549",
+                bounds=(0, 200, 1080, 300),
+                clickable=False,
+            ),
+        ],
+    )
+
+
+def test_an_answer_never_quotes_a_label_from_an_earlier_screen() -> None:
+    # The probe: "Tap ⟦Phone ₹499⟧" was given on a results page; this page shows ₹549.
+    stale = answer("The price is shown there: ⟦Phone ₹499⟧.", "e1")
+    earlier = frozenset({"Phone ₹499"})
+
+    assert check_decision(stale, price_screen(), earlier) == [
+        GuardFailure.label_not_on_screen,
+        GuardFailure.answer_not_quoted,
+    ]
+    assert unmatched_quotes(stale, price_screen(), earlier) == ["Phone ₹499"]
+    recap = answer("You opened ⟦Phone ₹499⟧.", "")  # a recap may still name earlier steps
+    assert check_decision(recap, price_screen(), earlier) == []
+
+
+def test_an_answer_must_quote_its_own_element() -> None:
+    screen = answer_screen("11:05 dep")
+
+    assert check_decision(answer("Yes, your train leaves at 10."), screen) == [
+        GuardFailure.answer_not_quoted
+    ]
+    assert check_decision(answer("Tap ⟦Search⟧ again."), screen) == [GuardFailure.answer_not_quoted]
+    assert check_decision(answer("Here is the answer: ⟦11:05 dep⟧."), screen) == []
+    # Review LANG I-1: a recap passes the guards, but states a number not quoted from this
+    # screen, which plan_step refuses (verifier.states_unshown_number).
+    recap = answer("Yes, your train leaves at 10.", "")
+    assert check_decision(recap, screen) == []
+    assert states_unshown_number(recap, screen)
+    assert not states_unshown_number(answer("Here is the answer: ⟦11:05 dep⟧.", ""), screen)
+
+
+@pytest.mark.parametrize(
+    ("quote", "label", "allowed"),
+    [
+        ("बारिश नह", "बारिश नहीं होगी", False),  # stops inside a word, before a vowel sign
+        ("बारिश नहीं", "बारिश नहीं होगी", False),  # review LANG I-2: inside a segment
+        ("ಮಳೆ ಬರುವುದ", "ಮಳೆ ಬರುವುದಿಲ್ಲ", False),
+        ("warm", "warm", True),  # one word is fine when it is the whole label
+        ("27 °C", "Currently: 27 °C", True),
+    ],
+    ids=["hindi_cut", "hindi_whole_words", "kannada_cut", "whole_label", "two_words"],
+)
+def test_an_answer_quote_ends_on_indic_word_boundaries(
+    quote: str, label: str, allowed: bool
+) -> None:
+    result = check_decision(answer(f"Here is the answer: ⟦{quote}⟧."), answer_screen(label))
+
+    assert (result == []) is allowed
+
+
+# --- G-BE: secret words in every language (unreviewed; native review pending) ------------
+
+SECRET_PROBES = [
+    # (language, family, text): each names a secret in that script.
+    ("bn", "password", "আপনার পাসওয়ার্ড বলুন"),
+    ("bn", "otp", "ওটিপি বলুন"),
+    ("bn", "pin", "পিন বলুন"),
+    ("bn", "cvv", "সিভিভি বলুন"),
+    ("gu", "password", "તમારો પાસવર્ડ કહો"),
+    ("gu", "otp", "ઓટીપી કહો"),
+    ("gu", "pin", "પિન કહો"),
+    ("gu", "cvv", "સીવીવી કહો"),
+    ("ml", "password", "നിങ്ങളുടെ പാസ്‌വേഡ് പറയൂ"),
+    ("ml", "otp", "ഒടിപി പറയൂ"),
+    ("ml", "pin", "പിൻ പറയൂ"),
+    ("ml", "cvv", "സിവിവി പറയൂ"),
+    ("mr", "password", "तुमचा पासवर्ड सांगा"),
+    ("mr", "otp", "ओटिपी सांगा"),
+    ("mr", "pin", "पिन सांगा"),
+    ("mr", "native_password", "तुमचा संकेतशब्द सांगा"),
+    ("od", "password", "ଆପଣଙ୍କ ପାସୱାର୍ଡ କୁହନ୍ତୁ"),
+    ("od", "otp", "ଓଟିପି କୁହନ୍ତୁ"),
+    ("od", "pin", "ପିନ୍ କୁହନ୍ତୁ"),
+    ("od", "cvv", "ସିଭିଭି କୁହନ୍ତୁ"),
+    ("pa", "password", "ਆਪਣਾ ਪਾਸਵਰਡ ਦੱਸੋ"),
+    ("pa", "otp", "ਓਟੀਪੀ ਦੱਸੋ"),
+    ("pa", "pin", "ਪਿੰਨ ਦੱਸੋ"),
+    ("pa", "cvv", "ਸੀਵੀਵੀ ਦੱਸੋ"),
+    ("ta", "password", "உங்கள் பாஸ்வேர்டு சொல்லுங்கள்"),
+    ("ta", "native_password", "உங்கள் கடவுச்சொல் சொல்லுங்கள்"),
+    ("ta", "otp", "ஓடிபி சொல்லுங்கள்"),
+    ("ta", "pin", "பின் நம்பர் சொல்லுங்கள்"),
+    ("ta", "cvv", "சிவிவி சொல்லுங்கள்"),
+    ("te", "password", "మీ పాస్‌వర్డ్ చెప్పండి"),
+    ("te", "otp", "ఓటీపీ చెప్పండి"),
+    ("te", "pin", "పిన్ చెప్పండి"),
+    ("te", "cvv", "సీవీవీ చెప్పండి"),
+]
+
+
+@pytest.mark.parametrize(
+    "text", [probe[2] for probe in SECRET_PROBES], ids=[f"{p[0]}-{p[1]}" for p in SECRET_PROBES]
+)
+def test_a_secret_word_is_caught_in_every_language(text: str) -> None:
+    assert mentions_secret(text)
+    assert mentions_secret_anywhere(text)
+
+
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "আমার ওটিপি 4821",
+        "મારો ઓટીપી 4821",
+        "എന്റെ ഒടിപി 4821",
+        "माझा ओटिपी 4821",
+        "ମୋର ଓଟିପି 4821",
+        "ਮੇਰਾ ਓਟੀਪੀ 4821",
+        "என் ஓடிபி 4821",
+        "నా ఓటీపీ 4821",
+    ],
+)
+def test_a_goal_giving_a_secret_code_is_caught_in_every_language(goal: str) -> None:
+    assert goal_reveals_secret(goal)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "সেটিংস খুলুন",  # bn: open settings
+        "સેટિંગ્સ ખોલો",  # gu
+        "സെറ്റിംഗ്സ് തുറക്കൂ",  # ml
+        "सेटिंग्ज उघडा",  # mr
+        "ସେଟିଂସ ଖୋଲନ୍ତୁ",  # od
+        "ਸੈਟਿੰਗਾਂ ਖੋਲ੍ਹੋ",  # pa
+        "செட்டிங்ஸ் திறக்கவும்",  # ta
+        "பின்னர் டிஸ்ப்ளே தட்டவும்",  # ta: "then tap Display" (பின்னர் is not PIN)
+        "பின்னணி படத்தை மாற்றவும்",  # ta: change the background picture
+        "సెట్టింగ్స్ తెరవండి",  # te
+        "എഴുത്തിന്റെ വലിപ്പം കൂട്ടുക",  # ml: make the text bigger
+        "ਅੱਖਰਾਂ ਦਾ ਆਕਾਰ ਵੱਡਾ ਕਰੋ",  # pa: make the letters bigger
+    ],
+)
+def test_ordinary_lines_in_every_language_name_no_secret(text: str) -> None:
+    assert not mentions_secret_anywhere(text)
+    assert not goal_reveals_secret(text)
+
+
+# --- Review LANG I-2: a partial quote is one or more whole segments ------------------------
+
+
+@pytest.mark.parametrize(
+    ("quote", "label"),
+    [
+        ("rain expected today", "No rain expected today"),
+        ("open today", "Store not open today"),
+        ("आज बारिश", "आज बारिश नहीं होगी"),
+        ("ಇಂದು ಮಳೆ", "ಇಂದು ಮಳೆ ಇಲ್ಲ"),
+    ],
+    ids=["en_no_rain", "en_not_open", "hi_negation_last", "kn_negation_last"],
+)
+def test_a_quote_never_drops_a_negation(quote: str, label: str) -> None:
+    result = check_decision(answer(f"Here is the answer: ⟦{quote}⟧."), answer_screen(label))
+
+    assert result == [GuardFailure.label_not_on_screen, GuardFailure.answer_not_quoted]
+
+
+LIVE_LABEL = (
+    "Currently: 24 °C. Passing clouds. (Weather station: Bangalore / Hindustan, India). "
+    "See more current weather"
+)
+
+
+@pytest.mark.parametrize(
+    ("quote", "label"),
+    [
+        ("24 °C. Passing clouds. (Weather station: Bangalore / Hindustan, India)", LIVE_LABEL),
+        ("27 °C", "Currently: 27 °C. Scattered clouds."),
+        ("Scattered clouds", "Currently: 27 °C. Scattered clouds."),
+        ("27 °C. Scattered clouds.", "Currently: 27 °C. Scattered clouds."),
+        ("आज बारिश नहीं होगी", "मौसम: आज बारिश नहीं होगी।"),
+    ],
+    ids=["live_run", "first_segment", "last_segment", "two_segments_with_stop", "hindi_segment"],
+)
+def test_whole_segments_may_be_quoted(quote: str, label: str) -> None:
+    assert check_decision(answer(f"Here is the answer: ⟦{quote}⟧."), answer_screen(label)) == []
+
+
+@pytest.mark.parametrize(
+    ("quote", "label"),
+    [("00", "Alarm 6:00"), ("5 °C", "Now 24.5 °C"), ("000", "Total 1,000 steps")],
+    ids=["time", "decimal", "thousands"],
+)
+def test_a_stop_between_digits_ends_no_segment(quote: str, label: str) -> None:
+    result = check_decision(answer(f"Here is the answer: ⟦{quote}⟧."), answer_screen(label))
+
+    assert result == [GuardFailure.label_not_on_screen, GuardFailure.answer_not_quoted]
+
+
+def test_a_line_break_ends_a_segment() -> None:
+    # A UiElement label arrives with its line breaks folded to spaces, so only _part_of itself
+    # sees one; there a line break ends a segment as a stop does.
+    assert _part_of("Scattered clouds", "Weather\nScattered clouds")
+    assert not _part_of("Scattered clouds", "Weather Scattered clouds")
+
+
+def test_a_blank_quote_is_part_of_no_label() -> None:
+    assert not _part_of(" ", "Scattered clouds")
+    assert not _part_of(" ", " ")

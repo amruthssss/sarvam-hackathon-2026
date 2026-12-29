@@ -1,0 +1,222 @@
+{
+ "source": "xml/accessibility.xml",
+ "capture": "Android 14 (API 34) emulator, stock Settings, 1080x2400, dummy state; opened by intent, no taps; uiautomator dump 29 Dec 2026",
+ "privacy": "reviewed 29 Dec 2026: Settings labels only, no personal data",
+ "scrollable": true,
+ "snapshot": {
+  "package": "com.android.settings",
+  "title": null,
+  "has_focused_password": false,
+  "focused_password_bounds": null,
+  "elements": [
+   {
+    "id": "e1",
+    "role": "text",
+    "label": "Accessibility",
+    "state": null,
+    "bounds": [
+     0,
+     0,
+     1080,
+     533
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e2",
+    "role": "button",
+    "label": "Navigate up",
+    "state": null,
+    "bounds": [
+     0,
+     63,
+     147,
+     210
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e3",
+    "role": "text",
+    "label": "Downloaded apps",
+    "state": null,
+    "bounds": [
+     63,
+     596,
+     1038,
+     647
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e4",
+    "role": "list_item",
+    "label": "NativeGuide",
+    "state": null,
+    "bounds": [
+     0,
+     668,
+     1080,
+     874
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e5",
+    "role": "text",
+    "label": "Off",
+    "state": null,
+    "bounds": [
+     189,
+     781,
+     240,
+     832
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e6",
+    "role": "text",
+    "label": "Display",
+    "state": null,
+    "bounds": [
+     63,
+     937,
+     1038,
+     988
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e7",
+    "role": "list_item",
+    "label": "Display size and text",
+    "state": null,
+    "bounds": [
+     0,
+     1009,
+     1080,
+     1164
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e8",
+    "role": "list_item",
+    "label": "Color and motion",
+    "state": null,
+    "bounds": [
+     0,
+     1164,
+     1080,
+     1319
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e9",
+    "role": "list_item",
+    "label": "Magnification",
+    "state": null,
+    "bounds": [
+     0,
+     1319,
+     1080,
+     1525
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e10",
+    "role": "text",
+    "label": "Off",
+    "state": null,
+    "bounds": [
+     189,
+     1432,
+     240,
+     1483
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e11",
+    "role": "text",
+    "label": "Interaction controls",
+    "state": null,
+    "bounds": [
+     63,
+     1588,
+     1038,
+     1639
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e12",
+    "role": "list_item",
+    "label": "Accessibility Menu",
+    "state": null,
+    "bounds": [
+     0,
+     1660,
+     1080,
+     1866
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e13",
+    "role": "text",
+    "label": "Off / Control device via large menu",
+    "state": null,
+    "bounds": [
+     189,
+     1773,
+     758,
+     1824
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e14",
+    "role": "list_item",
+    "label": "Timing controls",
+    "state": null,
+    "bounds": [
+     0,
+     1866,
+     1080,
+     2021
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e15",
+    "role": "list_item",
+    "label": "System controls",
+    "state": null,
+    "bounds": [
+     0,
+     2021,
+     1080,
+     2176
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e16",
+    "role": "list_item",
+    "label": "Vibration & haptics",
+    "state": null,
+    "bounds": [
+     0,
+     2176,
+     1080,
+     2274
+    ],
+    "clickable": true
+   }
+  ]
+ }
+}

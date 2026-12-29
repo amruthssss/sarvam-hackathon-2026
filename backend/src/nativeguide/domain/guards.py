@@ -9,7 +9,7 @@ from enum import StrEnum
 from pydantic import ValidationError
 
 from nativeguide.domain.labels import extract_labels, mask_labels, word_count
-from nativeguide.domain.models import DoneWhenKind, PlannerDecision, ScreenSnapshot
+from nativeguide.domain.models import DoneWhenKind, PlannerDecision, ScreenSnapshot, UiElement
 
 MAX_INSTRUCTION_WORDS = 40
 MAX_LABEL_CODE_POINTS = 300
@@ -54,8 +54,73 @@ _STRONG_INDIC_TERMS = (
     "ಸಿವಿವಿ",
     "पासकोड",
     "ಪಾಸ್ಕೋಡ್",
+    # G-BE: the other eight languages, loanwords and native words; unreviewed, native review
+    # pending. Marathi shares the Devanagari terms above.
+    "ओटिपी",
+    "संकेतशब्द",  # mr, hi: password
+    "পাসওয়ার্ড",
+    "ওটিপি",
+    "সিভিভি",
+    "পাসকোড",
+    "પાસવર્ડ",
+    "ઓટીપી",
+    "ઓટિપી",
+    "સીવીવી",
+    "પાસકોડ",
+    "പാസ്‌വേഡ്",
+    "പാസ്വേഡ്",
+    "ഒടിപി",
+    "ഓടിപി",
+    "സിവിവി",
+    "പാസ്കോഡ്",
+    "ପାସୱାର୍ଡ",
+    "ଓଟିପି",
+    "ସିଭିଭି",
+    "ପାସକୋଡ",
+    "ਪਾਸਵਰਡ",
+    "ਓਟੀਪੀ",
+    "ਸੀਵੀਵੀ",
+    "ਪਾਸਕੋਡ",
+    "பாஸ்வேர்டு",
+    "பாஸ்வேர்ட்",
+    "கடவுச்சொல்",  # ta: password
+    "ஓடிபி",
+    "ஒடிபி",
+    "சிவிவி",
+    "பாஸ்கோட்",
+    "పాస్‌వర్డ్",
+    "పాస్వర్డ్",
+    "ఓటీపీ",
+    "ఓటిపి",
+    "ఒటిపి",
+    "సీవీవీ",
+    "సివివి",
+    "పాస్కోడ్",
 )
-_WEAK_INDIC_TERMS = ("पिन", "ಪಿನ್", "कोड", "ಕೋಡ್")
+_WEAK_INDIC_TERMS = (
+    "पिन",
+    "ಪಿನ್",
+    "कोड",
+    "ಕೋಡ್",
+    # G-BE; unreviewed, native review pending. Tamil "பின்" alone also begins பின்னர் ("then")
+    # and பின்னணி ("background"), so only PIN-number phrases count there.
+    "পিন",
+    "কোড",
+    "પિન",
+    "કોડ",
+    "പിൻ",
+    "കോഡ്",
+    "ପିନ୍",
+    "କୋଡ୍",
+    "ਪਿੰਨ",
+    "ਪਿਨ",
+    "ਕੋਡ",
+    "பின் நம்பர்",
+    "பின் எண்",
+    "கோட்",
+    "పిన్",
+    "కోడ్",
+)
 
 
 def _latin(terms: tuple[str, ...]) -> re.Pattern[str]:
@@ -85,6 +150,8 @@ class GuardFailure(StrEnum):
     unquoted_email = "unquoted_email"
     unquoted_phone_number = "unquoted_phone_number"
     unquoted_money = "unquoted_money"
+    # Review ANS-PAR, I-1 b: a task_done that points at the answer quotes none of its words.
+    answer_not_quoted = "answer_not_quoted"
     # The verifier (verifier.py, B3), after every guard above.
     scroll_without_more = "scroll_without_more"
     type_target_not_edit = "type_target_not_edit"
@@ -93,6 +160,12 @@ class GuardFailure(StrEnum):
     repeated_without_progress = "repeated_without_progress"
     dead_end_revisit = "dead_end_revisit"
     label_not_target = "label_not_target"
+    # Fix round 1, M8: a code rule of plan_step, not the verifier's: task_done right after a
+    # not_done step, on a screen that did not change.
+    done_without_progress = "done_without_progress"
+    # ANS, a code rule of plan_step: a task_done says a number, outside its quotes of screen
+    # text, that the person did not say (verifier.states_unquoted_number).
+    unquoted_number = "unquoted_number"
 
 
 # Guard A (Proposal 3) reads the text the user would hear outside the quoted ⟦labels⟧ (see
@@ -256,6 +329,72 @@ def unmatched_labels(
     return list(unmatched.values())
 
 
+def _answer_element(decision: PlannerDecision, snapshot: ScreenSnapshot) -> UiElement | None:
+    """The element a task_done points at as the answer on this screen (ANS), if it is there."""
+    if decision.status != "task_done" or not decision.element_id:
+        return None
+    return snapshot.element(decision.element_id)
+
+
+def _part_of(quote: str, label: str) -> bool:
+    """True if `quote` is all of `label`, or one or more consecutive whole segments of it,
+    compared as labels are (review LANG, I-2). Segments end at . ! ? । ॥ ; : , · | and line
+    breaks, so "27 °C" and "Scattered clouds" may be quoted from "Currently: 27 °C. Scattered
+    clouds." but no fragment of a sentence is: "rain expected today" never drops the "No" of
+    "No rain expected today", in any word order. A stop between two digits ("6:00", "24.5",
+    "1,000") ends no segment, so no part of a number is quoted as a number.
+    """
+    key = _label_key(quote)
+    if not key:
+        return False
+    if key == _label_key(label):
+        return True
+    text = unicodedata.normalize("NFC", label)
+    ends = [0, *_segment_ends(text), len(text)]
+    for i, first in enumerate(ends):
+        for last in ends[i + 1 :]:
+            span = text[first:last]
+            if key in (_label_key(span), _label_key(span.rstrip().rstrip(_SEGMENT_STOPS))):
+                return True
+    return False
+
+
+_SEGMENT_STOPS = ".!?।॥;:,·|"
+
+
+def _segment_ends(text: str) -> list[int]:
+    """The positions just after each segment stop of `text`: a line break, or one of
+    _SEGMENT_STOPS that does not sit between two digits."""
+    ends = []
+    for index, char in enumerate(text):
+        between_digits = 0 < index < len(text) - 1 and (
+            text[index - 1].isdigit() and text[index + 1].isdigit()
+        )
+        if char in "\n\r\u2028\u2029" or (char in _SEGMENT_STOPS and not between_digits):
+            ends.append(index + 1)
+    return ends
+
+
+def unmatched_quotes(
+    decision: PlannerDecision,
+    snapshot: ScreenSnapshot,
+    extra_labels: frozenset[str] = frozenset(),
+) -> list[str]:
+    """unmatched_labels of the decision's instruction, less the quotes a task_done takes from
+    the answer it points at (ANS): all or part of that element's own label (_part_of), so a
+    long answer can be quoted in part, and nothing that is not on the screen passes. An answer
+    quotes this screen only: `extra_labels` (earlier steps' labels) are ignored when a task_done
+    points at an element (review ANS-PAR, I-1 a).
+    """
+    if decision.status == "task_done" and decision.element_id:
+        extra_labels = frozenset()
+    unmatched = unmatched_labels(decision.instruction, snapshot, extra_labels)
+    answer = _answer_element(decision, snapshot)
+    if answer is None:
+        return unmatched
+    return [quote for quote in unmatched if not _part_of(quote, answer.label)]
+
+
 def _label_key(text: str) -> str:
     """`text` as the phone's Labels.matches compares it: NFC, whitespace runs collapsed as
     str.split() does (U+0085 included), trimmed, cut to MAX_LABEL_CODE_POINTS code points, then
@@ -298,24 +437,32 @@ def check_decision(
     """Return every failed guard, in GuardFailure declaration order.
 
     `extra_labels` may be quoted although they are not on the screen (a recap's earlier labels).
+    A task_done that names an element points at the answer on this screen (ANS): the element
+    must be there, its label may not name a secret, the instruction must quote all or part of
+    it (answer_not_quoted), and it may quote nothing from earlier steps (unmatched_quotes).
     """
     instruction = decision.instruction
+    pointing = decision.status == "task_done" and bool(decision.element_id)
     no_target = (
-        decision.status in ("task_done", "need_user", "cannot_see") and decision.action == "none"
+        decision.status in ("task_done", "need_user", "cannot_see")
+        and decision.action == "none"
+        and not pointing
     )
+    answer = _answer_element(decision, snapshot)
     failed = {
         GuardFailure.unknown_element: (
             not no_target and snapshot.element(decision.element_id) is None
         ),
         GuardFailure.target_not_tappable: _untappable_target(decision, snapshot),
-        GuardFailure.label_not_on_screen: bool(
-            unmatched_labels(instruction, snapshot, extra_labels)
-        ),
+        GuardFailure.label_not_on_screen: bool(unmatched_quotes(decision, snapshot, extra_labels)),
         GuardFailure.too_long: word_count(instruction) > MAX_INSTRUCTION_WORDS,
-        GuardFailure.sensitive_request: mentions_secret(instruction),
+        GuardFailure.sensitive_request: mentions_secret(instruction)
+        or (answer is not None and mentions_secret_anywhere(answer.label)),
         GuardFailure.empty_instruction: word_count(instruction) == 0,
         GuardFailure.done_when_already_true: done_when_already_true(decision, snapshot),
         **_speech_failures(instruction),
+        GuardFailure.answer_not_quoted: answer is not None
+        and not any(_part_of(quote, answer.label) for quote in extract_labels(instruction)),
     }
     return [failure for failure, is_failed in failed.items() if is_failed]
 
@@ -394,23 +541,33 @@ def _closing_brace(text: str, start: int) -> int:
     return -1
 
 
-def _top_level_objects(raw: str) -> list[tuple[int, int, object]]:
-    """Each JSON object at the top level of `raw`, as (start, end, value), in order.
+_DECISION_KEY_TEXT = re.compile(
+    rf"""["']?\b(?:{"|".join(field for field in _REPLY_FIELDS if "." not in field)})\b["']?\s*:"""
+)
+"""A decision key written as a key, quoted or not: what makes a broken "{...}" a decision.
+Any of the reply's keys, so a broken partial correction counts too (review B5 M6)."""
+
+
+def _top_level_spans(raw: str) -> list[tuple[int, int, object, bool]]:
+    """Each "{...}" at the top level of `raw`, as (start, end, value, decoded), in order.
 
     A "{" that starts no JSON object is skipped to its closing brace, so an object nested in
-    it is never found; if it never closes (a cut-off reply), nothing after it counts.
+    it is never found; it is kept with decoded False (value None). If it never closes (a
+    cut-off reply), it runs to the end and nothing after it counts.
     """
-    found: list[tuple[int, int, object]] = []
+    found: list[tuple[int, int, object, bool]] = []
     index = raw.find("{")
     while index >= 0:
         try:
             value, end = _DECODER.raw_decode(raw, index)
         except (ValueError, RecursionError):
-            end = _closing_brace(raw, index) + 1
-            if end == 0:
+            close = _closing_brace(raw, index)
+            found.append((index, len(raw) if close < 0 else close + 1, None, False))
+            if close < 0:
                 break
+            end = close + 1
         else:
-            found.append((index, end, value))
+            found.append((index, end, value, True))
         index = raw.find("{", end)
     return found
 
@@ -418,10 +575,12 @@ def _top_level_objects(raw: str) -> list[tuple[int, int, object]]:
 def extract_json_object(raw: str) -> str:
     """The one decision in a reply that may wrap it in prose or a code fence.
 
-    Every top-level JSON object is read. If exactly one has a decision key, that object is
-    returned (parse_decision then checks it). If two or more do, `raw` is returned unchanged,
-    which never parses: a draft followed by a correction, or two decisions in an array, gives
-    no step, so the call is retried (review, 29 Dec). If none does, the outermost "{...}" as it
+    Every top-level "{...}" is read. If exactly one is a JSON object with a decision key,
+    and no broken "{...}" after it writes a decision key (any of the reply's keys, quoted or
+    not), that object is returned (parse_decision then checks it). If two or more are, or a
+    broken one follows (a correction with a trailing comma, single quotes or cut off), `raw`
+    is returned unchanged, which never parses: a draft followed by a correction gives no
+    step, so the call is retried (review, 29 Dec). If none is, the outermost "{...}" as it
     stands; `raw` unchanged if there is no "{" before a "}". A reasoning reply has no
     response_format to keep it bare (29 Dec).
     """
@@ -429,14 +588,20 @@ def extract_json_object(raw: str) -> str:
     end = raw.rfind("}")
     if start < 0 or end < start:
         return raw
+    spans = _top_level_spans(raw)
     decisions = [
-        raw[first:last]
-        for first, last, value in _top_level_objects(raw)
-        if isinstance(value, dict) and _DECISION_KEYS & value.keys()
+        (first, last)
+        for first, last, value, decoded in spans
+        if decoded and isinstance(value, dict) and _DECISION_KEYS & value.keys()
     ]
-    if len(decisions) == 1:
-        return decisions[0]
-    return raw if decisions else raw[start : end + 1]
+    if not decisions:
+        return raw[start : end + 1]
+    first, last = decisions[0]
+    corrected = any(
+        not decoded and begin > first and _DECISION_KEY_TEXT.search(raw[begin:stop])
+        for begin, stop, _, decoded in spans
+    )
+    return raw[first:last] if len(decisions) == 1 and not corrected else raw
 
 
 def _canonical_reply(raw: str) -> str | None:

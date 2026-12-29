@@ -18,4 +18,15 @@ class BubbleStateTest {
         )
         assertEquals(expected, Phase.entries.associateWith { bubbleStateFor(it) })
     }
+
+    /** Item 7: an open sheet waiting for "Tap to speak" records nothing, so the bubble is plain. */
+    @Test
+    fun listeningWithoutARecordingIsPlain() {
+        assertEquals(BubbleState.IDLE, bubbleStateFor(Phase.LISTENING, recording = false))
+        assertEquals(BubbleState.LISTENING, bubbleStateFor(Phase.LISTENING, recording = true))
+        // Only the listening label depends on it.
+        for (phase in Phase.entries - Phase.LISTENING) {
+            assertEquals(bubbleStateFor(phase), bubbleStateFor(phase, recording = false), phase.name)
+        }
+    }
 }

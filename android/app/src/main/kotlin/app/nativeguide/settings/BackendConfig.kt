@@ -29,6 +29,22 @@ object BackendUrl {
         if (uri.port == -1) !uri.rawAuthority.endsWith(":") else uri.port in 1..65535
 }
 
+/**
+ * T2: the plain-http hosts a debug build may use, exactly those the debug network security config lets
+ * through (the emulator's host, and this phone itself as with `adb reverse`).
+ */
+internal val DEBUG_CLEARTEXT_HOSTS = setOf("10.0.2.2", "localhost", "127.0.0.1")
+
+/**
+ * T2: a backend address for a dev-settings build, or null. https anywhere; plain http only in a [debug]
+ * build and only to [DEBUG_CLEARTEXT_HOSTS]. Never used for the person's build, which is https only.
+ */
+internal fun devBackendUrl(raw: String?, debug: Boolean): String? {
+    val url = BackendUrl.validate(raw.orEmpty(), allowCleartext = debug) ?: return null
+    val uri = URI(url)
+    return url.takeIf { uri.scheme == "https" || uri.host in DEBUG_CLEARTEXT_HOSTS }
+}
+
 object DemoToken {
     const val MIN_LENGTH = 16
 

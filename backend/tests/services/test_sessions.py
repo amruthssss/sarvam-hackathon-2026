@@ -257,7 +257,9 @@ def test_dropping_the_goal_or_closing_forgets_the_last_given_step(store: Session
 # --- B4: visits of this task ----------------------------------------------------
 
 
-def _visit(label: str, action: str = "tap") -> Visit:
+def _visit(label: str, action: str = "tap", result: str | None = "done") -> Visit:
+    """A visit whose step the phone checked (done by default) and after which the screen was
+    another one."""
     return Visit(
         screen_key="k",
         title="Settings",
@@ -265,6 +267,8 @@ def _visit(label: str, action: str = "tap") -> Visit:
         label=label,
         action=action,
         done_when=DoneWhen(kind=DoneWhenKind.screen_changed, value=""),
+        result=result,
+        left_screen=True,
     )
 
 
@@ -290,6 +294,19 @@ def test_a_go_back_step_marks_the_visit_that_led_here() -> None:
         ("Sound", True),
         ("Navigate up", False),
     ]
+    assert session.visits[1].goal_not_there
+
+
+def test_a_go_back_after_a_step_that_was_not_done_marks_nothing() -> None:
+    # Fix round 1, C1: the person tapped something else; the step they were given is still right.
+    session = Session(id="s", language=Language.EN, last_seen=0)
+    session.give_step("s1", "Tap Display.", ["Display"], visit=_visit("Display", result="not_done"))
+
+    session.give_step("s2", "Tap Navigate up.", ["Navigate up"], visit=_visit("Up", "go_back"))
+
+    assert [(v.label, v.dead_end) for v in session.visits] == [("Display", False), ("Up", False)]
+    assert session.last_given is not None and session.last_given.marked is None
+    assert not session.visits[1].goal_not_there
 
 
 def test_taking_back_a_go_back_step_undoes_its_visit_and_its_mark() -> None:

@@ -30,7 +30,6 @@ from nativeguide.api.installs import (
     StatusCounts,
 )
 from nativeguide.config import KeyMode, Settings, load_settings
-from nativeguide.services.language import clear_phrase_cache
 
 TOKEN = "test-token-0123456789"
 ADMIN = "admin-token-not-real-0123456789"
@@ -68,9 +67,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.delenv(name, raising=False)
     logger = logging.getLogger("nativeguide")
     level = logger.level
-    clear_phrase_cache()
     yield
-    clear_phrase_cache()
     logger.setLevel(level)
 
 
@@ -446,6 +443,32 @@ async def test_status_counts_only() -> None:
     }
     session_id = turn[0].json()["session_id"]
     for private in (me, other, session_id, CANNED_DEMO_GOAL, "Display", "t1", "s1"):
+        assert private not in response.text
+
+
+async def test_text_turn_counts_in_transcriptions_today() -> None:
+    """A typed turn (POST /v1/text-turn) stands in for a transcription on the status page."""
+    app = create_app(settings(admin_token=ADMIN))
+    me = new_id()
+    typed = "Make the words larger please"
+    async with running(app) as client:
+        session = await new_session(client, me)
+        session_id = session.json()["session_id"]
+        body = {
+            "session_id": session_id,
+            "transcription_id": "t1",
+            "language": "en-IN",
+            "text": typed,
+        }
+        turn = await client.post("/v1/text-turn", json=body, headers=install(me))
+        response = await client.get("/v1/admin/status", headers={"X-Admin-Token": ADMIN})
+
+    assert turn.status_code == 200
+    counts = response.json()
+    assert counts["transcriptions_today"] == 1
+    assert counts["steps_today"] == 0
+    assert counts["installs_today"] == 1
+    for private in (me, session_id, typed):
         assert private not in response.text
 
 

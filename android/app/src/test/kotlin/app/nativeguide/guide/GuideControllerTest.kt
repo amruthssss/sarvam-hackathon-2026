@@ -1,28 +1,38 @@
 package app.nativeguide.guide
 
 import app.nativeguide.audio.StartResult
+import app.nativeguide.core.contract.Bounds
 import app.nativeguide.core.contract.CancelTranscriptionRequest
 import app.nativeguide.core.contract.ConfirmedGoal
+import app.nativeguide.core.contract.ContractJson
+import app.nativeguide.core.contract.Delivery
 import app.nativeguide.core.contract.DoneWhen
 import app.nativeguide.core.contract.DoneWhenKind
 import app.nativeguide.core.contract.Language
 import app.nativeguide.core.contract.LastStep
+import app.nativeguide.core.contract.StepAction
 import app.nativeguide.core.contract.StepResponse
 import app.nativeguide.core.contract.StepResult
 import app.nativeguide.core.contract.StepStatus
 import app.nativeguide.core.contract.TranscribeRequest
+import app.nativeguide.core.contract.TranscribeResponse
 import app.nativeguide.core.contract.TranscribeStatus
 import app.nativeguide.core.screen.BlockKind
 import app.nativeguide.core.screen.Blocked
 import app.nativeguide.core.screen.ScreenObservation
+import app.nativeguide.core.screen.ScreenRead
 import app.nativeguide.core.session.Phase
 import app.nativeguide.core.session.SessionMachine
 import app.nativeguide.core.verify.VerificationPolicy
+import app.nativeguide.net.ApiError
 import app.nativeguide.net.ApiResult
+import app.nativeguide.overlay.ApiErrorText
 import app.nativeguide.overlay.BubbleState
 import app.nativeguide.overlay.ConfirmationText
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -47,6 +57,9 @@ class GuideControllerTest {
         val overlay = FakeOverlay()
         val active = mutableListOf<Boolean>()
 
+        /** P-AN: whether the person has agreed to the privacy notice. */
+        var consented = true
+
         /** Player and recorder calls, in the order they were made. */
         val order = mutableListOf<String>().also { o ->
             recorder.order = o
@@ -69,6 +82,7 @@ class GuideControllerTest {
             newTranscriptionId = { "t-${++transcriptionNumber}" },
             ownPackage = OWN,
             onActiveChanged = { active += it },
+            consented = { consented },
         )
 
         val labels get() = ConfirmationText.forLanguage(language)
@@ -107,6 +121,35 @@ class GuideControllerTest {
             scheduler.advance(GuideController.SETTLE_QUIET_MS)
             background.flush()
         }
+    }
+
+    // ---- P-AN: nothing before the privacy notice is agreed --------------------------------------
+
+    /** Without consent a tap says one fixed line, in the session language, and nothing is read, heard or sent. */
+    @Test
+    fun withoutConsentATapOnlyAsksToAgreeFirst() {
+        val rig = Rig(Language.TA)
+        rig.consented = false
+        rig.tap()
+        rig.tap()
+        rig.controller.onScreenEvent(SETTINGS)
+        rig.scheduler.advance(60_000)
+        rig.background.flush()
+        assertEquals(
+            List(2) { app.nativeguide.privacy.ConsentText.forLanguage(Language.TA).bubbleLine },
+            rig.overlay.voiceMessages,
+        )
+        assertEquals(0, rig.recorder.starts)
+        assertEquals(0, rig.screen.reads)
+        assertEquals(0, rig.screen.probes)
+        assertTrue(rig.api.createdFor.isEmpty())
+        assertTrue(rig.active.isEmpty())
+        assertEquals(Phase.IDLE, rig.controller.phase)
+
+        rig.consented = true // agreed in the app: the next tap starts as usual
+        rig.tap()
+        assertEquals(1, rig.recorder.starts)
+        assertEquals(Phase.LISTENING, rig.controller.phase)
     }
 
     // ---- 1-11: stage 1 and the confirmation --------------------------------------------------
@@ -613,7 +656,7 @@ class GuideControllerTest {
         assertTrue(rig.api.cancels.isEmpty())
         assertArrayEquals(clip, rig.player.plays.single())
         assertEquals(0, rig.player.stops)
-        assertEquals(listOf(true, false), rig.active)
+        assertEquals(listOf(true), rig.active) // the screen is watched while the final line shows
     }
 
     @Test
@@ -631,6 +674,51 @@ class GuideControllerTest {
         assertEquals(listOf(CancelTranscriptionRequest("s1", "t-1")), rig.api.cancels)
         assertEquals(rig.labels.connectionProblem, rig.overlay.voiceMessages.last())
         assertEquals(2, rig.api.steps.size)
+    }
+
+    /**
+     * Item 5: after the cannot_see retries run out the person hears "wait a moment and tap me again".
+     * That tap sends the step again with the held goal and a fresh screen: no sheet, no recording.
+     */
+    @Test
+    fun aTapAfterCannotSeeRunsOutSendsTheStepAgain() {
+        val rig = Rig()
+        val goal = ConfirmedGoal("t-1", "open settings")
+        rig.toConfirmation(wav)
+        repeat(SessionMachine.MAX_CANNOT_SEE_RETRIES) {
+            rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, StepStatus.CANNOT_SEE, "Wait", bounds = null)) }
+        }
+        rig.api.stepResults.addLast {
+            ApiResult.Ok(response(it.stepId, StepStatus.CANNOT_SEE, "Tap me again", bounds = null, audio = clipB64))
+        }
+        rig.confirm()
+        rig.background.flush()
+        repeat(SessionMachine.MAX_CANNOT_SEE_RETRIES) {
+            rig.scheduler.advance(SessionMachine.CANNOT_SEE_RETRY_DELAY_MS)
+            rig.background.flush()
+        }
+        assertEquals(Phase.NEED_USER, rig.controller.phase)
+        val sent = rig.api.steps.size
+        assertEquals(SessionMachine.MAX_CANNOT_SEE_RETRIES + 1, sent)
+        assertEquals(1, rig.recorder.starts)
+
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId)) }
+        rig.screen.next = SCREEN_B
+        rig.order.clear()
+        rig.tap()
+        rig.background.flush()
+        assertEquals(listOf("player.stop"), rig.order) // the "tap me again" line stops; nothing records
+        assertEquals(1, rig.recorder.starts)
+        assertEquals(0, rig.sheet.opens)
+        assertEquals(sent + 1, rig.api.steps.size)
+        val again = rig.api.steps.last()
+        assertEquals(goal, again.confirmedGoal)
+        assertEquals("s1", again.sessionId)
+        assertEquals(SCREEN_B.snapshot, again.screen)
+        assertEquals(1, rig.api.createdFor.size)
+        assertEquals(1, rig.api.transcribes.size)
+        assertEquals(1, rig.overlay.confirmations.size)
+        assertEquals(Phase.WAITING, rig.controller.phase)
     }
 
     @Test
@@ -728,6 +816,8 @@ class GuideControllerTest {
 
         rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "All done.", bounds = null) }
         assertEquals(Phase.DONE, rig.controller.phase)
+        // The finished task's caption is watched only while it shows (owner rule; FINAL_READ_MS).
+        rig.scheduler.advance(GuideController.FINAL_READ_MS)
         val readsBefore = rig.screen.reads
         rig.controller.onScreenEvent(SETTINGS)
         rig.scheduler.advance(60_000)
@@ -756,7 +846,7 @@ class GuideControllerTest {
         assertEquals(Phase.DONE, rig.controller.phase)
         assertArrayEquals(clip, rig.player.plays.single())
         assertEquals(0, rig.player.stops)
-        assertEquals(listOf(true, false), rig.active)
+        assertEquals(listOf(true), rig.active) // the screen is watched while the final line shows
         rig.scheduler.advance(4_000)
         assertEquals(0, rig.player.stops)
     }
@@ -1337,8 +1427,9 @@ class GuideControllerTest {
         assertEquals(1, rig.player.tones) // the re-plan is silent: no second thinking tone
     }
 
+    /** A3 follow-up: giving up on a stale step says it cannot be seen here, in the session language. */
     @Test
-    fun aSecondStaleTargetShowsTheConnectionProblem() {
+    fun aSecondStaleTargetSaysItCannotSeeIt() {
         val rig = Rig()
         rig.toConfirmation(wav)
         rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, instruction = "Tap Wi-Fi")) }
@@ -1350,9 +1441,104 @@ class GuideControllerTest {
         rig.background.runNext() // request 2's target is gone too
         assertEquals(2, rig.api.steps.size)
         assertEquals(Phase.NEED_USER, rig.controller.phase)
-        assertEquals(1, rig.overlay.count("connectionProblem"))
+        assertEquals(0, rig.overlay.count("connectionProblem"))
+        assertEquals(listOf(rig.labels.cannotSee), rig.overlay.voiceMessages)
         assertTrue(rig.overlay.instructions.isEmpty())
         assertTrue(rig.overlay.highlights.isEmpty())
+
+        val hindi = Rig(Language.HI) // the same outcome, in the session language
+        hindi.toConfirmation(wav)
+        hindi.confirm()
+        hindi.screen.next = SCREEN_B
+        hindi.background.runNext()
+        hindi.screen.next = SCREEN_A
+        hindi.background.runNext()
+        assertEquals(listOf(ConfirmationText.forLanguage(Language.HI).cannotSee), hindi.overlay.voiceMessages)
+    }
+
+    // ---- Action-aware steps (Task A3) -----------------------------------------------------------
+
+    /** The list a scroll step names: the backend sends the list's bounds for a scroll step. */
+    private val list = Bounds(0, 0, 1080, 2000)
+
+    private fun scrollStep(stepId: String, bounds: Bounds = list, elementId: String? = "e1") = StepResponse(
+        status = StepStatus.NEXT_STEP,
+        stepId = stepId,
+        elementId = elementId,
+        bounds = bounds,
+        instruction = "Scroll down",
+        doneWhen = DoneWhen(DoneWhenKind.SCREEN_CHANGED),
+        action = StepAction.SCROLL,
+    )
+
+    @Test
+    fun scrollStepShowsScrollCue() {
+        val rig = Rig()
+        rig.toStep(wav) { scrollStep(it) }
+        assertEquals("Scroll down" to true, rig.overlay.instructions.last())
+        assertEquals(listOf(list), rig.overlay.highlights) // the list, not one row
+        assertEquals(listOf(true), rig.overlay.scrollCues)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+    }
+
+    @Test
+    fun scrollStepVerifiesOnScreenChange() {
+        val rig = Rig()
+        rig.toStep(wav) { scrollStep(it) }
+        rig.settleOn(SCREEN_A) // nothing moved yet
+        assertEquals(1, rig.api.steps.size)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        rig.settleOn(screen(SETTINGS, "Bluetooth", "Display")) // the list moved on
+        assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
+        // The scroll ring goes before the next step (a tap) gets its own, without the cue.
+        assertEquals(listOf(true, false), rig.overlay.scrollCues)
+        val log = rig.overlay.log
+        val rings = log.indices.filter { log[it] == "highlight" }
+        assertTrue((rings[0] + 1 until rings[1]).any { log[it] == "clearHighlight" }, log.toString())
+    }
+
+    /** A3 ruling: an unknown wire value for `action` decodes to null and the step is shown as a tap. */
+    @Test
+    fun unknownActionBehavesAsTap() {
+        val rig = Rig()
+        rig.toStep(wav) { stepId ->
+            ContractJson.decodeFromString(
+                StepResponse.serializer(),
+                """{"status":"next_step","step_id":"$stepId","element_id":"e1","bounds":[10,20,110,120],""" +
+                    """"instruction":"Tap Wi-Fi","done_when":{"kind":"screen_changed"},"action":"swipe"}""",
+            )
+        }
+        assertEquals("Tap Wi-Fi" to true, rig.overlay.instructions.last())
+        assertEquals(listOf(TARGET), rig.overlay.highlights)
+        assertEquals(listOf(false), rig.overlay.scrollCues)
+        rig.settleOn(SCREEN_B)
+        assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
+    }
+
+    /**
+     * A3 stale evidence: when the step arrives, nothing on the fresh read lies at its bounds. It is
+     * never shown, spoken or highlighted; it is re-planned through the unshown-step path (a new
+     * step id, no `last_step`, no confirmed goal), which the backend takes back.
+     */
+    @Test
+    fun staleTargetIsNotHighlighted() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast {
+            ApiResult.Ok(scrollStep(it.stepId, bounds = Bounds(0, 1500, 1080, 2400), elementId = null).copy(audioMp3B64 = clipB64, delivery = Delivery.SPOKEN))
+        }
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, instruction = "Tap Wi-Fi")) }
+        rig.confirm()
+        rig.background.flush()
+        assertEquals(2, rig.api.steps.size)
+        val replan = rig.api.steps[1]
+        assertEquals("step-2", replan.stepId)
+        assertNull(replan.lastStep)
+        assertNull(replan.confirmedGoal)
+        assertTrue(rig.overlay.instructions.none { it.first == "Scroll down" }) // never shown
+        assertTrue(rig.player.plays.isEmpty()) // nor spoken
+        assertEquals(listOf(TARGET), rig.overlay.highlights) // only the accepted step's spotlight
+        assertEquals("Tap Wi-Fi" to true, rig.overlay.instructions.last())
     }
 
     @Test
@@ -1644,14 +1830,16 @@ class GuideControllerTest {
     // ---- Additions: no configuration, player stopped at every session end -----------------
 
     @Test
-    fun noConfigurationEndsTheTurnWithoutARequest() {
+    fun noServerMessageWhenNothingConfigured() {
+        // T2: no usable server URL at all ends the turn without a request, in plain words, with no address.
         val rig = Rig()
         rig.configured = false
         rig.record(wav)
         rig.background.flush()
         assertTrue(rig.api.createdFor.isEmpty())
         assertTrue(rig.api.transcribes.isEmpty())
-        assertEquals(listOf(rig.labels.connectionProblem), rig.overlay.voiceMessages)
+        assertEquals("This app has no server set up yet.", rig.labels.noServer)
+        assertEquals(listOf(rig.labels.noServer), rig.overlay.voiceMessages)
         assertEquals(Phase.IDLE, rig.controller.phase)
     }
 
@@ -1689,6 +1877,8 @@ class GuideControllerTest {
         assertEquals(0, ended.player.stops)
         ended.player.onEnded.single().invoke()
         assertEquals(1, ended.player.stops)
+        assertEquals(1, ended.scheduler.pendingCount) // the read time before the final caption goes
+        ended.scheduler.advance(GuideController.FINAL_READ_MS)
         assertEquals(0, ended.scheduler.pendingCount)
 
         val hung = Rig()
@@ -1741,6 +1931,296 @@ class GuideControllerTest {
         assertEquals(1, message.overlay.count("clearInstruction"))
     }
 
+    // ---- ANS and the owner's rule: a finished task goes back to rest ------------------------
+
+    private fun FakeOverlay.lastCaptionCall() = log.last { it == "instruction" || it == "clearInstruction" }
+
+    private fun FakeOverlay.lastRingCall() = log.last { it == "highlight" || it == "clearHighlight" }
+
+    /** ANS: a task_done naming its answer's element rings it, and the ring stays while the person reads. */
+    @Test
+    fun theAnswerIsHighlightedUntilItsReadTimeEnds() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") } // text-only: read from now
+        assertEquals(Phase.DONE, rig.controller.phase)
+        assertEquals(SCREEN_A.snapshot.elements.first().bounds, rig.overlay.highlights.single()) // m-3: the element's own bounds
+        assertEquals("highlight", rig.overlay.lastRingCall())
+        assertEquals("instruction", rig.overlay.lastCaptionCall())
+        assertEquals(BubbleState.IDLE, rig.overlay.bubbles.last()) // at rest at once
+        assertEquals(listOf(true), rig.active) // the screen is watched only to see it move on
+
+        rig.scheduler.advance(GuideController.ANSWER_READ_MS - 1)
+        assertEquals("highlight", rig.overlay.lastRingCall())
+        rig.scheduler.advance(1)
+        assertEquals("clearHighlight", rig.overlay.lastRingCall())
+        assertEquals("clearInstruction", rig.overlay.lastCaptionCall())
+        assertEquals(listOf(true, false), rig.active)
+        assertEquals(0, rig.scheduler.pendingCount)
+    }
+
+    /** A spoken final is read from the end of its clip; a task_done without an answer gets the short read time. */
+    @Test
+    fun theReadTimeStartsWhenTheFinalLineHasBeenSaid() {
+        val spoken = Rig()
+        spoken.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.", audio = clipB64) }
+        spoken.scheduler.advance(4_000) // the clip still plays: its watchdog is at 5 s
+        assertEquals("highlight", spoken.overlay.lastRingCall())
+        spoken.player.onEnded.single().invoke()
+        spoken.scheduler.advance(GuideController.ANSWER_READ_MS - 1)
+        assertEquals("highlight", spoken.overlay.lastRingCall())
+        spoken.scheduler.advance(1)
+        assertEquals("clearHighlight", spoken.overlay.lastRingCall())
+
+        for (status in listOf(StepStatus.TASK_DONE, StepStatus.REFUSED)) {
+            val plain = Rig()
+            plain.toStep(wav) { response(it, status, "All done.", bounds = null, audio = clipB64) }
+            assertTrue(plain.overlay.highlights.isEmpty(), "$status")
+            plain.player.onEnded.single().invoke()
+            plain.scheduler.advance(GuideController.FINAL_READ_MS - 1)
+            assertEquals("instruction", plain.overlay.lastCaptionCall(), "$status")
+            plain.scheduler.advance(1)
+            assertEquals("clearInstruction", plain.overlay.lastCaptionCall(), "$status")
+            assertEquals(listOf(true, false), plain.active, "$status")
+        }
+    }
+
+    /** It goes at once when the screen moves on to another screen or app; a change in place keeps it. */
+    @Test
+    fun theFinalGoesAtOnceWhenTheScreenMovesOn() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") }
+        rig.controller.onScreenEvent(OWN) // NativeGuide's own window changing is not the screen moving on
+        rig.settleOn(SCREEN_A) // the same screen
+        assertEquals("highlight", rig.overlay.lastRingCall())
+        rig.settleOn(SCREEN_B)
+        assertEquals("clearHighlight", rig.overlay.lastRingCall())
+        assertEquals("clearInstruction", rig.overlay.lastCaptionCall())
+        assertEquals(listOf(true, false), rig.active)
+        assertEquals(1, rig.api.steps.size) // nothing is sent
+
+        val otherApp = Rig() // a task_done without an answer: its caption alone
+        otherApp.toStep(wav) { response(it, StepStatus.TASK_DONE, "All done.", bounds = null) }
+        otherApp.settleOn(SCREEN_A)
+        assertEquals("instruction", otherApp.overlay.lastCaptionCall())
+        otherApp.settleOn(screen("com.android.chrome", "Search"))
+        assertEquals("clearInstruction", otherApp.overlay.lastCaptionCall())
+
+        val panel = Rig() // a protected window: the ring must never point into it
+        panel.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") }
+        panel.settleOn(Blocked(BlockKind.SYSTEM_UI))
+        assertEquals("clearHighlight", panel.overlay.lastRingCall())
+    }
+
+    /** [read] scrolled: every label still there, each 400 px lower. */
+    private fun scrolledDown(read: ScreenRead) = read.copy(
+        snapshot = read.snapshot.copy(
+            elements = read.snapshot.elements.map {
+                it.copy(bounds = Bounds(it.bounds.left, it.bounds.top + 400, it.bounds.right, it.bounds.bottom + 400))
+            },
+        ),
+    )
+
+    /**
+     * The answer's ring goes once its element moves, also on the same screen (a scroll): it would point
+     * elsewhere. m-1: the caption that quotes the answer stays, now on the short read time.
+     */
+    @Test
+    fun theAnswersRingGoesWhenItsElementMoves() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") } // text-only: 15 s from now
+        rig.scheduler.advance(2_000)
+        rig.settleOn(scrolledDown(SCREEN_A))
+        assertEquals("clearHighlight", rig.overlay.lastRingCall())
+        assertEquals("instruction", rig.overlay.lastCaptionCall())
+        rig.scheduler.advance(GuideController.FINAL_READ_MS - 1)
+        assertEquals("instruction", rig.overlay.lastCaptionCall())
+        rig.scheduler.advance(1)
+        assertEquals("clearInstruction", rig.overlay.lastCaptionCall())
+        assertEquals(listOf(true, false), rig.active)
+        assertEquals(1, rig.api.steps.size)
+        assertEquals(0, rig.scheduler.pendingCount)
+
+        val spoken = Rig() // moved while the line is still said: the short read time starts at its end
+        spoken.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.", audio = clipB64) }
+        spoken.settleOn(scrolledDown(SCREEN_A))
+        assertEquals("clearHighlight", spoken.overlay.lastRingCall())
+        spoken.player.onEnded.single().invoke()
+        spoken.scheduler.advance(GuideController.FINAL_READ_MS - 1)
+        assertEquals("instruction", spoken.overlay.lastCaptionCall())
+        spoken.scheduler.advance(1)
+        assertEquals("clearInstruction", spoken.overlay.lastCaptionCall())
+    }
+
+    /** I-1: another app, or a protected window, is told apart before any read: nothing of it is read. */
+    @Test
+    fun anotherAppClearsTheFinalWithoutReadingIt() {
+        for (shown in listOf<ScreenObservation>(screen("com.whatsapp", "Chats"), Blocked(BlockKind.SYSTEM_UI))) {
+            val rig = Rig()
+            rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") }
+            val reads = rig.screen.reads
+            rig.settleOn(shown)
+            assertEquals("clearHighlight", rig.overlay.lastRingCall(), "$shown")
+            assertEquals("clearInstruction", rig.overlay.lastCaptionCall(), "$shown")
+            assertEquals(reads, rig.screen.reads, "$shown: probed, never read")
+            assertEquals(1, rig.screen.probes, "$shown")
+            assertEquals(listOf(true, false), rig.active, "$shown")
+        }
+        val sameApp = Rig() // the same app still needs the read: an in-page change, or the answer's element
+        sameApp.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") }
+        val reads = sameApp.screen.reads
+        sameApp.settleOn(SCREEN_A)
+        assertEquals(reads + 1, sameApp.screen.reads)
+        assertEquals("highlight", sameApp.overlay.lastRingCall())
+    }
+
+    /** I-1: with no read when the final arrived, the sent screen's app is the reference; with neither, nothing is watched. */
+    @Test
+    fun aFinalWithoutItsOwnReadStillGoesOnAnotherApp() {
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, StepStatus.TASK_DONE, "All done.", bounds = null)) }
+        rig.confirm()
+        rig.screen.next = Blocked(BlockKind.SYSTEM_UI) // the shade is open when the final arrives
+        rig.background.flush()
+        assertEquals(Phase.DONE, rig.controller.phase)
+        rig.settleOn(SCREEN_B) // the sent screen's app: kept, there is nothing to compare
+        assertEquals("instruction", rig.overlay.lastCaptionCall())
+        val reads = rig.screen.reads
+        rig.settleOn(screen("com.whatsapp", "Chats"))
+        assertEquals("clearInstruction", rig.overlay.lastCaptionCall())
+        assertEquals(reads, rig.screen.reads)
+        assertEquals(listOf(true, false), rig.active)
+
+        val unknown = Rig()
+        unknown.screen.next = screen("", "Wi-Fi") // no app name at all
+        unknown.toConfirmation(wav)
+        unknown.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, StepStatus.TASK_DONE, "All done.", bounds = null)) }
+        unknown.confirm()
+        unknown.screen.next = Blocked(BlockKind.SYSTEM_UI)
+        unknown.background.flush()
+        assertEquals(Phase.DONE, unknown.controller.phase)
+        assertEquals(listOf(true, false), unknown.active) // events stop at once
+        unknown.settleOn(screen("com.whatsapp", "Chats"))
+        assertEquals(0, unknown.screen.probes)
+        assertEquals("instruction", unknown.overlay.lastCaptionCall())
+        unknown.scheduler.advance(GuideController.FINAL_READ_MS)
+        assertEquals("clearInstruction", unknown.overlay.lastCaptionCall())
+        assertEquals(listOf(true, false), unknown.active)
+    }
+
+    /** m-2: while events keep coming, the final's watch still looks at least once a second. */
+    @Test
+    fun theFinalWatchLooksAtLeastOnceASecondWhileEventsKeepComing() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") }
+        rig.screen.next = scrolledDown(SCREEN_A)
+        val reads = rig.screen.reads
+        val start = rig.scheduler.now
+        repeat(4) { // an event every 300 ms: the 500 ms quiet never comes
+            rig.controller.onScreenEvent(SETTINGS)
+            rig.scheduler.advance(300)
+        }
+        assertEquals(reads + 1, rig.screen.reads)
+        assertEquals(start + GuideController.FINAL_WATCH_MAX_WAIT_MS, rig.screen.readTimes.last())
+        assertEquals("clearHighlight", rig.overlay.lastRingCall())
+    }
+
+    /** m-6: the service stopping (or its feedback interrupted) during the read time ends the watch and its timers. */
+    @Test
+    fun theServiceStoppingDuringTheReadTimeEndsTheWatch() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") }
+        rig.controller.onServiceStopping()
+        assertEquals(listOf(true, false), rig.active)
+        assertEquals(0, rig.scheduler.pendingCount)
+        val reads = rig.screen.reads
+        rig.settleOn(SCREEN_B)
+        rig.scheduler.advance(GuideController.ANSWER_READ_MS)
+        assertEquals(0, rig.screen.probes)
+        assertEquals(reads, rig.screen.reads)
+        assertEquals(listOf(true, false), rig.active)
+    }
+
+    /** m-6: a tap while the final line plays, then that clip's late end: nothing of the old final comes back. */
+    @Test
+    fun aLateEndOfTheOldFinalLineAfterATapChangesNothing() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.", audio = clipB64) }
+        val oldEnd = rig.player.onEnded.single()
+        rig.tap()
+        assertEquals(Phase.LISTENING, rig.controller.phase)
+        val drawn = rig.overlay.log.size
+        oldEnd()
+        assertEquals(0, rig.scheduler.pendingCount) // no read time starts
+        rig.scheduler.advance(GuideController.ANSWER_READ_MS)
+        assertEquals(drawn, rig.overlay.log.size) // nothing drawn or cleared later
+        assertEquals(Phase.LISTENING, rig.controller.phase)
+        assertEquals(listOf(true, false), rig.active)
+    }
+
+    /** A tap on the bubble clears it and starts a new request as before, with nothing of the old one. */
+    @Test
+    fun aBubbleTapClearsTheFinalAndStartsANewRequest() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.") }
+        rig.tap()
+        assertEquals("clearHighlight", rig.overlay.lastRingCall())
+        assertEquals("clearInstruction", rig.overlay.lastCaptionCall())
+        assertEquals(Phase.LISTENING, rig.controller.phase)
+        assertEquals(2, rig.recorder.starts)
+        assertEquals(listOf(true, false), rig.active)
+        assertNull(rig.controller.heldGoal.goal)
+        rig.scheduler.advance(GuideController.ANSWER_READ_MS) // no old timer clears anything later
+        assertEquals(1, rig.overlay.count("clearHighlight"))
+
+        rig.tap()
+        rig.recorder.deliver(wav)
+        rig.background.flush()
+        rig.confirm()
+        rig.background.flush()
+        assertEquals(2, rig.api.createdFor.size) // a new session
+        assertEquals("s2", rig.api.steps.last().sessionId)
+        assertEquals(listOf(true, false, true), rig.active)
+        assertNull(rig.api.steps.last().lastStep)
+    }
+
+    /** Stop clears it at once too. */
+    @Test
+    fun stopClearsTheFinalAtOnce() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it, StepStatus.TASK_DONE, "It is 24 degrees.", audio = clipB64) }
+        rig.stop()
+        assertEquals("clearHighlight", rig.overlay.lastRingCall())
+        assertEquals("clearInstruction", rig.overlay.lastCaptionCall())
+        assertEquals(listOf(true, false), rig.active)
+        assertEquals(0, rig.scheduler.pendingCount)
+        assertEquals(Phase.IDLE, rig.controller.phase)
+    }
+
+    /** After a final end nothing more is sent, recorded or re-planned until the person taps the bubble. */
+    @Test
+    fun nothingHappensAfterTheEndUntilTheNextTap() {
+        for (status in listOf(StepStatus.TASK_DONE, StepStatus.REFUSED)) {
+            val rig = Rig()
+            rig.toStep(wav) { response(it, status, "All done.", audio = clipB64) }
+            val steps = rig.api.steps.size
+            rig.player.onEnded.single().invoke()
+            rig.settleOn(SCREEN_A)
+            rig.settleOn(SCREEN_B)
+            rig.scheduler.advance(120_000)
+            rig.controller.onScreenEvent(SETTINGS)
+            rig.scheduler.advance(120_000)
+            rig.background.flush()
+            assertEquals(steps, rig.api.steps.size, "$status")
+            assertEquals(1, rig.api.transcribes.size, "$status")
+            assertEquals(1, rig.recorder.starts, "$status")
+            assertEquals(1, rig.player.plays.size, "$status")
+            assertEquals(Phase.DONE, rig.controller.phase, "$status")
+            assertEquals(BubbleState.IDLE, rig.overlay.bubbles.last(), "$status")
+            assertEquals(0, rig.scheduler.pendingCount, "$status")
+        }
+    }
+
     // ---- Fix round 1: a clip still playing never reaches a new recording -------------------
 
     @Test
@@ -1771,5 +2251,387 @@ class GuideControllerTest {
         assertEquals(listOf("player.stop", "recorder.start"), rig.order)
         assertEquals(Phase.LISTENING, rig.controller.phase)
         assertEquals(0, rig.scheduler.pendingCount)
+    }
+
+    // ---- A5: speak-back, replay, ack and wait audio -------------------------------------------
+
+    private val heardClip = byteArrayOf(1, 1, 1)
+    private val ackClip = byteArrayOf(2, 2, 2)
+    private val waitClip = byteArrayOf(3, 3, 3)
+
+    private fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    private fun FakePlayer.played(): List<List<Byte>> = plays.map { it.toList() }
+
+    /** The next transcription is heard with the v0.3 speech: spoken back, "I'm on it" and "One moment". */
+    private fun Rig.hearsWithAudio(ack: Boolean = true) {
+        api.transcribeResults.addLast {
+            ApiResult.Ok(
+                TranscribeResponse(
+                    TranscribeStatus.HEARD,
+                    it.transcriptionId,
+                    api.transcript,
+                    confirmationAudioMp3B64 = b64(heardClip),
+                    ackText = "On it.",
+                    ackAudioMp3B64 = if (ack) b64(ackClip) else null,
+                    waitAudioMp3B64 = b64(waitClip),
+                ),
+            )
+        }
+    }
+
+    /** From a spoken step that has finished speaking, the screen changes and the next request goes out unanswered. */
+    private fun Rig.slowNextStep() {
+        screen.next = SCREEN_B
+        controller.onScreenEvent(SETTINGS)
+        scheduler.advance(GuideController.SETTLE_QUIET_MS)
+    }
+
+    @Test
+    fun confirmationAudioPlaysWhenCardOpens() {
+        val rig = Rig()
+        rig.hearsWithAudio()
+        rig.toConfirmation(wav)
+        assertEquals(1, rig.overlay.confirmations.size)
+        assertEquals(listOf(heardClip.toList()), rig.player.played())
+        assertNotNull(rig.card().onReplay)
+        // Its end is not a step's: the card stays, and nothing is read or sent.
+        rig.player.onEnded.single().invoke()
+        assertEquals(GateState.AWAITING_CONFIRMATION, rig.controller.gate.state)
+        assertEquals(Phase.THINKING, rig.controller.phase)
+        assertTrue(rig.api.steps.isEmpty())
+        assertEquals(0, rig.screen.reads)
+
+        val silent = Rig() // a v0.2 backend: nothing to play, so no replay button
+        silent.toConfirmation(wav)
+        assertTrue(silent.player.plays.isEmpty())
+        assertNull(silent.card().onReplay)
+    }
+
+    @Test
+    fun replayRepeatsConfirmation() {
+        val rig = Rig()
+        rig.hearsWithAudio()
+        rig.toConfirmation(wav)
+        val replay = checkNotNull(rig.card().onReplay)
+        val firstEnded = rig.player.onEnded.single()
+        replay()
+        assertEquals(listOf(heardClip.toList(), heardClip.toList()), rig.player.played())
+        firstEnded() // the replaced clip's late end changes nothing
+        assertEquals(GateState.AWAITING_CONFIRMATION, rig.controller.gate.state)
+        assertTrue(rig.api.steps.isEmpty())
+        assertEquals(0, rig.screen.reads)
+    }
+
+    @Test
+    fun captionReplayRepeatsTheCurrentStepOnly() {
+        val rig = Rig()
+        rig.toStep(wav) { response(it, audio = clipB64) }
+        val replay = checkNotNull(rig.overlay.instructionReplays.last())
+        rig.player.onEnded.last().invoke()
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        replay()
+        assertEquals(listOf(clip.toList(), clip.toList()), rig.player.played())
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        // The step ends while its replay plays: the replay stops, and the old button does nothing.
+        val stops = rig.player.stops
+        rig.settleOn(SCREEN_B) // the next step is text only
+        assertEquals(stops + 1, rig.player.stops)
+        assertEquals(Phase.WAITING, rig.controller.phase)
+        assertNull(rig.overlay.instructionReplays.last())
+        replay()
+        assertEquals(2, rig.player.plays.size)
+    }
+
+    @Test
+    fun stepAudioPreemptsAck() {
+        val rig = Rig()
+        rig.hearsWithAudio()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, audio = clipB64)) }
+        rig.confirm()
+        assertEquals(ackClip.toList(), rig.player.played().last())
+        assertEquals(1, rig.api.steps.size) // the ack plays while the step is planned
+        val ackEnded = rig.player.onEnded.last()
+        rig.background.flush()
+        assertEquals(clip.toList(), rig.player.played().last())
+        assertEquals(Phase.SPEAKING, rig.controller.phase)
+        ackEnded() // the pre-empted ack's late end changes nothing
+        assertEquals(Phase.SPEAKING, rig.controller.phase)
+        rig.player.onEnded.last().invoke()
+        assertEquals(Phase.WAITING, rig.controller.phase)
+
+        // A text-only step pre-empts it too: the ack stops when the step is shown.
+        val textOnly = Rig()
+        textOnly.hearsWithAudio()
+        textOnly.toConfirmation(wav)
+        textOnly.api.stepResults.addLast { ApiResult.Ok(response(it.stepId)) }
+        textOnly.confirm()
+        val stops = textOnly.player.stops
+        val textOnlyAckEnded = textOnly.player.onEnded.last()
+        textOnly.background.flush()
+        assertEquals(Phase.WAITING, textOnly.controller.phase)
+        assertEquals(stops + 1, textOnly.player.stops)
+        textOnlyAckEnded()
+        assertEquals(Phase.WAITING, textOnly.controller.phase)
+        assertEquals(listOf(heardClip.toList(), ackClip.toList()), textOnly.player.played())
+    }
+
+    @Test
+    fun waitAudioAfterTwoSecondsOnce() {
+        val rig = Rig()
+        rig.hearsWithAudio()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, audio = clipB64)) }
+        rig.confirm()
+        rig.scheduler.advance(3_000) // the ack covers the first step: no "One moment"
+        assertEquals(listOf(heardClip.toList(), ackClip.toList()), rig.player.played())
+        rig.background.flush()
+        rig.player.onEnded.last().invoke()
+        assertEquals(Phase.WAITING, rig.controller.phase)
+
+        rig.slowNextStep()
+        assertEquals(Phase.THINKING, rig.controller.phase)
+        assertEquals(2, rig.api.steps.size)
+        val before = rig.player.plays.size
+        rig.scheduler.advance(1_999)
+        assertEquals(before, rig.player.plays.size)
+        rig.scheduler.advance(1)
+        assertEquals(before + 1, rig.player.plays.size)
+        assertEquals(waitClip.toList(), rig.player.played().last())
+        rig.scheduler.advance(20_000) // once: never repeated while the same wait goes on
+        assertEquals(before + 1, rig.player.plays.size)
+        rig.background.flush() // a text-only step
+        assertEquals(Phase.WAITING, rig.controller.phase)
+
+        rig.settleOn(SCREEN_A) // a fast step, answered at once: no "One moment"
+        rig.scheduler.advance(5_000)
+        assertEquals(before + 1, rig.player.plays.size)
+
+        // Without an ack, "One moment" covers the first step too.
+        val noAck = Rig()
+        noAck.hearsWithAudio(ack = false)
+        noAck.toConfirmation(wav)
+        noAck.confirm()
+        noAck.scheduler.advance(1_999)
+        assertEquals(listOf(heardClip.toList()), noAck.player.played())
+        noAck.scheduler.advance(1)
+        assertEquals(listOf(heardClip.toList(), waitClip.toList()), noAck.player.played())
+    }
+
+    @Test
+    fun audioDroppedWhenCardCloses() {
+        // "Yes": the spoken-back clip stops as the card closes, and its replay does nothing.
+        val confirmed = Rig()
+        confirmed.hearsWithAudio()
+        confirmed.toConfirmation(wav)
+        val replay = checkNotNull(confirmed.card().onReplay)
+        val stops = confirmed.player.stops
+        confirmed.confirm()
+        assertEquals(stops + 1, confirmed.player.stops)
+        replay()
+        assertEquals(listOf(heardClip.toList(), ackClip.toList()), confirmed.player.played())
+
+        // "No", and the confirmation timeout.
+        val rejected = Rig()
+        rejected.hearsWithAudio()
+        rejected.toConfirmation(wav)
+        val rejectedReplay = checkNotNull(rejected.card().onReplay)
+        rejected.card().onReject()
+        rejectedReplay()
+        assertEquals(1, rejected.player.plays.size)
+
+        val timedOut = Rig()
+        timedOut.hearsWithAudio()
+        timedOut.toConfirmation(wav)
+        val timedOutReplay = checkNotNull(timedOut.card().onReplay)
+        timedOut.scheduler.advance(GuideController.CONFIRM_TIMEOUT_MS)
+        timedOutReplay()
+        assertEquals(1, timedOut.player.plays.size)
+
+        // The session's speech goes with the session: "One moment" is held for its later waits, and
+        // Stop drops it from memory.
+        val ended = Rig()
+        ended.hearsWithAudio()
+        ended.toStep(wav) { response(it, audio = clipB64) }
+        assertTrue(ended.controller.holdsSpeech)
+        ended.stop()
+        assertFalse(ended.controller.holdsSpeech)
+        // This part pins only that a new session heard without speech plays no cue.
+        ended.toStep(wav) { response(it, audio = clipB64) } // heard without speech
+        ended.player.onEnded.last().invoke()
+        val plays = ended.player.plays.size
+        ended.slowNextStep()
+        ended.scheduler.advance(5_000)
+        assertEquals(plays, ended.player.plays.size)
+    }
+
+    /** Review minor 3: a step that arrives while "One moment" plays stops it before its own speech starts. */
+    @Test
+    fun aStepArrivingDuringTheWaitCueStopsItFirst() {
+        val rig = Rig()
+        rig.hearsWithAudio(ack = false)
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Ok(response(it.stepId, audio = clipB64)) }
+        rig.confirm()
+        rig.scheduler.advance(GuideController.WAIT_CUE_MS)
+        assertEquals(waitClip.toList(), rig.player.played().last()) // still playing: it has not ended
+        val waitEnded = rig.player.onEnded.last()
+        val mark = rig.player.calls.size
+        rig.background.flush() // the step arrives, with speech
+        val calls = rig.player.calls.drop(mark)
+        assertEquals("play", calls.last())
+        assertEquals(1, calls.count { it == "play" })
+        assertTrue("stop" in calls.dropLast(1), "the wait cue is stopped before the step's speech starts: $calls")
+        assertEquals(clip.toList(), rig.player.played().last())
+        assertEquals(Phase.SPEAKING, rig.controller.phase)
+        waitEnded() // the stopped cue's late end changes nothing
+        assertEquals(Phase.SPEAKING, rig.controller.phase)
+
+        // A text-only step stops it too, though nothing plays after it.
+        val textOnly = Rig()
+        textOnly.hearsWithAudio(ack = false)
+        textOnly.toConfirmation(wav)
+        textOnly.api.stepResults.addLast { ApiResult.Ok(response(it.stepId)) }
+        textOnly.confirm()
+        textOnly.scheduler.advance(GuideController.WAIT_CUE_MS)
+        assertEquals(waitClip.toList(), textOnly.player.played().last())
+        val textMark = textOnly.player.calls.size
+        textOnly.background.flush()
+        assertEquals(listOf("stop"), textOnly.player.calls.drop(textMark))
+        assertEquals(Phase.WAITING, textOnly.controller.phase)
+    }
+
+    /** Review minor 4: both replay buttons are labelled for a screen reader in the session language. */
+    @Test
+    fun replayButtonsAreLabelledInTheSessionLanguage() {
+        val kannada = ConfirmationText.forLanguage(Language.KN).replay
+        val card = Rig(Language.KN)
+        card.hearsWithAudio()
+        card.toConfirmation(wav)
+        assertNotNull(card.card().onReplay)
+        assertEquals(kannada, card.card().labels.replay)
+
+        val step = Rig(Language.KN)
+        step.toStep(wav) { response(it, audio = clipB64) }
+        assertNotNull(step.overlay.instructionReplays.last())
+        assertEquals(kannada, step.overlay.instructionReplayLabels.last())
+    }
+
+    // ---- A6 follow-up: key, credit and rate errors are said plainly, never as a connection problem ----
+
+    @Test
+    fun keyRequiredShowsAddKeyMessage() {
+        val rig = Rig()
+        rig.api.transcribeResults.addLast { ApiResult.Failed(401, ApiError.KEY_REQUIRED) }
+        rig.toConfirmation(wav)
+        assertEquals(Phase.IDLE, rig.controller.phase)
+        assertEquals(listOf(ApiError.KEY_REQUIRED.message), rig.overlay.voiceMessages)
+        assertEquals(0, rig.overlay.count("connectionProblem"))
+        assertTrue(rig.overlay.confirmations.isEmpty())
+    }
+
+    @Test
+    fun createSessionKeyRequiredShowsAddKeyMessage() {
+        val rig = Rig()
+        rig.api.createResults.addLast(ApiResult.Failed(401, ApiError.KEY_REQUIRED))
+        rig.toConfirmation(wav)
+        assertTrue(rig.api.transcribes.isEmpty())
+        assertEquals(Phase.IDLE, rig.controller.phase)
+        assertEquals(listOf(ApiError.KEY_REQUIRED.message), rig.overlay.voiceMessages)
+
+        val hindi = Rig(Language.HI) // in the session language
+        hindi.api.createResults.addLast(ApiResult.Failed(401, ApiError.KEY_REQUIRED))
+        hindi.toConfirmation(wav)
+        assertEquals(listOf(ApiErrorText.forLanguage(Language.HI, ApiError.KEY_REQUIRED)), hindi.overlay.voiceMessages)
+
+        // A session created again for a later step: the same line, not "connection problem".
+        val later = Rig()
+        later.toStep(wav) { response(it, audio = clipB64) }
+        later.player.onEnded.last().invoke()
+        later.api.stepResults.addLast { ApiResult.SessionGone }
+        later.api.createResults.addLast(ApiResult.Failed(401, ApiError.KEY_INVALID))
+        later.settleOn(SCREEN_B)
+        assertEquals(Phase.NEED_USER, later.controller.phase)
+        assertEquals(0, later.overlay.count("connectionProblem"))
+        assertEquals(listOf(ApiError.KEY_INVALID.message), later.overlay.voiceMessages)
+    }
+
+    @Test
+    fun noCreditsShowsCreditsMessage() {
+        // The confirming request carries the goal: the turn ends with the credits line.
+        val rig = Rig()
+        rig.toConfirmation(wav)
+        rig.api.stepResults.addLast { ApiResult.Failed(402, ApiError.NO_CREDITS) }
+        rig.confirm()
+        rig.background.flush()
+        assertEquals(Phase.IDLE, rig.controller.phase)
+        assertEquals(listOf(ApiError.NO_CREDITS.message), rig.overlay.voiceMessages)
+        assertEquals(0, rig.overlay.count("connectionProblem"))
+
+        // A later step (no goal) goes through the machine's failure path: the credits line again.
+        val later = Rig()
+        later.toStep(wav) { response(it, audio = clipB64) }
+        later.player.onEnded.last().invoke()
+        later.api.stepResults.addLast { ApiResult.Failed(402, ApiError.NO_CREDITS) }
+        later.settleOn(SCREEN_B)
+        assertEquals(Phase.NEED_USER, later.controller.phase)
+        assertEquals(0, later.overlay.count("connectionProblem"))
+        assertEquals(listOf(ApiError.NO_CREDITS.message), later.overlay.voiceMessages)
+    }
+
+    @Test
+    fun rateLimitedShowsWaitMessage() {
+        val rig = Rig(Language.KN)
+        rig.api.transcribeResults.addLast { ApiResult.Failed(429, ApiError.RATE_LIMITED) }
+        rig.toConfirmation(wav)
+        assertEquals(listOf(ApiErrorText.forLanguage(Language.KN, ApiError.RATE_LIMITED)), rig.overlay.voiceMessages)
+        assertEquals(0, rig.overlay.count("connectionProblem"))
+
+        val step = Rig(Language.TA) // L-AN: Tamil has its own line too, never the English one
+        step.toConfirmation(wav)
+        step.api.stepResults.addLast { ApiResult.Failed(429, ApiError.RATE_LIMITED) }
+        step.confirm()
+        step.background.flush()
+        assertEquals(listOf(ApiErrorText.forLanguage(Language.TA, ApiError.RATE_LIMITED)), step.overlay.voiceMessages)
+        assertNotEquals(ApiError.RATE_LIMITED.message, step.overlay.voiceMessages.single())
+    }
+
+    @Test
+    fun networkFailureStillSaysConnection() {
+        for (failure in listOf(ApiResult.Failed(null), ApiResult.Failed(500))) {
+            val rig = Rig()
+            rig.api.transcribeResults.addLast { failure }
+            rig.toConfirmation(wav)
+            assertEquals(listOf(rig.labels.connectionProblem), rig.overlay.voiceMessages, "$failure")
+        }
+
+        val created = Rig()
+        created.api.createResults.addLast(ApiResult.Failed(null))
+        created.toConfirmation(wav)
+        assertEquals(listOf(created.labels.connectionProblem), created.overlay.voiceMessages)
+
+        val later = Rig()
+        later.toStep(wav) { response(it, audio = clipB64) }
+        later.player.onEnded.last().invoke()
+        later.api.stepResults.addLast { ApiResult.Failed(null) }
+        later.settleOn(SCREEN_B)
+        assertEquals(1, later.overlay.count("connectionProblem"))
+        assertTrue(later.overlay.voiceMessages.isEmpty())
+
+        // After a credits line, a later failure that names no reason is a connection problem again,
+        // also on the path that reports the failure without a result (a session gone twice).
+        val after = Rig()
+        after.toStep(wav) { response(it, audio = clipB64) }
+        after.player.onEnded.last().invoke()
+        after.api.stepResults.addLast { ApiResult.Failed(402, ApiError.NO_CREDITS) }
+        after.settleOn(SCREEN_B)
+        after.toStep(wav) { response(it, audio = clipB64) }
+        after.player.onEnded.last().invoke()
+        after.api.stepResults.addLast { ApiResult.SessionGone }
+        after.api.stepResults.addLast { ApiResult.SessionGone }
+        after.settleOn(SCREEN_A)
+        assertEquals(1, after.overlay.count("connectionProblem"))
+        assertEquals(listOf(ApiError.NO_CREDITS.message), after.overlay.voiceMessages)
     }
 }

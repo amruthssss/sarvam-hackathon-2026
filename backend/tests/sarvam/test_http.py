@@ -21,7 +21,13 @@ from nativeguide.sarvam.http import (
     key_verdict,
     request_key,
 )
-from nativeguide.sarvam.port import SarvamError, SarvamPort, SarvamTimeout
+from nativeguide.sarvam.port import (
+    SarvamCutOff,
+    SarvamError,
+    SarvamPort,
+    SarvamRateLimited,
+    SarvamTimeout,
+)
 
 KEY = "test-key-not-real"
 BASE = "https://api.sarvam.ai"
@@ -44,7 +50,7 @@ OPERATIONS: list[tuple[str, str, float, Call, dict[str, Any]]] = [
     (
         "chat",
         "/v2/chat/completions",
-        30.0,
+        36.0,  # above the 34 s planner call cap (review ANS-PAR, m-5)
         lambda s: s.chat(MESSAGES, None),
         {"choices": [{"message": {"content": "reply"}}]},
     ),
@@ -371,6 +377,18 @@ async def test_translate_sends_the_source_and_the_other_model(
     }
 
 
+async def test_a_429_after_the_retry_raises_rate_limited(
+    sarvam: SarvamHttp, api: respx.Router
+) -> None:
+    route = api.post("/translate").respond(429)
+
+    with pytest.raises(SarvamRateLimited) as caught:
+        await sarvam.translate("Well done.", Language.TA)
+
+    assert route.call_count == 2
+    assert str(caught.value) == "translate: HTTP 429"
+
+
 @pytest.mark.parametrize("preprocessing", [True, False])
 @pytest.mark.parametrize(
     ("settings", "language", "speaker", "pace"),
@@ -622,13 +640,27 @@ async def test_chat_logs_length_truncation_before_raising(
         }
     )
 
-    with pytest.raises(SarvamError):
+    with pytest.raises(SarvamCutOff):
         await sarvam.chat(MESSAGES, None)
 
     assert usage_lines(caplog) == [
         "sarvam_usage name=chat finish_reason=length prompt_tokens=812 completion_tokens=1024 "
         "reasoning_tokens=none cached_tokens=none"
     ]
+
+
+async def test_a_reply_cut_at_the_token_limit_is_a_failed_call(
+    sarvam: SarvamHttp, api: respx.Router
+) -> None:
+    # Live, 29 Dec: a reasoning call stopped at max_tokens. Whatever it wrote is cut short,
+    # so it is never read as a reply; a parallel call may still win (PAR).
+    api.post("/v2/chat/completions").respond(
+        json={"choices": [{"message": {"content": '{"status": "next'}, "finish_reason": "length"}]}
+    )
+
+    with pytest.raises(SarvamCutOff, match="chat: cut off at the token limit"):
+        await sarvam.chat(MESSAGES, None)
+    assert issubclass(SarvamCutOff, SarvamError)
 
 
 async def test_chat_usage_never_logs_server_text(
@@ -771,3 +803,12 @@ async def test_concurrent_calls_each_send_their_own_request_key(
     assert results == [f"for {key}" for key in keys]
     assert sorted(seen) == keys
     assert request_key.get() is None
+
+
+def test_the_chat_timeout_is_above_the_planner_call_cap() -> None:
+    # Review ANS-PAR, m-5: the service's own per-call asyncio.timeout governs a planner call,
+    # so an 8192-token reply (about 30 s) is judged, not cut by the HTTP client first.
+    from nativeguide.sarvam import http
+    from nativeguide.services.steps import PLANNER_CALL_TIMEOUT_S
+
+    assert http._CHAT_TIMEOUT > PLANNER_CALL_TIMEOUT_S

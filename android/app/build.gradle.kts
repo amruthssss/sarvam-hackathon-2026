@@ -1,8 +1,31 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+// T2: the hosted backend is baked in at build time, so the person's build never shows or asks for it.
+// Each value comes from the environment variable, else android/local.properties (git-ignored), else
+// the default. Never commit a value, and never print one: they reach only the generated BuildConfig.
+//   nativeguide.backendUrl  / NATIVEGUIDE_BACKEND_URL   -> BuildConfig.DEFAULT_BACKEND_URL (default "")
+//   nativeguide.devSettings / NATIVEGUIDE_DEV_SETTINGS  -> BuildConfig.SHOW_DEV_SETTINGS   (default false)
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+
+fun nativeGuideSetting(property: String, environment: String): String? =
+    providers.environmentVariable(environment).orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProperties.getProperty(property)?.trim()?.takeIf { it.isNotEmpty() }
+
+/** A Java string literal: the value is checked at run time (BackendUrl.validate), but must not break the source. */
+fun javaString(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").filter { it >= ' ' } + "\""
+
+val defaultBackendUrl = nativeGuideSetting("nativeguide.backendUrl", "NATIVEGUIDE_BACKEND_URL").orEmpty()
+val showDevSettings = nativeGuideSetting("nativeguide.devSettings", "NATIVEGUIDE_DEV_SETTINGS").equals("true", ignoreCase = true)
 
 android {
     namespace = "app.nativeguide"
@@ -14,6 +37,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "DEFAULT_BACKEND_URL", javaString(defaultBackendUrl))
+        buildConfigField("boolean", "SHOW_DEV_SETTINGS", showDevSettings.toString())
     }
 
     buildTypes {

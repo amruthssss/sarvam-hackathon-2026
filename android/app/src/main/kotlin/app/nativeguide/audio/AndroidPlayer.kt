@@ -8,9 +8,6 @@ import android.media.MediaPlayer
 import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
-import java.io.File
-import java.io.IOException
-import java.util.UUID
 
 /** Speech playback and the thinking tone. Main thread only. */
 interface PlayerPort {
@@ -21,41 +18,38 @@ interface PlayerPort {
 }
 
 /**
- * [PlayerPort] over `MediaPlayer`. Downloaded speech is written only to `cacheDir/tts/` and deleted
- * when the clip completes, fails or is stopped (the controller stops playback when a session ends).
- * Device behaviour is not unit-tested.
+ * [PlayerPort] over `MediaPlayer`. Speech plays from memory through [ByteArrayMediaDataSource] and is
+ * never written to disk; the clip is dropped when it completes, fails or is stopped (the controller
+ * stops playback when a session ends). Device behaviour is not unit-tested.
  */
 class AndroidPlayer(context: Context) : PlayerPort {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
-    private val ttsDir = File(appContext.cacheDir, "tts")
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
     private var player: MediaPlayer? = null
-    private var file: File? = null
+    private var source: ByteArrayMediaDataSource? = null
     private var focus: AudioFocusRequest? = null
 
     init {
-        // Clips left behind by a process that died mid-playback.
-        ttsDir.listFiles()?.forEach { it.delete() }
+        // Speech files older builds left behind.
+        OldClipCleanup.start(appContext)
     }
 
     override fun play(mp3: ByteArray, onEnded: () -> Unit): Int? {
         stop()
-        val clip = File(ttsDir, "${UUID.randomUUID()}.mp3")
-        file = clip
         val mediaPlayer = MediaPlayer()
         player = mediaPlayer
-        return try {
-            ttsDir.mkdirs()
-            clip.writeBytes(mp3)
+        // A failure to start (including the plain RuntimeException a rejected data source throws)
+        // releases the player, closes the data source and ends the clip; nothing propagates.
+        return startOrFail(fail = { failLater(onEnded) }) {
             requestFocus()
             mediaPlayer.setAudioAttributes(attributes)
-            mediaPlayer.setDataSource(clip.absolutePath)
+            mediaPlayer.setDataSource(ByteArrayMediaDataSource(mp3).also { source = it })
             mediaPlayer.setOnCompletionListener { if (player === it) finish(onEnded) }
             mediaPlayer.setOnErrorListener { mp, _, _ ->
                 if (player === mp) finish(onEnded)
@@ -64,14 +58,6 @@ class AndroidPlayer(context: Context) : PlayerPort {
             mediaPlayer.prepare()
             mediaPlayer.start()
             mediaPlayer.duration.takeIf { it > 0 }
-        } catch (e: IOException) {
-            failLater(onEnded)
-        } catch (e: IllegalStateException) {
-            failLater(onEnded)
-        } catch (e: IllegalArgumentException) {
-            failLater(onEnded)
-        } catch (e: SecurityException) {
-            failLater(onEnded)
         }
     }
 
@@ -86,8 +72,9 @@ class AndroidPlayer(context: Context) : PlayerPort {
             }
             mediaPlayer.release()
         }
-        file?.delete()
-        file = null
+        // The player may close its data source on release as well; a second close is harmless.
+        source?.close()
+        source = null
         focus?.let { audioManager.abandonAudioFocusRequest(it) }
         focus = null
     }

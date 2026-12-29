@@ -1,0 +1,248 @@
+{
+ "source": "xml/sound.xml",
+ "capture": "Android 14 (API 34) emulator, stock Settings, 1080x2400, dummy state; opened by intent, no taps; uiautomator dump 29 Dec 2026",
+ "privacy": "reviewed 29 Dec 2026: Settings labels only, no personal data",
+ "scrollable": true,
+ "snapshot": {
+  "package": "com.android.settings",
+  "title": null,
+  "has_focused_password": false,
+  "focused_password_bounds": null,
+  "elements": [
+   {
+    "id": "e1",
+    "role": "text",
+    "label": "Sound & vibration",
+    "state": null,
+    "bounds": [
+     0,
+     0,
+     1080,
+     533
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e2",
+    "role": "button",
+    "label": "Navigate up",
+    "state": null,
+    "bounds": [
+     0,
+     63,
+     147,
+     210
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e3",
+    "role": "text",
+    "label": "Media volume",
+    "state": null,
+    "bounds": [
+     189,
+     575,
+     1038,
+     646
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e4",
+    "role": "text",
+    "label": "Media volume",
+    "state": null,
+    "bounds": [
+     189,
+     646,
+     1038,
+     772
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e5",
+    "role": "text",
+    "label": "Call volume",
+    "state": null,
+    "bounds": [
+     189,
+     814,
+     1038,
+     885
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e6",
+    "role": "text",
+    "label": "Call volume",
+    "state": null,
+    "bounds": [
+     189,
+     885,
+     1038,
+     1011
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e7",
+    "role": "text",
+    "label": "Ring volume",
+    "state": null,
+    "bounds": [
+     189,
+     1053,
+     1038,
+     1124
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e8",
+    "role": "text",
+    "label": "Ring volume",
+    "state": null,
+    "bounds": [
+     189,
+     1124,
+     1038,
+     1250
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e9",
+    "role": "text",
+    "label": "Notification volume",
+    "state": null,
+    "bounds": [
+     189,
+     1292,
+     1038,
+     1363
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e10",
+    "role": "text",
+    "label": "Notification volume",
+    "state": null,
+    "bounds": [
+     189,
+     1363,
+     1038,
+     1489
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e11",
+    "role": "text",
+    "label": "Alarm volume",
+    "state": null,
+    "bounds": [
+     189,
+     1531,
+     1038,
+     1602
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e12",
+    "role": "text",
+    "label": "Alarm volume",
+    "state": null,
+    "bounds": [
+     189,
+     1602,
+     1038,
+     1728
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e13",
+    "role": "list_item",
+    "label": "Do Not Disturb",
+    "state": null,
+    "bounds": [
+     0,
+     1728,
+     1080,
+     1934
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e14",
+    "role": "text",
+    "label": "Off",
+    "state": null,
+    "bounds": [
+     63,
+     1841,
+     114,
+     1892
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e15",
+    "role": "list_item",
+    "label": "Phone ringtone",
+    "state": null,
+    "bounds": [
+     0,
+     1934,
+     1080,
+     2140
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e16",
+    "role": "text",
+    "label": "Flutey Phone",
+    "state": null,
+    "bounds": [
+     63,
+     2047,
+     275,
+     2098
+    ],
+    "clickable": false
+   },
+   {
+    "id": "e17",
+    "role": "list_item",
+    "label": "Media",
+    "state": null,
+    "bounds": [
+     0,
+     2140,
+     1080,
+     2274
+    ],
+    "clickable": true
+   },
+   {
+    "id": "e18",
+    "role": "text",
+    "label": "Show player",
+    "state": null,
+    "bounds": [
+     63,
+     2253,
+     264,
+     2274
+    ],
+    "clickable": false
+   }
+  ]
+ }
+}

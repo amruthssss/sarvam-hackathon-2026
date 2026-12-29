@@ -2,6 +2,7 @@ package app.nativeguide.home
 
 import app.nativeguide.core.contract.Language
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class LanguageTilesTest {
@@ -57,10 +58,10 @@ class LanguageTilesTest {
         }
     }
 
+    /** L-AN: every language is shown the same way as English: no tile carries a Beta mark. */
     @Test
-    fun betaMarksEveryLanguageWithoutLiveTesting() {
-        languageTiles().forEach { tile ->
-            assertEquals(!tile.language.tested, tile.beta, tile.language.name)
-        }
+    fun noLanguageIsMarkedBeta() {
+        assertTrue(LanguageTile::class.java.declaredFields.none { it.name.contains("beta", ignoreCase = true) })
+        assertTrue(languageTiles().all { it.language.tested })
     }
 }

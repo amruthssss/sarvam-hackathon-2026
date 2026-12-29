@@ -1,23 +1,14 @@
 import logging
-from collections.abc import Iterator
 
 import pytest
 
 from nativeguide.domain.models import Language
-from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.port import SarvamError
-from nativeguide.services.language import clear_phrase_cache, ensure_language, localised_phrase
+from nativeguide.services.language import ensure_language
 
 KANNADA = "⟦Display⟧ ಅನ್ನು ಒತ್ತಿ"
 ENGLISH_INSTRUCTION = "Tap ⟦Display⟧ now"
-
-
-@pytest.fixture(autouse=True)
-def _fresh_phrase_cache() -> Iterator[None]:
-    clear_phrase_cache()
-    yield
-    clear_phrase_cache()
 
 
 class ScriptedPort(FakeSarvam):
@@ -160,121 +151,3 @@ async def test_sarvam_error_returns_the_original(
     assert result == ENGLISH_INSTRUCTION
     assert "language_check_failed" in caplog.text
     assert "Display" not in caplog.text
-
-
-async def test_tested_language_phrase_needs_no_port_call() -> None:
-    port = FakeSarvam([])
-
-    result = await localised_phrase(PhraseKey.REFUSED, Language.KN, port)
-
-    assert result == phrase(PhraseKey.REFUSED, Language.KN)
-    assert port.calls == []
-
-
-async def test_untested_language_phrase_is_translated_once() -> None:
-    port = FakeSarvam([], translate_suffix=" (ta)", lid="ta-IN")
-
-    first = await localised_phrase(PhraseKey.REFUSED, Language.TA, port)
-    second = await localised_phrase(PhraseKey.REFUSED, Language.TA, port)
-
-    assert first == second == ENGLISH[PhraseKey.REFUSED] + " (ta)"
-    assert port.calls == [("translate", "ta-IN"), ("identify_language",)]
-
-
-async def test_phrase_cache_is_per_key_and_language() -> None:
-    port = FakeSarvam([], translate_suffix=" x", lid="ta-IN")
-
-    await localised_phrase(PhraseKey.REFUSED, Language.TA, port)
-    await localised_phrase(PhraseKey.WELL_DONE, Language.TA, port)
-    await localised_phrase(PhraseKey.REFUSED, Language.TA, port)
-
-    assert [call[0] for call in port.calls].count("translate") == 2
-
-
-async def test_failed_phrase_translation_falls_back_to_english_uncached() -> None:
-    failing = ScriptedPort([], SarvamError("boom"))
-    working = ScriptedPort(["ta-IN"], "translated")
-
-    fallback = await localised_phrase(PhraseKey.WELL_DONE, Language.TA, failing)
-    retried = await localised_phrase(PhraseKey.WELL_DONE, Language.TA, working)
-
-    assert fallback == ENGLISH[PhraseKey.WELL_DONE]
-    assert retried == "translated"
-
-
-# --- fixed phrases are checked before they are cached ------------------------------
-
-TAMIL = "நன்றாகச் செய்தீர்கள்."
-OTHER_MODEL = "sarvam-translate:v1"
-
-
-class TwoModels(FakeSarvam):
-    """translate answers per model (None is the default one); language ID is by script."""
-
-    def __init__(self, default: str | SarvamError, other: str | SarvamError = TAMIL) -> None:
-        super().__init__([])
-        self.answers: dict[str | None, str | SarvamError] = {None: default, OTHER_MODEL: other}
-        self.sent: list[tuple[str, str | None]] = []
-
-    async def identify_language(self, text: str) -> str:
-        return "ta-IN" if any("\u0b80" <= char <= "\u0bff" for char in text) else "en-IN"
-
-    async def translate(
-        self, text: str, target: Language, *, source: str = "auto", model: str | None = None
-    ) -> str:
-        self.sent.append((source, model))
-        answer = self.answers[model]
-        if isinstance(answer, SarvamError):
-            raise answer
-        return answer
-
-
-@pytest.mark.parametrize(
-    "bad", [ENGLISH[PhraseKey.WELL_DONE], "Nandri, well done."], ids=["source", "latin"]
-)
-async def test_phrase_untranslated_output_not_cached(bad: str) -> None:
-    port = TwoModels(bad, bad)
-
-    await localised_phrase(PhraseKey.WELL_DONE, Language.TA, port)
-    port.answers[None] = TAMIL
-    second = await localised_phrase(PhraseKey.WELL_DONE, Language.TA, port)
-
-    assert second == TAMIL
-
-
-async def test_phrase_retries_other_model_when_output_is_english() -> None:
-    port = TwoModels(ENGLISH[PhraseKey.WELL_DONE])
-
-    first = await localised_phrase(PhraseKey.WELL_DONE, Language.TA, port)
-    second = await localised_phrase(PhraseKey.WELL_DONE, Language.TA, port)
-
-    assert first == second == TAMIL
-    assert [model for _, model in port.sent] == [None, OTHER_MODEL]  # then cached
-
-
-async def test_phrase_retries_other_model_when_the_first_call_fails() -> None:
-    port = TwoModels(SarvamError("translate failed"))
-
-    assert await localised_phrase(PhraseKey.WELL_DONE, Language.TA, port) == TAMIL
-
-
-async def test_phrase_uses_english_source_code() -> None:
-    port = TwoModels("Well done.")
-
-    await localised_phrase(PhraseKey.WELL_DONE, Language.TA, port)
-
-    assert [source for source, _ in port.sent] == ["en-IN", "en-IN"]
-
-
-async def test_phrase_falls_back_to_english_when_both_fail(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    caplog.set_level(logging.DEBUG)
-    port = TwoModels("Nandri romanized", SarvamError("translate failed"))
-
-    result = await localised_phrase(PhraseKey.WELL_DONE, Language.TA, port)
-
-    assert result == ENGLISH[PhraseKey.WELL_DONE]
-    assert len(port.sent) == 2
-    assert "romanized" not in caplog.text
-    assert "phrase_translation_failed language=ta-IN attempts=2" in caplog.text

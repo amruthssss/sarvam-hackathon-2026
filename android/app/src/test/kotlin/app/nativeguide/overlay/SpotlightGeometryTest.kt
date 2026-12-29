@@ -40,4 +40,21 @@ class SpotlightGeometryTest {
         assertFalse(SpotlightGeometry.pulseEnabled(0f))
         assertTrue(SpotlightGeometry.pulseEnabled(1f))
     }
+
+    /** A3: the scroll cue is a downward arrow centred in the hole, never larger than half of it. */
+    @Test
+    fun scrollArrowPointsDownInsideTheHole() {
+        val hole = IntRect(0, 200, 1080, 2400)
+        val arrow = SpotlightGeometry.scrollArrow(hole, lengthPx = 168)
+        assertEquals(ScrollArrow(x = 540, top = 1216, tip = 1384, halfWidth = 56), arrow)
+
+        val small = IntRect(100, 100, 140, 160)
+        val fitted = SpotlightGeometry.scrollArrow(small, lengthPx = 168)!!
+        assertTrue(fitted.tip > fitted.top, "points down")
+        assertTrue(fitted.tip - fitted.top <= 20, "at most half the hole's smaller side")
+        assertTrue(fitted.x - fitted.halfWidth >= small.left && fitted.x + fitted.halfWidth <= small.right)
+        assertTrue(fitted.top >= small.top && fitted.tip <= small.bottom)
+
+        assertNull(SpotlightGeometry.scrollArrow(IntRect(0, 0, 2, 2), lengthPx = 168), "too small for an arrow")
+    }
 }

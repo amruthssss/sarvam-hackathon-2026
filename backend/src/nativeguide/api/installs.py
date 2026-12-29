@@ -30,7 +30,11 @@ MAX_INSTALLS_PER_DAY = 10_000
 least recently is evicted."""
 
 _MAX_ID_CHARS = 64
-_KINDS: dict[str, RequestKind] = {"/v1/step": "step", "/v1/transcribe": "transcribe"}
+_KINDS: dict[str, RequestKind] = {
+    "/v1/step": "step",
+    "/v1/transcribe": "transcribe",
+    "/v1/text-turn": "transcribe",  # a typed turn counts as a transcription
+}
 
 
 class StatusCounts(BaseModel):

@@ -4,12 +4,12 @@ import app.nativeguide.core.contract.Language
 
 /**
  * One tile of the home screen's language grid: the name in its own script, large, and in English, small.
- * [beta] marks a language without live testing; the UI must not claim such a language is supported.
+ * Every language is shown the same way as English (L-AN): no tile is marked apart.
  */
-data class LanguageTile(val language: Language, val nativeName: String, val englishName: String, val beta: Boolean)
+data class LanguageTile(val language: Language, val nativeName: String, val englishName: String)
 
 fun languageTiles(): List<LanguageTile> = Language.entries.map { language ->
-    LanguageTile(language, language.nativeName, language.englishName, beta = !language.tested)
+    LanguageTile(language, language.nativeName, language.englishName)
 }
 
 // Written as escapes so the exact code points survive any editor. The readable name follows each one.

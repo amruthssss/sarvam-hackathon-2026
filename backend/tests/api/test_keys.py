@@ -29,7 +29,6 @@ from nativeguide.api.keys import (
 from nativeguide.config import KeyMode, Settings
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.http import key_verdict, request_key
-from nativeguide.services.language import clear_phrase_cache
 
 BASE = "https://api.sarvam.ai"
 USER_KEY = "person-key-not-real-7c41"
@@ -87,9 +86,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.delenv(name, raising=False)
     logger = logging.getLogger("nativeguide")
     level = logger.level
-    clear_phrase_cache()
     yield
-    clear_phrase_cache()
     logger.setLevel(level)
     assert request_key.get() is None
     assert key_verdict.get() is None
@@ -335,6 +332,30 @@ async def test_user_mode_step_audio_not_cached(mode: str, speech_calls: int) -> 
     assert all(r.json()["delivery"] == "spoken" for r in steps + explanations)
     assert sarvam.spoken.count(instruction) == speech_calls
     assert sarvam.spoken.count(EXPLANATION) == speech_calls
+
+
+async def test_user_mode_fixed_phrase_audio_is_shared_between_people() -> None:
+    """KEY_MODE=user: a fixed line (the same words for everyone) is synthesised once and then
+    shared, while lines made from a person's screen or words stay uncached (the test above).
+    """
+    bank = {**SCREEN, "package": "net.one97.paytm"}  # deny-listed: answered with a fixed line
+    app = create_app(user_settings())
+    with respx.mock(base_url=BASE, assert_all_called=False) as router:
+        sarvam = SarvamApi(router)
+        async with running(app, {}) as client:
+            refusals: list[httpx.Response] = []
+            for key in (USER_KEY, OTHER_KEY):  # two people, each with their own key
+                client.headers.update(user_headers(key))
+                session_id = await new_session(client)
+                body = {"session_id": session_id, "language": "en-IN", "screen": bank}
+                refusals.append(await client.post("/v1/explain", json=body))
+
+    assert [r.status_code for r in refusals] == [200, 200]
+    refused = refusals[0].json()["text"]
+    assert [r.json()["text"] for r in refusals] == [refused] * 2
+    assert all(r.json()["delivery"] == "spoken" for r in refusals)
+    assert sarvam.spoken.count(refused) == 1
+    assert "/v2/chat/completions" not in sarvam.paths  # nothing was read from the screen
 
 
 # --- refused keys ---------------------------------------------------------------

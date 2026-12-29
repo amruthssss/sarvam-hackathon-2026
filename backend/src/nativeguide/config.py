@@ -81,15 +81,22 @@ class Settings(BaseSettings):
     planner_temperature: float = Field(default=0.5, ge=0.0, le=2.0)
     planner_reasoning_effort: Literal["off", "low", "medium", "high"] = "low"
     """The value "off" disables the planner's reasoning."""
-    planner_max_tokens: int = Field(default=4096, ge=64, le=8192)
-    """Reasoning takes about 1,300 tokens before the reply; 1024 cut replies short."""
-    planner_call_timeout_s: float = Field(default=25.0, gt=0.0, le=60.0)
+    planner_max_tokens: int = Field(default=8192, ge=64, le=8192)
+    """On web pages the live emulator's planner calls used up to about 5,700 reasoning tokens,
+    and one was cut at 6,143 (29 Dec); at about 270 tokens/s, 8192 takes about 30 s, inside
+    the 34 s call cap. (6144 beat 4096 and 8192 on Settings screens with a 25 s cap in
+    docs/scorecard/2026-12-29-cutoff-experiment.md.)"""
+    planner_call_timeout_s: float = Field(default=34.0, gt=0.0, le=60.0)
     """The upper cap on one planner call; within it a call gets the step budget left less
     PLANNER_SPEECH_RESERVE_S."""
     planner_speech_reserve_s: float = Field(default=3.0, ge=0.0, le=20.0)
     """Step budget kept back from planning, for the response and its speech."""
     planner_min_attempt_s: float = Field(default=8.0, gt=0.0, le=60.0)
     """Another planner attempt is made only if at least this long is left after the reserve."""
+    planner_parallel: int = Field(default=2, ge=1, le=3)
+    """Identical planner calls started together in each attempt; the first reply that passes
+    every check is used and the others are cancelled. 1 is one call per attempt. Each extra
+    call costs about as many planner tokens again."""
     talker_model: _ModelName = "sarvam-105b-conversations"
     """The fast model, called without reasoning, that explains a screen. It never plans a step."""
     log_level: str = "INFO"
