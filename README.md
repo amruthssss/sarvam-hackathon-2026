@@ -14,7 +14,7 @@
 ![Languages](https://img.shields.io/badge/languages-11-0F766E)
 ![Licence](https://img.shields.io/badge/licence-MIT-blue)
 
-[Hackathon](#sarvam-year-end-hackathon-2026) • [Features](#features) • [How it works](#how-it-works) • [Use the app](#using-the-app) • [How it is built](#how-it-is-built) • [Privacy](#privacy-and-safety)
+[Download the app](https://github.com/amruthssss/sarvam-hackathon-2026/releases/latest) • [Hackathon](#sarvam-year-end-hackathon-2026) • [Features](#features) • [How it works](#how-it-works) • [Use the app](#using-the-app) • [How it is built](#how-it-is-built) • [Privacy](#privacy-and-safety)
 
 </div>
 
@@ -147,7 +147,7 @@ You say, "Search cooking videos on YouTube."
 
 ### Setup
 
-1. **Install the APK.** Copy it to the phone and open it. Allow installing from this source if Android asks. On Android 13 and later, you may also need to tap **Allow restricted settings** on the app's App info page before you can turn on its accessibility service.
+1. **Install the APK.** Download **NativeGuide-v0.1.0.apk** from the [latest release](https://github.com/amruthssss/sarvam-hackathon-2026/releases/latest) on the phone and open it. Allow installing from this source if Android asks. On Android 13 and later, you may also need to tap **Allow restricted settings** on the app's App info page before you can turn on its accessibility service.
 2. **Agree to the privacy notice.** On first open, NativeGuide shows a short privacy summary. Tap **I agree**. You can read the full notice any time from the home screen.
 
 <p align="center"><img src="docs/images/consent.png" alt="Privacy summary with an I agree button" width="260"></p>
@@ -180,6 +180,13 @@ You say, "Search cooking videos on YouTube."
 ### Architecture
 
 NativeGuide has three parts: an Android app that sees the screen and talks to the person, a stateless server that decides and checks each step, and Sarvam AI, which provides every language skill. Privacy filtering happens on the phone, before anything is sent.
+
+<p align="center"><img src="docs/images/architecture.svg" alt="Animated NativeGuide architecture: you ask, the phone reads and filters the screen, the server plans and checks one step with Sarvam AI, the step is spoken in your language, and you do the tap yourself" width="900"></p>
+
+The animation follows one guided step through its seven stages, highlighting each part as it works.
+
+<details>
+<summary><b>Detailed component diagram</b></summary>
 
 ```mermaid
 flowchart TB
@@ -233,6 +240,8 @@ flowchart TB
     PLAN --> R105
     VOICE --> BULBUL
 ```
+
+</details>
 
 ### One step, end to end
 

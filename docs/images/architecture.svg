@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" width="1000" height="560" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">NativeGuide architecture</title>
+<desc id="d">An animated loop through one guided step: you ask, the phone reads and filters the screen, the server plans and checks one step with Sarvam AI, the step is spoken in your language, and you do the tap yourself.</desc>
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#94A3B8"/></marker></defs>
+<rect x="1" y="1" width="998" height="558" rx="18" fill="#FFFFFF" stroke="#E2E8F0"/>
+<text x="24" y="27" font-size="13" fill="#64748B" font-weight="600">NativeGuide · one guided step, end to end</text>
+<rect x="150" y="40" width="230" height="406" rx="14" fill="#F0FDFA" stroke="#99F6E4"/>
+<text x="265.0" y="63" font-size="12" font-weight="700" fill="#334155" text-anchor="middle" letter-spacing="1">ANDROID APP · KOTLIN</text>
+<rect x="440" y="40" width="230" height="406" rx="14" fill="#EFF6FF" stroke="#BFDBFE"/>
+<text x="555.0" y="63" font-size="12" font-weight="700" fill="#334155" text-anchor="middle" letter-spacing="1">NATIVEGUIDE SERVER · FASTAPI</text>
+<rect x="730" y="40" width="240" height="406" rx="14" fill="#FFF7ED" stroke="#FED7AA"/>
+<text x="850.0" y="63" font-size="12" font-weight="700" fill="#334155" text-anchor="middle" letter-spacing="1">SARVAM AI</text>
+<text x="850" y="112" font-size="11.5" fill="#9A3412" text-anchor="middle">Every language skill</text>
+<path d="M95,235 C130,200 130,103 165,103" fill="none" stroke="#CBD5E1" stroke-width="2" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M95,255 C130,265 130,343 165,343" fill="none" stroke="#CBD5E1" stroke-width="2" stroke-dasharray="5 5" marker-end="url(#ar)"/>
+<path d="M365,103 H373 V223 H365" fill="none" stroke="#CBD5E1" stroke-width="2" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M165,403 H157 V223 H165" fill="none" stroke="#CBD5E1" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M365,223 C410,223 410,103 455,103" fill="none" stroke="#CBD5E1" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M455,403 C410,403 410,223 365,223" fill="none" stroke="#CBD5E1" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M455,103 H447 V283 H455" fill="none" stroke="#CBD5E1" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M447,163 H455" fill="none" stroke="#CBD5E1" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M447,223 H455" fill="none" stroke="#CBD5E1" stroke-width="2" marker-end="url(#ar)"/>
+<path d="M655,163 H745" fill="none" stroke="#CBD5E1" stroke-width="2" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M655,223 H745" fill="none" stroke="#CBD5E1" stroke-width="2" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M655,283 H745" fill="none" stroke="#CBD5E1" stroke-width="2" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M655,343 H745" fill="none" stroke="#CBD5E1" stroke-width="2" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<path d="M655,403 H745" fill="none" stroke="#CBD5E1" stroke-width="2" marker-start="url(#ar)" marker-end="url(#ar)"/>
+<text x="118" y="318" font-size="11" fill="#64748B" text-anchor="middle" transform="rotate(-70 118 318)">you tap</text>
+<g><circle cx="62" cy="245" r="36" fill="#FEF3C7" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.0000;0.0139;0.1083;0.1222;0.8222;0.8361;0.9639;0.9778;1.0000" values="0;0;1;1;0;0;1;1;0;0"/></circle><circle cx="62" cy="230" r="11" fill="#0F172A"/><path d="M42,268 C42,250 50,244 62,244 C74,244 82,250 82,268 z" fill="#0F172A"/><text x="62" y="300" font-size="14" font-weight="700" fill="#0F172A" text-anchor="middle">You</text></g>
+<rect x="165" y="80" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="165" y="80" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.0000;0.0139;0.1083;0.1222;0.8222;0.8361;0.9639;0.9778;1.0000" values="0;0;1;1;0;0;1;1;0;0"/></rect>
+<text x="177" y="100" font-size="14" font-weight="700" fill="#0F172A">Overlay</text>
+<text x="177" y="117" font-size="11.5" fill="#475569">bubble · captions · highlight</text>
+<rect x="165" y="140" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="165" y="140" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.0000;0.0139;0.1083;0.1222;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="177" y="160" font-size="14" font-weight="700" fill="#0F172A">Audio</text>
+<text x="177" y="177" font-size="11.5" fill="#475569">record · play</text>
+<rect x="165" y="200" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="165" y="200" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.0000;0.0139;0.3972;0.4111;0.8222;0.8361;0.9639;0.9778;1.0000" values="0;0;1;1;0;0;1;1;0;0"/></rect>
+<text x="177" y="220" font-size="14" font-weight="700" fill="#0F172A">Guide controller</text>
+<text x="177" y="237" font-size="11.5" fill="#475569">one step at a time</text>
+<rect x="165" y="260" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="165" y="260" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.1222;0.1361;0.2306;0.2444;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="177" y="280" font-size="14" font-weight="700" fill="#0F172A">Privacy filter</text>
+<text x="177" y="297" font-size="11.5" fill="#475569">removes anything private</text>
+<rect x="165" y="320" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="165" y="320" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.1222;0.1361;0.2306;0.2444;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="177" y="340" font-size="13" font-weight="700" fill="#0F172A">Accessibility service</text>
+<text x="177" y="357" font-size="11.5" fill="#475569">reads the labels on screen</text>
+<rect x="165" y="380" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="165" y="380" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.2444;0.2583;0.3972;0.4111;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="177" y="400" font-size="14" font-weight="700" fill="#0F172A">Encrypted key store</text>
+<text x="177" y="417" font-size="11.5" fill="#475569">your own Sarvam key</text>
+<rect x="455" y="80" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="455" y="80" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.2444;0.2583;0.3972;0.4111;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="467" y="100" font-size="14" font-weight="700" fill="#0F172A">API</text>
+<text x="467" y="117" font-size="11.5" fill="#475569">your key · fair daily limits</text>
+<rect x="455" y="140" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="455" y="140" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.2444;0.2583;0.3972;0.4111;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="467" y="160" font-size="14" font-weight="700" fill="#0F172A">Request service</text>
+<text x="467" y="177" font-size="11.5" fill="#475569">speech to text · confirm goal</text>
+<rect x="455" y="200" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="455" y="200" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.4111;0.4250;0.5417;0.5556;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="467" y="220" font-size="14" font-weight="700" fill="#0F172A">Talker</text>
+<text x="467" y="237" font-size="11.5" fill="#475569">instant spoken reply</text>
+<rect x="455" y="260" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="455" y="260" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.4111;0.4250;0.5417;0.5556;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="467" y="280" font-size="14" font-weight="700" fill="#0F172A">Step planner</text>
+<text x="467" y="297" font-size="11.5" fill="#475569">reasons about the next step</text>
+<rect x="455" y="320" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="455" y="320" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.5556;0.5694;0.6750;0.6889;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="467" y="340" font-size="14" font-weight="700" fill="#0F172A">Step checks</text>
+<text x="467" y="357" font-size="11.5" fill="#475569">on screen? safe? quoted?</text>
+<rect x="455" y="380" width="200" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="455" y="380" width="200" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.6889;0.7028;0.9639;0.9778;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="467" y="400" font-size="14" font-weight="700" fill="#0F172A">Speech</text>
+<text x="467" y="417" font-size="11.5" fill="#475569">voice in your language</text>
+<rect x="745" y="140" width="210" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="745" y="140" width="210" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.2444;0.2583;0.3972;0.4111;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="757" y="160" font-size="14" font-weight="700" fill="#0F172A">Saaras</text>
+<text x="757" y="177" font-size="11.5" fill="#475569">speech to text</text>
+<rect x="745" y="200" width="210" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="745" y="200" width="210" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.4111;0.4250;0.5417;0.5556;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="757" y="220" font-size="13" font-weight="700" fill="#0F172A">sarvam-105b-conversations</text>
+<text x="757" y="237" font-size="11.5" fill="#475569">quick replies</text>
+<rect x="745" y="260" width="210" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="745" y="260" width="210" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.4111;0.4250;0.5417;0.5556;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="757" y="280" font-size="14" font-weight="700" fill="#0F172A">sarvam-105b</text>
+<text x="757" y="297" font-size="11.5" fill="#475569">reasoning</text>
+<rect x="745" y="320" width="210" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="745" y="320" width="210" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.5556;0.5694;0.6750;0.6889;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="757" y="340" font-size="14" font-weight="700" fill="#0F172A">Language ID · Mayura</text>
+<text x="757" y="357" font-size="11.5" fill="#475569">keeps every line in your language</text>
+<rect x="745" y="380" width="210" height="46" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<rect x="745" y="380" width="210" height="46" rx="10" fill="#FEF3C7" stroke="#F59E0B" stroke-width="2.5" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.6889;0.7028;0.8083;0.8222;1.0000" values="0;0;1;1;0;0"/></rect>
+<text x="757" y="400" font-size="14" font-weight="700" fill="#0F172A">Bulbul</text>
+<text x="757" y="417" font-size="11.5" fill="#475569">text to speech</text>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M95,235 C130,200 130,103 165,103" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.0111;0.0556;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.0111;0.0156;0.0511;0.0556;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M365,103 H373 V223 H365" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.0556;0.1056;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.0556;0.0600;0.1011;0.1056;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M265,343 V223" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.1333;0.2167;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.1333;0.1378;0.2122;0.2167;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M165,403 H157 V223 H165" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.2500;0.2889;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.2500;0.2544;0.2844;0.2889;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M365,223 C410,223 410,103 455,103" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.2889;0.3333;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.2889;0.2933;0.3289;0.3333;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M455,103 H447 V163 H455" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.3333;0.3556;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3333;0.3378;0.3511;0.3556;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M655,163 H745" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.3556;0.3806;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3556;0.3600;0.3761;0.3806;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M745,163 H655" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.3833;0.4056;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.3833;0.3878;0.4011;0.4056;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M455,103 H447 V223 H455" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.4167;0.4444;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.4167;0.4211;0.4400;0.4444;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M455,103 H447 V283 H455" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.4167;0.4556;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.4167;0.4211;0.4511;0.4556;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M655,223 H745" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.4444;0.4667;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.4444;0.4489;0.4622;0.4667;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M745,223 H655" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.4722;0.4944;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.4722;0.4767;0.4900;0.4944;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M655,283 H745" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.4556;0.4889;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.4556;0.4600;0.4844;0.4889;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M745,283 H655" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.5056;0.5444;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.5056;0.5100;0.5400;0.5444;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M555,283 V343" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.5611;0.5944;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.5611;0.5656;0.5900;0.5944;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M655,343 H745" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.5944;0.6278;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.5944;0.5989;0.6233;0.6278;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M745,343 H655" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.6389;0.6778;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.6389;0.6433;0.6733;0.6778;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M555,343 V403" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.6944;0.7278;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.6944;0.6989;0.7233;0.7278;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#0F766E" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M655,403 H745" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.7278;0.7611;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.7278;0.7322;0.7567;0.7611;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M745,403 H655" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.7722;0.8111;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.7722;0.7767;0.8067;0.8111;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M455,403 C410,403 410,223 365,223" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.8278;0.8722;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.8278;0.8322;0.8678;0.8722;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M365,223 H373 V103 H365" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.8722;0.9000;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.8722;0.8767;0.8956;0.9000;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M165,103 C130,103 130,200 95,235" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.9000;0.9333;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.9000;0.9044;0.9289;0.9333;1" values="0;0;1;1;0;0"/></circle>
+<circle r="6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2" opacity="0"><animateMotion dur="18.0s" repeatCount="indefinite" path="M95,255 C130,265 130,343 165,343" calcMode="linear" keyPoints="0;0;1;1" keyTimes="0;0.9389;0.9722;1"/><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.9389;0.9433;0.9678;0.9722;1" values="0;0;1;1;0;0"/></circle>
+<rect x="100.0" y="466" width="104" height="28" rx="14" fill="#F1F5F9"/>
+<text x="152.0" y="485" font-size="13" font-weight="600" fill="#64748B" text-anchor="middle">1 · Ask</text>
+<g opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.0000;0.0111;0.1111;0.1222;1.0000" values="0;0;1;1;0;0"/><rect x="100.0" y="466" width="104" height="28" rx="14" fill="#0F766E"/><text x="152.0" y="485" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">1 · Ask</text></g>
+<text x="500.0" y="527" font-size="16.5" fill="#0F172A" text-anchor="middle" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.0000;0.0111;0.1111;0.1222;1.0000" values="0;0;1;1;0;0"/>You ask by voice, or by typing, in your own language.</text>
+<rect x="216.0" y="466" width="104" height="28" rx="14" fill="#F1F5F9"/>
+<text x="268.0" y="485" font-size="13" font-weight="600" fill="#64748B" text-anchor="middle">2 · Read</text>
+<g opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.1222;0.1333;0.2333;0.2444;1.0000" values="0;0;1;1;0;0"/><rect x="216.0" y="466" width="104" height="28" rx="14" fill="#0F766E"/><text x="268.0" y="485" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">2 · Read</text></g>
+<text x="500.0" y="527" font-size="16.5" fill="#0F172A" text-anchor="middle" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.1222;0.1333;0.2333;0.2444;1.0000" values="0;0;1;1;0;0"/>The phone reads the screen and removes anything private first.</text>
+<rect x="332.0" y="466" width="104" height="28" rx="14" fill="#F1F5F9"/>
+<text x="384.0" y="485" font-size="13" font-weight="600" fill="#64748B" text-anchor="middle">3 · Send</text>
+<g opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.2444;0.2556;0.4000;0.4111;1.0000" values="0;0;1;1;0;0"/><rect x="332.0" y="466" width="104" height="28" rx="14" fill="#0F766E"/><text x="384.0" y="485" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">3 · Send</text></g>
+<text x="500.0" y="527" font-size="16.5" fill="#0F172A" text-anchor="middle" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.2444;0.2556;0.4000;0.4111;1.0000" values="0;0;1;1;0;0"/>Your goal and the filtered screen go to the server over HTTPS. Saaras turns speech into text.</text>
+<rect x="448.0" y="466" width="104" height="28" rx="14" fill="#F1F5F9"/>
+<text x="500.0" y="485" font-size="13" font-weight="600" fill="#64748B" text-anchor="middle">4 · Think</text>
+<g opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.4111;0.4222;0.5444;0.5556;1.0000" values="0;0;1;1;0;0"/><rect x="448.0" y="466" width="104" height="28" rx="14" fill="#0F766E"/><text x="500.0" y="485" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">4 · Think</text></g>
+<text x="500.0" y="527" font-size="16.5" fill="#0F172A" text-anchor="middle" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.4111;0.4222;0.5444;0.5556;1.0000" values="0;0;1;1;0;0"/>sarvam-105b reasons about the single next step, while a quick reply keeps you informed.</text>
+<rect x="564.0" y="466" width="104" height="28" rx="14" fill="#F1F5F9"/>
+<text x="616.0" y="485" font-size="13" font-weight="600" fill="#64748B" text-anchor="middle">5 · Check</text>
+<g opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.5556;0.5667;0.6778;0.6889;1.0000" values="0;0;1;1;0;0"/><rect x="564.0" y="466" width="104" height="28" rx="14" fill="#0F766E"/><text x="616.0" y="485" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">5 · Check</text></g>
+<text x="500.0" y="527" font-size="16.5" fill="#0F172A" text-anchor="middle" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.5556;0.5667;0.6778;0.6889;1.0000" values="0;0;1;1;0;0"/>Code checks the step against the live screen and keeps it in your language.</text>
+<rect x="680.0" y="466" width="104" height="28" rx="14" fill="#F1F5F9"/>
+<text x="732.0" y="485" font-size="13" font-weight="600" fill="#64748B" text-anchor="middle">6 · Speak</text>
+<g opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.6889;0.7000;0.8111;0.8222;1.0000" values="0;0;1;1;0;0"/><rect x="680.0" y="466" width="104" height="28" rx="14" fill="#0F766E"/><text x="732.0" y="485" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">6 · Speak</text></g>
+<text x="500.0" y="527" font-size="16.5" fill="#0F172A" text-anchor="middle" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.6889;0.7000;0.8111;0.8222;1.0000" values="0;0;1;1;0;0"/>Bulbul speaks the step aloud in your language.</text>
+<rect x="796.0" y="466" width="104" height="28" rx="14" fill="#F1F5F9"/>
+<text x="848.0" y="485" font-size="13" font-weight="600" fill="#64748B" text-anchor="middle">7 · Guide</text>
+<g opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.8222;0.8333;0.9667;0.9778;1.0000" values="0;0;1;1;0;0"/><rect x="796.0" y="466" width="104" height="28" rx="14" fill="#0F766E"/><text x="848.0" y="485" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">7 · Guide</text></g>
+<text x="500.0" y="527" font-size="16.5" fill="#0F172A" text-anchor="middle" opacity="0"><animate attributeName="opacity" dur="18.0s" repeatCount="indefinite" calcMode="linear" keyTimes="0.0000;0.8222;0.8333;0.9667;0.9778;1.0000" values="0;0;1;1;0;0"/>You see the highlight and do the tap yourself. Then the next step begins.</text>
+</svg>
