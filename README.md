@@ -34,7 +34,7 @@ You tell NativeGuide what you want to do. It guides you one step at a time, high
 6. [Using the app](#using-the-app)
    - [Requirements](#requirements) · [Setup](#setup) · [Everyday use](#everyday-use) · [Managing your data](#managing-your-data)
 7. [How it is built](#how-it-is-built)
-   - [Architecture](#architecture) · [Tech stack](#tech-stack)
+   - [Architecture](#architecture) · [One step, end to end](#one-step-end-to-end) · [Components](#components) · [Sarvam AI models](#sarvam-ai-models) · [Design principles](#design-principles) · [Tech stack](#tech-stack)
 8. [Privacy and safety](#privacy-and-safety)
 9. [Running your own backend](#running-your-own-backend)
    - [Configuration](#configuration) · [Deploying and building](#deploying-and-building)
@@ -179,40 +179,91 @@ You say, "Search cooking videos on YouTube."
 
 ### Architecture
 
+NativeGuide has three parts: an Android app that sees the screen and talks to the person, a stateless server that decides and checks each step, and Sarvam AI, which provides every language skill. Privacy filtering happens on the phone, before anything is sent.
+
 ```mermaid
-flowchart LR
-    subgraph Phone["Android app (Kotlin)"]
-        AS[Accessibility service<br/>reads screen labels]
-        OV[Overlay<br/>bubble, captions, highlight]
-        AU[Audio<br/>record and play]
-        HS[Home screen<br/>consent, key, language]
+flowchart TB
+    PERSON(["Person"])
+
+    subgraph PHONE["Android app · Kotlin"]
+        direction TB
+        HOME["Home screen<br/>consent · key · language"]
+        VAULT["Encrypted key store"]
+        OVERLAY["Overlay<br/>bubble · captions · highlight"]
+        AUDIO["Audio<br/>record · play"]
+        CTRL["Guide controller<br/>session state machine"]
+        A11Y["Accessibility service<br/>labels and positions on screen"]
+        SHIELD["Privacy filter<br/>drops passwords, typed text,<br/>codes, banking apps, protected windows"]
+        HOME --> VAULT
+        A11Y --> SHIELD --> CTRL
+        OVERLAY <--> CTRL
+        AUDIO <--> CTRL
     end
-    subgraph Server["NativeGuide server (FastAPI)"]
-        SE[Sessions]
-        PL[Step planner]
-        CK[Step checks]
-        SP[Speech]
+
+    subgraph SERVER["NativeGuide server · FastAPI on Render"]
+        direction TB
+        API["API<br/>key handling · fair daily limits"]
+        TURN["Request service<br/>speech to text · confirm the goal"]
+        TALK["Talker<br/>instant spoken reply"]
+        PLAN["Step planner<br/>parallel reasoning calls"]
+        CHECK["Step checks<br/>on screen? quoted? safe? progress?"]
+        VOICE["Speech<br/>text to speech · phrase cache"]
+        API --> TURN
+        API --> PLAN --> CHECK --> VOICE
+        API --> TALK
     end
-    subgraph Sarvam["Sarvam AI"]
-        STT[Saaras<br/>speech to text]
-        LLM[sarvam-105b<br/>reasoning]
-        TTS[Bulbul<br/>text to speech]
+
+    subgraph SARVAM["Sarvam AI"]
+        direction TB
+        SAARAS["Saaras<br/>speech to text"]
+        R105["sarvam-105b<br/>reasoning"]
+        C105["sarvam-105b-conversations<br/>quick replies"]
+        LID["Language ID · Mayura<br/>keeps each line in your language"]
+        BULBUL["Bulbul<br/>text to speech"]
     end
-    Phone -- HTTPS --> Server
-    Server --> Sarvam
+
+    PERSON -- "voice or typed goal" --> OVERLAY
+    OVERLAY -- "spoken step, caption, highlight" --> PERSON
+    PERSON -. "does every tap" .-> A11Y
+    CTRL -- "HTTPS: goal, language, filtered screen" --> API
+    VOICE -- "instruction, audio, target" --> CTRL
+    TURN --> SAARAS
+    CHECK --> LID
+    TALK --> C105
+    PLAN --> R105
+    VOICE --> BULBUL
 ```
 
-**Android app.** An accessibility service reads the labels and positions of buttons on the current screen, only during a guidance session. Password fields, typed text and protected windows are filtered out before anything leaves the phone. An overlay draws the bubble, the captions and the highlight. A small shared Kotlin module holds the session state machine and the screen rules. The app has no permission to perform gestures. Its only action is filling in a text box after the person says yes.
+### One step, end to end
 
-**Server.** A stateless FastAPI service. For each step it:
+| | Stage | Where | What happens |
+|---|---|---|---|
+| 1 | **Read** | Phone | The accessibility service builds a short description of the screen: up to 60 visible buttons and texts, with their roles and positions. Covered elements are left out. |
+| 2 | **Filter** | Phone | Password fields, typed text, one-time codes, banking and payment apps, the lock screen and notifications are removed or refused before anything leaves the phone. |
+| 3 | **Send** | Phone → server | The goal, the language and the filtered screen description go to the server over HTTPS, with the person's own Sarvam key. |
+| 4 | **Think** | Server → Sarvam | A reasoning model proposes the single next step as structured JSON. Two identical requests run at once, and the first reply that passes every check is used. |
+| 5 | **Check** | Server | Code decides whether the step may be spoken. The target must be on this screen, quoted words must really be there, codes, links and amounts that are not on screen are never said, and the step must make progress. The spoken line is checked to be in the person's language and translated if needed. If nothing passes, NativeGuide says it is not sure. |
+| 6 | **Speak** | Server → Sarvam | The instruction is turned into speech in the person's language. Fixed lines, such as "All done", are ready-written in all 11 languages. |
+| 7 | **Guide** | Phone | The phone speaks the step, shows the caption and highlights the target. It waits for the person to act, then reads the new screen and starts again at stage 1. |
 
-1. sends the screen description and the goal to a reasoning model, which proposes one step as structured JSON;
-2. checks the proposal in code: the target exists on this screen, the quoted words are really there, no unsafe text is spoken, and the step makes progress;
-3. turns the instruction into speech in the person's language.
+### Components
 
-To cut waiting time, the server can ask the same question twice at once and use the first reply that passes every check (`PLANNER_PARALLEL`).
+| Part | Component | Responsibility |
+|---|---|---|
+| **Android app** | Accessibility service (`service/`) | Receives screen events, only while a guidance session is running |
+| | Screen reader (`screen/`, `core/screen/`) | Builds the screen description and applies the window rules and privacy filters |
+| | Guide controller (`guide/`, `core/session/`) | Runs the session state machine: listen, confirm, plan, guide, finish |
+| | Overlay (`overlay/`) | Draws the bubble, captions, highlight ring and the typing-help card |
+| | Audio (`audio/`) | Records the request in memory and plays the spoken steps |
+| | Typing help (`typing/`) | Fills in a text box, only after the person says yes |
+| | Home and privacy (`home/`, `privacy/`) | Consent, the privacy notice, the key card and the language choice |
+| | Settings (`settings/`) | Stores preferences and keeps the Sarvam key encrypted |
+| **Server** | API (`api/`) | Endpoints, per-request key handling and fair daily limits per install |
+| | Services (`services/`) | Sessions, speech to text, the step planner, the talker, speech and language handling |
+| | Domain rules (`domain/`) | The planner prompt, step checks, answer rules, navigation and fixed phrases |
+| | Sarvam client (`sarvam/`) | One client for every Sarvam API, plus a fake for running offline |
 
-**Sarvam AI** powers every language feature.
+### Sarvam AI models
 
 | Purpose | Model |
 |---|---|
@@ -222,6 +273,14 @@ To cut waiting time, the server can ask the same question twice at once and use 
 | Translation | Mayura (`mayura:v1`) |
 | Language detection | Sarvam text language identification |
 | Text to speech | Bulbul (`bulbul:v4-flash`) |
+
+### Design principles
+
+- **The model proposes, code decides.** No instruction is spoken unless code has checked it against the live screen.
+- **One step at a time.** The screen is read again after every action, so the guide follows what really happened.
+- **Fail closed.** Unknown or sensitive windows are never read, and an unsafe or unsure step becomes "I'm not sure", never a guess.
+- **The person stays in control.** The app has no permission to tap, swipe or navigate.
+- **Nothing kept.** The server is stateless, with no database. Voice, screen text and keys live only for the length of a request.
 
 ### Tech stack
 
