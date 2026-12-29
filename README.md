@@ -13,8 +13,22 @@ You tell NativeGuide what you want to do. It guides you one step at a time, high
 
 Built for the Sarvam Year-End Hackathon 2026.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="25%"><img src="docs/images/listening.png" alt="NativeGuide listening to a spoken request in Chrome" width="200"></td>
+    <td align="center" width="25%"><img src="docs/images/thinking.png" alt="NativeGuide thinking about the next step" width="200"></td>
+    <td align="center" width="25%"><img src="docs/images/answer-tamil.png" alt="The answer quoted in Tamil and highlighted on the page" width="200"></td>
+    <td align="center" width="25%"><img src="docs/images/answer-bengali.png" alt="The answer quoted in Bengali and highlighted on the page" width="200"></td>
+  </tr>
+</table>
+
+*Screenshots from the Android emulator: asking "What is the temperature now?" on a weather page in Chrome.*
+
 ## Contents
 
+- [Screenshots](#screenshots)
 - [Why NativeGuide](#why-nativeguide)
 - [Features](#features)
 - [How it works](#how-it-works)
@@ -30,7 +44,7 @@ Built for the Sarvam Year-End Hackathon 2026.
 
 ## Why NativeGuide
 
-Millions of people in India are using a smartphone for the first time. Many of them can't read English menus, and they often depend on someone else for simple tasks like making the text bigger, searching for a video or booking a ride. Apps that take over the phone do the task for them, so they never learn how. NativeGuide works like a patient friend sitting beside them: it explains the next step in their language and lets them do it themselves.
+Millions of people in India are using a smartphone for the first time. Many of them can't read English menus, and they often depend on someone else for simple tasks like changing a setting, searching for a video or booking a ride. Apps that take over the phone do the task for them, so they never learn how. NativeGuide works like a patient friend sitting beside them: it explains the next step in their language and lets them do it themselves.
 
 ## Features
 
@@ -76,18 +90,6 @@ sequenceDiagram
 6. **It looks again.** When the screen changes, NativeGuide reads it again and gives the next step, until the task is done. Then the bubble goes back to rest until you tap it again.
 
 ## Examples
-
-### Make the text bigger (phone Settings)
-
-| | NativeGuide says | Highlights | You do |
-|---|---|---|---|
-| 1 | "I heard: Make the text bigger. Is that right?" | | Say **Yes** |
-| 2 | "Tap Display." | **Display** | Tap Display |
-| 3 | "Tap Display size and text." | **Display size and text** | Tap it |
-| 4 | "Tap Make larger next to Font size." | **Make larger** | Tap it until the text is big enough |
-| 5 | "All done. Well done!" | | |
-
-The model words each instruction itself, so the exact wording can differ.
 
 ### Ask a question in Chrome
 
