@@ -55,3 +55,7 @@ android/*/bin/
 
 # Local scorecard reports (not published)
 docs/scorecard/
+
+# Internal reports and plans (not published)
+docs/reports/
+docs/superpowers/
