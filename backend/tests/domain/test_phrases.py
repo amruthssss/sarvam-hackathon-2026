@@ -4,7 +4,7 @@ import pytest
 
 from nativeguide.domain.guards import mentions_secret
 from nativeguide.domain.models import Language
-from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
+from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase, with_closing
 
 # L-BE: every language has its fixed lines, as English does.
 TESTED = list(Language)
@@ -38,6 +38,7 @@ def test_english_source_texts() -> None:
         ),
         PhraseKey.TYPE_YOURSELF: "Please type it yourself. I will wait.",
         PhraseKey.TAP_WHEN_READY: "Tap me when it's ready.",
+        PhraseKey.THANK_YOU: "Thank you for using NativeGuide!",
     }
 
 
@@ -143,3 +144,21 @@ def test_tap_when_ready_translations() -> None:
     # Review ANS-PAR, m-4: added to the planner's own cannot_see line.
     assert phrase(PhraseKey.TAP_WHEN_READY, Language.HI) == "तैयार होने पर मुझे दबाइए।"
     assert phrase(PhraseKey.TAP_WHEN_READY, Language.KN) == "ಸಿದ್ಧವಾದಾಗ ನನ್ನನ್ನು ಒತ್ತಿ."
+
+
+@pytest.mark.parametrize("language", TESTED)
+def test_with_closing_ends_a_line_with_the_thank_you_line(language: Language) -> None:
+    done = phrase(PhraseKey.TASK_DONE, language)
+    thanks = phrase(PhraseKey.THANK_YOU, language)
+
+    assert with_closing(done, language) == f"{done} {thanks}"
+    assert with_closing(done, language).endswith(thanks)
+
+
+@pytest.mark.parametrize("language", TESTED)
+def test_the_thank_you_line_is_one_short_sentence(language: Language) -> None:
+    thanks = phrase(PhraseKey.THANK_YOU, language)
+
+    assert len(thanks.split()) <= 6
+    assert thanks.endswith("!")
+    assert "⟦" not in thanks and "⟧" not in thanks

@@ -1,7 +1,7 @@
 """The FastAPI app and its composition root.
 
 Run with `uvicorn nativeguide.api.app:get_app --factory`. Error bodies never contain screen
-text, transcripts, transcription ids or configuration values.
+text, app names, transcripts, transcription ids or configuration values.
 
 A spoken turn takes two requests (contract v0.2): POST /v1/transcribe only transcribes, and
 POST /v1/step plans only from a goal the user confirmed. /v1/step accepts no audio.
@@ -54,7 +54,7 @@ from nativeguide.domain.models import (
     TranscribeRequest,
     TranscribeResponse,
 )
-from nativeguide.domain.phrases import PhraseKey, phrase
+from nativeguide.domain.phrases import PhraseKey, phrase, with_closing
 from nativeguide.domain.policy import load_denylist
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.http import SarvamHttp
@@ -79,6 +79,8 @@ PREWARM_LANGUAGES = tuple(Language)  # every language alike (L-BE)
 PREWARM_CONCURRENCY = 3
 PREWARM_TIMEOUT_S = 180.0
 """143 syntheses at 3 at once; best effort in the background, never blocking startup."""
+_NOT_SAID_ALONE = frozenset({PhraseKey.I_HEARD, PhraseKey.THANK_YOU})
+"""I_HEARD is a template; THANK_YOU only ever ends a task_done."""
 
 CANNED_DEMO_REPLY = json.dumps(
     {
@@ -376,7 +378,8 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
 
 
 async def _prewarm(speech: Speaker) -> None:
-    """Synthesise every fixed phrase in every language so the speech cache holds them.
+    """Synthesise every fixed phrase in every language so the speech cache holds them, as a
+    response says it: TASK_DONE with its THANK_YOU closing (F), which is never said alone.
 
     At most PREWARM_CONCURRENCY at once and PREWARM_TIMEOUT_S in all. Failures are logged by
     phrase key, never with content, and are not raised.
@@ -387,6 +390,8 @@ async def _prewarm(speech: Speaker) -> None:
         async with gate:
             try:
                 text = phrase(key, language)
+                if key is PhraseKey.TASK_DONE:
+                    text = with_closing(text, language)
                 await speech.speak(text, language)
             except Exception as error:  # SarvamError or anything unexpected: carry on
                 _log.warning(
@@ -400,7 +405,7 @@ async def _prewarm(speech: Speaker) -> None:
         async with asyncio.timeout(PREWARM_TIMEOUT_S), asyncio.TaskGroup() as group:
             for language in PREWARM_LANGUAGES:
                 for key in PhraseKey:
-                    if key is not PhraseKey.I_HEARD:  # a template, never spoken as it is
+                    if key not in _NOT_SAID_ALONE:
                         group.create_task(warm(language, key))
     except TimeoutError:
         _log.warning("prewarm_timed_out")

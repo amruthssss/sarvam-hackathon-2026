@@ -21,7 +21,8 @@ _log = logging.getLogger(__name__)
 
 DEFAULT_MAX_BODY_BYTES: Final = 256 * 1024
 """Every route but /v1/transcribe. The largest screen the contract allows (60 elements with
-300-character labels) is under half of it, even with every character JSON-escaped."""
+300-character labels) is under half of it, even with every character JSON-escaped; with the
+largest app list as well (150 names of 40 characters) the step request is under 60% of it."""
 AUDIO_BYTES: Final = 30 * 16_000 * 2 + 44
 """The largest audio part /v1/transcribe accepts: 30 s of 16 kHz mono 16-bit PCM plus the WAV
 header. The same number as app.MAX_AUDIO_BYTES, which a test pins."""

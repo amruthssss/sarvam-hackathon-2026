@@ -2,7 +2,7 @@
 
 import unicodedata
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -177,13 +177,61 @@ class ConfirmedGoal(_Model):
     text: str = Field(min_length=1, max_length=MAX_CONFIRMED_GOAL_CHARS)
 
 
+MAX_INSTALLED_APPS = 150
+"""`installed_apps` holds at most this many names as sent; a longer list gets 422, as
+`elements` over 60 does. The phone keeps to it."""
+MAX_APP_NAME_CHARS = 40
+"""An app name is at most this many characters (code points) once cleaned; longer gets 422."""
+MAX_RAW_APP_NAME_CHARS = 4 * MAX_APP_NAME_CHARS
+"""An app name as sent, before cleaning: the cap is checked first, as for typed text."""
+_APP_NAME_JOINERS = frozenset("\u200c\u200d")
+"""Kept: Indic names need them. Every other control or format character is removed."""
+
+
+def _clean_app_name(name: str) -> str:
+    """Whitespace runs (line breaks included) become one space, control and format characters
+    go (Pydantic already refuses lone surrogates), the ends are trimmed; NFC comes only after
+    the length check, so it stays cheap. The error never quotes the name."""
+    kept = []
+    for char in name:
+        if char.isspace():
+            kept.append(" ")
+        elif char in _APP_NAME_JOINERS or unicodedata.category(char) not in ("Cc", "Cf"):
+            kept.append(char)
+    text = " ".join("".join(kept).split())
+    if len(text) > MAX_APP_NAME_CHARS:
+        raise ValueError(f"each app name must be at most {MAX_APP_NAME_CHARS} characters")
+    return unicodedata.normalize("NFC", text)
+
+
 class StepRequest(_Model):
+    # Error messages never echo the request (app names, screen text): defence in depth.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     session_id: str
     language: Language
     screen: ScreenSnapshot
     last_step: LastStep | None = None
     step_id: str = Field(min_length=1, max_length=MAX_ID_CHARS)
     confirmed_goal: ConfirmedGoal | None = None
+    installed_apps: tuple[Annotated[str, Field(max_length=MAX_RAW_APP_NAME_CHARS)], ...] = Field(
+        default=(), max_length=MAX_INSTALLED_APPS, repr=False
+    )
+    """Names of apps on the phone, sent only after the person turned the app list on (banking
+    and payment apps are left out on the phone). Omitted or null: none, as before. Cleaned
+    (_clean_app_name), then blanks and repeats are dropped, in the order sent. Used only in
+    this request's planner prompt: never stored, never logged, and kept out of repr."""
+
+    @field_validator("installed_apps", mode="before")
+    @classmethod
+    def _null_is_none(cls, value: object) -> object:
+        return () if value is None else value
+
+    @field_validator("installed_apps")
+    @classmethod
+    def _clean_app_names(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        names = (_clean_app_name(name) for name in value)
+        return tuple(dict.fromkeys(name for name in names if name))
 
 
 class TranscribeStatus(StrEnum):

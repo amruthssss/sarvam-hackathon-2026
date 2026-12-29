@@ -11,7 +11,7 @@ A next_step the phone dropped unseen and re-planned (ruling X6) is taken back be
 request is answered, so the history, the recap guard and the step cap never count it.
 
 Sarvam failures degrade to a safe response; they never reach the client. Log records carry
-event keys, names and numbers only, never screen text, transcripts or instructions.
+event keys, names and numbers only, never screen text, app names, transcripts or instructions.
 """
 
 import asyncio
@@ -60,7 +60,7 @@ from nativeguide.domain.navigation import (
     render_discrepancy,
     render_visits,
 )
-from nativeguide.domain.phrases import PhraseKey, phrase
+from nativeguide.domain.phrases import PhraseKey, phrase, with_closing
 from nativeguide.domain.policy import ScreenAction, classify_screen
 from nativeguide.domain.prompt import (
     LANGUAGE_NAMES,
@@ -463,6 +463,7 @@ class StepService:
         *,
         given_labels: frozenset[str] = frozenset(),
         deadline: float | None = None,
+        installed_apps: tuple[str, ...] = (),
     ) -> PlannedStep:
         """The whole planning pipeline for one screen, with no session side effects: the
         prompt, the thinker, extraction, parsing, the guards, the verifier and the code rules,
@@ -472,6 +473,8 @@ class StepService:
         `screen` is scrubbed here, whoever calls (scrub_snapshot is idempotent, so a screen
         /v1/step already scrubbed is unchanged). `history`, `visits` and `given_labels` are
         read, never changed; `given_labels` are the labels a task_done recap may quote again.
+        `installed_apps` (the phone's opted-in app list, already cleaned by StepRequest) goes
+        into every attempt's prompt and nowhere else: it is never stored or logged.
         Planning ends by `deadline` (default: the step budget from now); past it the result
         has no decision and failure "budget".
 
@@ -509,6 +512,7 @@ class StepService:
                     last_step,
                     given_labels,
                     deadline,
+                    installed_apps,
                 )
         except TimeoutError:
             _log.warning("step_budget_exceeded")
@@ -527,6 +531,7 @@ class StepService:
         last_step: LastStep | None,
         given_labels: frozenset[str],
         deadline: float,
+        installed_apps: tuple[str, ...],
     ) -> None:
         """plan_step's attempts, recorded in `planned`."""
         reported = _reported_visit(visits, last_step)
@@ -560,6 +565,7 @@ class StepService:
                 invalid_fields=invalid_fields,
                 visited=visited,
                 discrepancy=discrepancy,
+                installed_apps=installed_apps,
             )
             planned.attempts += 1
             planned.cant_see_here = False
@@ -720,6 +726,7 @@ class StepService:
             req.last_step,
             given_labels=frozenset(session.given_labels),
             deadline=deadline,
+            installed_apps=req.installed_apps,
         )
         turn.planner_attempts += planned.attempts
         turn.cant_see_here = planned.cant_see_here
@@ -742,6 +749,7 @@ class StepService:
         """`abstain` is the fixed line said when no decision passed (`decision` None). With
         `type_yourself` the step's own words are never said: TYPE_YOURSELF is said instead.
         With `fixed_done` a task_done's words are never said: TASK_DONE is said instead.
+        Every task_done ends with the THANK_YOU line (_thanked).
         """
         if decision is None:
             self._advance(session, Event.need_help)
@@ -751,14 +759,16 @@ class StepService:
             # ANS: an element named by a task_done shows the answer (the guards checked it).
             answer = req.screen.element(decision.element_id) if decision.element_id else None
             if fixed_done:  # its words state a number the screen does not show
-                return await self._fixed(
+                done = await self._fixed(
                     req,
                     PhraseKey.TASK_DONE,
                     StepStatus.task_done,
                     None if answer is None else answer.bounds,
                     element_id=None if answer is None else answer.id,
                 )
-            return await self._recap(req, decision.instruction, deadline, answer)
+            else:
+                done = await self._recap(req, decision.instruction, deadline, answer)
+            return self._thanked(done, req.language)
 
         if type_yourself:  # its instruction may spell out the words that failed
             text: str | None = await self._phrase(PhraseKey.TYPE_YOURSELF, req.language)
@@ -850,6 +860,17 @@ class StepService:
             bounds=bounds,
             instruction=f"{recap} {closing}".rstrip(),
         )
+
+    def _thanked(self, done: StepResponse, language: Language) -> StepResponse:
+        """`done` (a task_done) with the THANK_YOU line last (F). Added only here, after every
+        check of its words (quotes, numbers, secrets, length, language), which therefore judge
+        them exactly as before; its element and bounds are unchanged. The closing is a fixed
+        line in `language`, so it is never sent to the language repair. A fixed line followed
+        by it is still fixed words for everyone: the phrase voice speaks it (prewarmed)."""
+        text = with_closing(done.instruction, language)
+        if done.instruction in self._phrase_texts:
+            self._phrase_texts.add(text)
+        return done.model_copy(update={"instruction": text})
 
     async def _spoken_instruction(
         self, instruction: str, language: Language, deadline: float

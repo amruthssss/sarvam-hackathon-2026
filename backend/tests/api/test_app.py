@@ -24,7 +24,7 @@ from nativeguide.config import ConfigError, Settings, load_settings
 from nativeguide.domain.guards import check_decision, mentions_secret, parse_decision
 from nativeguide.domain.labels import word_count
 from nativeguide.domain.models import Language, ScreenSnapshot
-from nativeguide.domain.phrases import PhraseKey
+from nativeguide.domain.phrases import PhraseKey, phrase, with_closing
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.port import SarvamError
 from nativeguide.services.sessions import SessionStore
@@ -575,8 +575,9 @@ async def test_startup_prewarms_fixed_phrases_in_live_mode_only() -> None:
     async with running(app):
         await app.state.prewarm
     speaks = [call for call in live.calls if call[0] == "speak"]
-    # Not the I_HEARD template; TYPE_YOURSELF shares USER_INPUT's text, synthesised once.
-    assert len(speaks) == (len(PhraseKey) - 2) * len(TESTED) == 143  # 11 languages
+    # Not the I_HEARD template, nor THANK_YOU alone (TASK_DONE is warmed with it, as said);
+    # TYPE_YOURSELF shares USER_INPUT's text, synthesised once.
+    assert len(speaks) == (len(PhraseKey) - 3) * len(TESTED) == 143  # 11 languages
     assert sorted(set(speaks)) == sorted(("speak", lang.value) for lang in TESTED)
 
     fake = FakeSarvam(chat_replies=[])
@@ -1234,3 +1235,137 @@ def test_get_app_builds_settings_from_the_environment(monkeypatch: pytest.Monkey
 def test_create_app_sets_the_configured_log_level() -> None:
     create_app(settings(log_level="debug"), port=FakeSarvam(chat_replies=[]))
     assert logging.getLogger("nativeguide").level == logging.DEBUG
+
+
+# --- installed_apps: the opted-in app list ----------------------------------------------
+
+APP_SENTINEL = "Zebra Lantern Cabs"
+
+
+class RecordingLiveFake(LiveFake):
+    """Keeps the planner messages, so a test can see what reached the prompt."""
+
+    def __init__(self, chat_replies: list[str]) -> None:
+        super().__init__(chat_replies=chat_replies, transcript=GOAL)
+        self.messages: list[list[dict[str, str]]] = []
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, object] | None,
+        *,
+        model: str | None = None,
+    ) -> str:
+        if json_schema is not None:
+            self.messages.append(messages)
+        return await super().chat(messages, json_schema, model=model)
+
+
+async def test_a_step_with_installed_apps_plans_with_them(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    port = RecordingLiveFake([reply(), reply()])
+    async with running(create_app(settings(), port=port)) as client:
+        session_id = await new_session(client)
+        goal = await confirm_goal(client, session_id)
+        body = step_request(session_id, confirmed_goal=goal, installed_apps=["Ola", APP_SENTINEL])
+        response = await client.post("/v1/step", data={"request": body})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "next_step"
+    assert port.messages  # one or more parallel planner calls, each with the list
+    assert all(f'"Ola", "{APP_SENTINEL}"' in messages[-1]["content"] for messages in port.messages)
+    assert APP_SENTINEL not in response.text
+    assert APP_SENTINEL not in caplog.text
+    assert all(APP_SENTINEL not in str(record.__dict__) for record in caplog.records)
+
+
+async def test_an_old_step_request_without_installed_apps_still_plans() -> None:
+    port = RecordingLiveFake([reply(), reply()])
+    async with running(create_app(settings(), port=port)) as client:
+        response = await client.post("/v1/step", data={"request": await confirmed_step(client)})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "next_step"
+    assert port.messages
+    assert all("Apps on this phone" not in messages[-1]["content"] for messages in port.messages)
+
+
+@pytest.mark.parametrize(
+    "apps",
+    [
+        [APP_SENTINEL] + [f"App {number}" for number in range(150)],
+        ["Ola", APP_SENTINEL + "x" * 30],
+        [APP_SENTINEL, 7],
+    ],
+    ids=["over_150", "name_over_40", "not_a_string"],
+)
+async def test_a_bad_app_list_gets_422_without_echoing_or_logging_it(
+    apps: list[object], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with running(create_app(settings(), port=FakeSarvam(chat_replies=[]))) as client:
+        response = await client.post(
+            "/v1/step", data={"request": step_request("x", installed_apps=apps)}
+        )
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"] == "validation"
+    for item in body["detail"]:
+        assert set(item) == {"loc", "msg", "type"}
+        assert item["loc"][:3] == ["body", "request", "installed_apps"]
+    assert APP_SENTINEL not in response.text
+    assert APP_SENTINEL not in caplog.text
+    assert all(APP_SENTINEL not in str(record.__dict__) for record in caplog.records)
+
+
+class SpokenTextLiveFake(LiveFake):
+    """Also keeps every text it synthesised (test-only)."""
+
+    def __init__(self, chat_replies: list[str]) -> None:
+        super().__init__(chat_replies=chat_replies, transcript=GOAL, lid="en-IN")
+        self.spoken: list[str] = []
+
+    async def speak(self, text: str, language: Language) -> bytes:
+        self.spoken.append(text)
+        return await super().speak(text, language)
+
+
+async def test_the_fixed_done_line_is_prewarmed_with_its_thanks() -> None:
+    live = SpokenTextLiveFake(chat_replies=[])
+    app = create_app(settings(), port=live)
+    async with running(app):
+        await app.state.prewarm
+
+    for language in TESTED:
+        done = phrase(PhraseKey.TASK_DONE, language)
+        assert with_closing(done, language) in live.spoken
+        assert done not in live.spoken  # never said alone any more
+        assert phrase(PhraseKey.THANK_YOU, language) not in live.spoken
+
+
+async def test_a_fixed_done_reply_with_thanks_is_served_from_the_cache() -> None:
+    three = json.dumps(
+        {
+            "status": "task_done",
+            "element_id": "",
+            "action": "none",
+            "instruction": "Done. Two. Three.",
+            "done_when": {"kind": "screen_changed", "value": ""},
+        }
+    )
+    live = SpokenTextLiveFake(chat_replies=[three, three])
+    app = create_app(settings(), port=live)
+    async with running(app) as client:
+        await app.state.prewarm
+        body = await confirmed_step(client)
+        before = len(live.spoken)
+        response = await client.post("/v1/step", data={"request": body})
+
+    done = with_closing(phrase(PhraseKey.TASK_DONE, Language.EN), Language.EN)
+    assert response.json()["status"] == "task_done"
+    assert response.json()["instruction"] == done
+    assert response.json()["delivery"] == "spoken"
+    assert live.spoken[before:] == []

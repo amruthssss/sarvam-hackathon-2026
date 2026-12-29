@@ -428,3 +428,34 @@ async def test_app_errors_under_the_cap_go_up_unchanged() -> None:
         await BodyLimit(broken)(http_scope("/v1/step", []), *ends(wire))
 
     assert wire.sent == []
+
+
+async def test_the_largest_step_request_with_an_app_list_is_under_the_cap() -> None:
+    # The largest screen plus the largest app list (150 names of 40 Devanagari characters,
+    # each escaped by json.dumps to 6 bytes) still fits the /v1/step cap.
+    app = create_app(settings())
+    async with running(app) as client:
+        session_id = await new_session(client)
+        heard = await client.post(
+            "/v1/transcribe",
+            data={
+                "request": json.dumps(
+                    {"session_id": session_id, "transcription_id": "t1", "language": "en-IN"}
+                )
+            },
+            files={"audio": ("speech.wav", wav(16), "audio/wav")},
+        )
+        step = {
+            "session_id": session_id,
+            "step_id": "s1",
+            "language": "en-IN",
+            "screen": full_screen(),
+            "last_step": None,
+            "confirmed_goal": {"transcription_id": "t1", "text": heard.json()["transcript"]},
+            "installed_apps": [f"{number:03d}" + "ऐ" * 37 for number in range(150)],
+        }
+        planned = await client.post("/v1/step", files={"request": (None, json.dumps(step))})
+
+    assert heard.status_code == 200
+    assert int(planned.request.headers["content-length"]) < DEFAULT_MAX_BODY_BYTES
+    assert planned.status_code == 200

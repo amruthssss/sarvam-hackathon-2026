@@ -438,3 +438,129 @@ def test_planner_decision_text_to_type_defaults_to_none() -> None:
     typed = decision.model_validate({**decision.model_dump(), "text_to_type": "cooking videos"})
     assert typed.text_to_type == "cooking videos"
     assert "cooking videos" not in repr(typed)
+
+
+# --- installed_apps: the opted-in list of app names (v2, stream C) ---------------
+
+
+def with_apps(apps: object) -> dict[str, object]:
+    return {**make_request_data(), "installed_apps": apps}
+
+
+def test_a_request_without_installed_apps_has_none() -> None:
+    # Old phones, and a person who has not turned the app list on.
+    assert StepRequest.model_validate(make_request_data()).installed_apps == ()
+    assert StepRequest.model_validate(with_apps(None)).installed_apps == ()
+    assert StepRequest.model_validate(with_apps([])).installed_apps == ()
+
+
+def test_installed_apps_are_accepted_in_their_order() -> None:
+    request = StepRequest.model_validate(with_apps(["Ola", "Uber", "WhatsApp"]))
+
+    assert request.installed_apps == ("Ola", "Uber", "WhatsApp")
+
+
+def test_installed_apps_arrive_through_the_json_the_phone_sends() -> None:
+    raw = json.dumps(with_apps(["Ola", "Google Maps"]))
+
+    assert StepRequest.model_validate_json(raw).installed_apps == ("Ola", "Google Maps")
+
+
+def test_installed_app_names_are_trimmed_and_cleaned() -> None:
+    request = StepRequest.model_validate(
+        with_apps(
+            [
+                "  Ola  ",
+                "Google\nMaps",
+                "Zoom\t  Meetings",
+                "Uber\x00",
+                "\u202eYouTube\u202c",  # bidirectional controls
+                "Pho\u200bne",  # an invisible format character
+                "Cafe\u0301",  # composed to NFC
+            ]
+        )
+    )
+
+    assert request.installed_apps == (
+        "Ola",
+        "Google Maps",
+        "Zoom Meetings",
+        "Uber",
+        "YouTube",
+        "Phone",
+        "Caf\u00e9",
+    )
+
+
+def test_a_lone_surrogate_in_an_app_name_is_refused() -> None:
+    # As in every string of the request: Pydantic refuses it before any cleaning.
+    with pytest.raises(ValidationError):
+        StepRequest.model_validate(with_apps(["Ca\ud800mera"]))
+
+
+def test_a_joiner_inside_an_indic_app_name_is_kept() -> None:
+    name = "\u0c95\u0ccd\u200d\u0c95"  # Kannada with a zero-width joiner
+
+    assert StepRequest.model_validate(with_apps([name])).installed_apps == (name,)
+
+
+def test_empty_and_duplicate_app_names_are_dropped() -> None:
+    request = StepRequest.model_validate(
+        with_apps(["Ola", "", "   ", "\x07", " Ola", "Uber", "Ola", "Caf\u00e9", "Cafe\u0301"])
+    )
+
+    assert request.installed_apps == ("Ola", "Uber", "Caf\u00e9")
+
+
+def test_at_most_150_installed_apps_are_accepted() -> None:
+    names = [f"App {number}" for number in range(151)]
+
+    assert len(StepRequest.model_validate(with_apps(names[:150])).installed_apps) == 150
+    with pytest.raises(ValidationError) as caught:
+        StepRequest.model_validate(with_apps(names))
+    assert [error["loc"] for error in caught.value.errors()] == [("installed_apps",)]
+
+
+def test_the_150_limit_counts_the_names_as_sent() -> None:
+    # Like `elements`: an oversized list is refused (422), never cut, even when blanks or
+    # repeats would have been dropped.
+    with pytest.raises(ValidationError):
+        StepRequest.model_validate(with_apps(["Ola"] * 151))
+
+
+def test_an_app_name_is_at_most_40_characters_once_trimmed() -> None:
+    longest = "x" * 40
+
+    assert StepRequest.model_validate(with_apps([longest])).installed_apps == (longest,)
+    assert StepRequest.model_validate(with_apps([f"  {longest}\n"])).installed_apps == (longest,)
+    with pytest.raises(ValidationError) as caught:
+        StepRequest.model_validate(with_apps(["Ola", "y" * 41]))
+    assert [error["loc"][0] for error in caught.value.errors()] == ["installed_apps"]
+
+
+def test_an_app_name_is_at_most_160_characters_as_sent() -> None:
+    assert StepRequest.model_validate(with_apps(["Ola" + " " * 157])).installed_apps == ("Ola",)
+    with pytest.raises(ValidationError):
+        StepRequest.model_validate(with_apps(["Ola" + " " * 158]))
+
+
+@pytest.mark.parametrize("apps", ["Ola", [1, 2], [["Ola"]], {"name": "Ola"}])
+def test_installed_apps_must_be_a_list_of_strings(apps: object) -> None:
+    with pytest.raises(ValidationError):
+        StepRequest.model_validate(with_apps(apps))
+
+
+def test_installed_app_names_stay_out_of_repr_and_errors() -> None:
+    secret = "Zebra Lantern Cabs"
+    request = StepRequest.model_validate(with_apps([secret]))
+
+    assert secret not in repr(request)
+    assert secret not in str(request)
+    for bad in ([secret] * 151, [secret, secret + "x" * 40]):
+        with pytest.raises(ValidationError) as caught:
+            StepRequest.model_validate(with_apps(bad))
+        assert secret not in str(caught.value)
+        assert secret not in repr(caught.value)
+        assert secret not in json.dumps(
+            caught.value.errors(include_url=False, include_context=False, include_input=False)
+        )

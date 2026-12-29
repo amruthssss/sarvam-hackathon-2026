@@ -28,8 +28,8 @@ from nativeguide.domain.models import (
     UiElement,
 )
 from nativeguide.domain.navigation import render_visits
-from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
-from nativeguide.domain.prompt import PLANNER_SCHEMA
+from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase, with_closing
+from nativeguide.domain.prompt import PLANNER_SCHEMA, build_planner_messages
 from nativeguide.domain.scrub import scrub_snapshot
 from nativeguide.domain.state import SessionState
 from nativeguide.domain.verifier import screen_key
@@ -145,6 +145,7 @@ def request(
     last_step: LastStep | None = None,
     language: Language = Language.EN,
     confirmed_goal: ConfirmedGoal | None = None,
+    installed_apps: tuple[str, ...] = (),
 ) -> StepRequest:
     return StepRequest(
         session_id=session.id,
@@ -153,6 +154,7 @@ def request(
         last_step=last_step,
         step_id=step_id,
         confirmed_goal=confirmed_goal,
+        installed_apps=installed_apps,
     )
 
 
@@ -701,7 +703,10 @@ async def test_task_done_speaks_the_recap_and_the_closing_line(
         )
     )
 
-    expected = "You opened Display and turned on Dark theme. " + ENGLISH[PhraseKey.TRY_ALONE]
+    expected = with_closing(
+        "You opened Display and turned on Dark theme. " + ENGLISH[PhraseKey.TRY_ALONE],
+        Language.EN,
+    )
     assert response.status is StepStatus.task_done
     assert response.instruction == expected
     assert audio_of(response) == b"ID3fake:" + expected.encode()
@@ -730,8 +735,9 @@ async def test_a_long_or_many_sentence_recap_falls_back_to_the_fixed_phrase(
     response = await service.handle(request(session))
 
     assert response.status is StepStatus.task_done
-    assert response.instruction == ENGLISH[PhraseKey.TASK_DONE]
-    assert audio_of(response) == b"ID3fake:" + ENGLISH[PhraseKey.TASK_DONE].encode()
+    done = with_closing(ENGLISH[PhraseKey.TASK_DONE], Language.EN)
+    assert response.instruction == done
+    assert audio_of(response) == b"ID3fake:" + done.encode()
     assert session.state is SessionState.DONE
     assert "recap_rejected" in [r.getMessage() for r in caplog.records]
     assert "ZZSENTINEL" not in caplog.text
@@ -745,8 +751,8 @@ async def test_a_recap_of_exactly_two_sentences_and_40_words_is_spoken() -> None
 
     response = await service.handle(request(session))
 
-    assert response.instruction == f"{recap} {closing}"
-    assert len(response.instruction.split()) == 40
+    assert response.instruction == with_closing(f"{recap} {closing}", Language.EN)
+    assert len(f"{recap} {closing}".split()) == 40  # the thank-you line is not counted
 
 
 async def test_a_recap_asking_for_a_code_falls_back() -> None:
@@ -825,7 +831,7 @@ async def test_a_kannada_recap_ends_with_the_kannada_closing() -> None:
 
     closing = phrase(PhraseKey.TRY_ALONE, Language.KN)
     assert response.status is StepStatus.task_done
-    assert response.instruction == f"ನೀವು Display ತೆರೆದಿರಿ. {closing}"
+    assert response.instruction == with_closing(f"ನೀವು Display ತೆರೆದಿರಿ. {closing}", Language.KN)
 
 
 async def test_planner_need_user_speaks_its_question() -> None:
@@ -2679,7 +2685,9 @@ async def test_a_label_an_earlier_shown_step_gave_survives_the_rollback() -> Non
     assert port.seen[2][1] == {"Display"}
     assert f'Not on this screen: "{UNSHOWN}".' in port.messages[3][-1]["content"]
     assert response.status is StepStatus.task_done
-    assert response.instruction == "You opened Display. " + ENGLISH[PhraseKey.TRY_ALONE]
+    assert response.instruction == with_closing(
+        "You opened Display. " + ENGLISH[PhraseKey.TRY_ALONE], Language.EN
+    )
     assert len(chat_calls(port)) == 4
 
 
@@ -4008,8 +4016,11 @@ async def test_a_task_done_points_at_the_answer_on_screen() -> None:
 
     assert response.status is StepStatus.task_done
     assert (response.element_id, response.bounds) == ("e2", ANSWER_BOUNDS)
-    # No closing line after an answer, so the quote always fits (ANS item 4).
-    assert response.instruction == f"The answer is shown here: {ANSWER_QUOTE}."
+    # No try-alone line after an answer, so the quote always fits (ANS item 4); the thank-you
+    # line comes after every check (F).
+    assert response.instruction == with_closing(
+        f"The answer is shown here: {ANSWER_QUOTE}.", Language.EN
+    )
     assert (response.action, response.done_when, response.text_to_type) == (None, None, None)
     assert audio_of(response) == f"ID3fake:{response.instruction}".encode()
 
@@ -4021,7 +4032,9 @@ async def test_a_recap_without_an_element_is_as_before() -> None:
 
     assert response.status is StepStatus.task_done
     assert (response.element_id, response.bounds) == (None, None)
-    assert response.instruction == f"It is done. {ENGLISH[PhraseKey.TRY_ALONE]}"
+    assert response.instruction == with_closing(
+        f"It is done. {ENGLISH[PhraseKey.TRY_ALONE]}", Language.EN
+    )
 
 
 async def test_a_rejected_answer_recap_still_points_at_the_answer() -> None:
@@ -4031,7 +4044,7 @@ async def test_a_rejected_answer_recap_still_points_at_the_answer() -> None:
     response = await service.handle(request(session, screen=weather_screen()))
 
     assert response.status is StepStatus.task_done
-    assert response.instruction == ENGLISH[PhraseKey.TASK_DONE]
+    assert response.instruction == with_closing(ENGLISH[PhraseKey.TASK_DONE], Language.EN)
     assert (response.element_id, response.bounds) == ("e2", ANSWER_BOUNDS)
 
 
@@ -4074,8 +4087,8 @@ async def test_the_answer_quote_stays_untranslated() -> None:
 
     response = await service.handle(request(session, screen=weather_screen(), language=Language.KN))
 
-    assert response.instruction == (
-        f"The answer is shown here: {ANSWER_QUOTE}. \u0c87\u0cb2\u0ccd\u0cb2\u0cbf"
+    assert response.instruction == with_closing(
+        f"The answer is shown here: {ANSWER_QUOTE}. \u0c87\u0cb2\u0ccd\u0cb2\u0cbf", Language.KN
     )
     assert ("translate", "kn-IN") in port.calls
     assert response.bounds == ANSWER_BOUNDS
@@ -4136,7 +4149,7 @@ async def test_an_answer_with_full_stops_in_its_quote_is_said(
     response = await service.handle(request(session, screen=live_weather_screen(answer)))
 
     assert response.status is StepStatus.task_done
-    assert response.instruction == f"{LIVE_LEAD} {answer}"
+    assert response.instruction == with_closing(f"{LIVE_LEAD} {answer}", Language.EN)
     assert (response.element_id, response.bounds) == ("e2", LIVE_BOUNDS)
     assert audio_of(response) == f"ID3fake:{response.instruction}".encode()
     assert "recap_rejected" not in caplog.text
@@ -4166,7 +4179,8 @@ async def test_a_hindi_answer_with_full_stops_in_its_quote_is_said(
     )
 
     assert response.status is StepStatus.task_done
-    assert response.instruction == said  # the quoted answer exactly as on screen, untranslated
+    # The quoted answer exactly as on screen, untranslated; then the thank-you line.
+    assert response.instruction == with_closing(said, Language.HI)
     assert (response.element_id, response.bounds) == ("e2", LIVE_BOUNDS)
     assert (("translate", "hi-IN") in port.calls) is bool(suffix)
 
@@ -4337,7 +4351,7 @@ async def test_an_answer_whose_only_fault_is_a_number_ends_with_the_done_line() 
     response = await service.handle(request(session, screen=weather_screen()))
 
     assert response.status is StepStatus.task_done
-    assert response.instruction == ENGLISH[PhraseKey.TASK_DONE]
+    assert response.instruction == with_closing(ENGLISH[PhraseKey.TASK_DONE], Language.EN)
     assert (response.element_id, response.bounds) == ("e2", ANSWER_BOUNDS)
     assert session.state is SessionState.DONE
 
@@ -4349,7 +4363,7 @@ async def test_a_recap_whose_only_fault_is_a_number_ends_with_the_done_line() ->
     response = await service.handle(request(session))
 
     assert response.status is StepStatus.task_done
-    assert response.instruction == ENGLISH[PhraseKey.TASK_DONE]
+    assert response.instruction == with_closing(ENGLISH[PhraseKey.TASK_DONE], Language.EN)
     assert (response.element_id, response.bounds) == (None, None)
 
 
@@ -4371,7 +4385,7 @@ async def test_an_answer_ending_in_a_full_stop_is_said_without_a_second_one(join
 
     response = await service.handle(request(session, screen=live_weather_screen()))
 
-    assert response.instruction == f"Here is the answer: {LIVE_ANSWER}"
+    assert response.instruction == with_closing(f"Here is the answer: {LIVE_ANSWER}", Language.EN)
 
 
 async def test_a_step_label_ending_in_a_full_stop_gets_no_second_one() -> None:
@@ -4679,7 +4693,9 @@ async def test_a_double_danda_ends_a_recap_sentence() -> None:
 
     response = await service.handle(request(session, language=Language.HI))
 
-    assert response.instruction == phrase(PhraseKey.TASK_DONE, Language.HI)
+    assert response.instruction == with_closing(
+        phrase(PhraseKey.TASK_DONE, Language.HI), Language.HI
+    )
 
 
 @pytest.mark.parametrize("language", [Language.TA, Language.TE, Language.OD])
@@ -4693,3 +4709,231 @@ async def test_a_fixed_line_is_said_in_the_persons_language_without_a_call(
 
     assert response.instruction == phrase(PhraseKey.NEED_USER, language)
     assert not [call for call in port.calls if call[0] == "translate"]
+
+
+# --- installed_apps: the opted-in app list reaches the planner, and nothing else ---------
+
+APP_SENTINEL = "Zebra Lantern Cabs"
+APPS = ("Ola", "Uber", APP_SENTINEL)
+
+
+def user_messages(port: RecordingFake) -> list[str]:
+    return [messages[-1]["content"] for messages in port.messages]
+
+
+async def test_installed_apps_reach_the_planner_prompt() -> None:
+    port = RecordingFake([reply()])
+    service, session = make(port, goal="Book a cab")
+
+    response = await service.handle(request(session, installed_apps=APPS))
+
+    assert response.status is StepStatus.next_step
+    [user] = user_messages(port)
+    assert "Apps on this phone" in user
+    assert f'"Ola", "Uber", "{APP_SENTINEL}"' in user
+
+
+async def test_a_request_without_installed_apps_plans_exactly_as_before() -> None:
+    port = RecordingFake([reply()])
+    service, session = make(port, goal="Book a cab")
+
+    await service.handle(request(session))
+
+    [messages] = port.messages
+    assert messages == build_planner_messages(
+        "Book a cab", Language.EN, [], None, scrub_snapshot(settings_screen()), []
+    )
+    assert "Apps on this phone" not in messages[-1]["content"]
+
+
+async def test_the_retry_prompt_keeps_the_app_list() -> None:
+    port = RecordingFake(["this is not json", reply()])
+    service, session = make(port, goal="Book a cab")
+
+    await service.handle(request(session, installed_apps=APPS))
+
+    assert len(port.messages) == 2
+    assert all(APP_SENTINEL in user for user in user_messages(port))
+
+
+async def test_plan_step_takes_the_app_list_for_the_scorecard_seam() -> None:
+    port = RecordingFake([reply(), reply()])
+    service, _ = make(port)
+
+    common: dict[str, Any] = {
+        "goal": "Book a cab",
+        "language": Language.EN,
+        "screen": settings_screen(),
+        "history": [],
+        "visits": [],
+        "last_step": None,
+    }
+    await service.plan_step(**common)
+    await service.plan_step(**common, installed_apps=APPS)
+
+    without, with_apps = user_messages(port)
+    assert "Apps on this phone" not in without
+    assert APP_SENTINEL in with_apps
+
+
+async def test_installed_apps_are_not_kept_on_the_server() -> None:
+    port = RecordingFake([reply()])
+    service, session = make(port, goal="Book a cab")
+
+    response = await service.handle(request(session, installed_apps=APPS))
+
+    stored = session.responses["s1"]
+    assert stored == response
+    assert APP_SENTINEL not in repr(vars(session))
+    assert APP_SENTINEL not in repr(vars(service._sessions))
+    assert APP_SENTINEL not in repr(vars(service))
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        [reply()],  # planned at once
+        [reply(element_id="e9"), reply()],  # a guard failure, then a retry
+        ["not json", "{"],  # two unreadable replies: need_user
+    ],
+    ids=["planned", "guard_retry", "unreadable"],
+)
+async def test_installed_apps_are_never_logged(
+    replies: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    service, session = make(RecordingFake(replies), goal="Book a cab")
+
+    await service.handle(request(session, installed_apps=APPS))
+
+    assert caplog.records  # the outcome is logged, without the names
+    assert APP_SENTINEL not in caplog.text
+    assert all(APP_SENTINEL not in str(record.__dict__) for record in caplog.records)
+
+
+async def test_installed_apps_are_not_logged_when_the_planner_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    service, session = make(RecordingFake([], fail=frozenset({"chat"})), goal="Book a cab")
+
+    response = await service.handle(request(session, installed_apps=APPS))
+
+    assert response.status is StepStatus.need_user
+    assert "planner_call_failed" in caplog.text
+    assert APP_SENTINEL not in caplog.text
+    assert all(APP_SENTINEL not in str(record.__dict__) for record in caplog.records)
+
+
+# --- F: a finished task ends with a warm, fixed thank-you line --------------------------
+
+
+def thanks(language: Language = Language.EN) -> str:
+    return phrase(PhraseKey.THANK_YOU, language)
+
+
+@pytest.mark.parametrize("language", list(Language))
+async def test_a_task_done_recap_ends_with_the_thank_you_line(language: Language) -> None:
+    service, session = make(FakeSarvam([DONE_REPLY]), language=language)
+
+    response = await service.handle(request(session, language=language))
+
+    assert response.status is StepStatus.task_done
+    try_alone = phrase(PhraseKey.TRY_ALONE, language)
+    assert response.instruction == f"It is done. {try_alone} {thanks(language)}"
+    assert (response.element_id, response.bounds) == (None, None)
+    assert audio_of(response) == f"ID3fake:{response.instruction}".encode()
+
+
+@pytest.mark.parametrize("language", list(Language))
+async def test_the_fixed_done_line_ends_with_the_thank_you_line(language: Language) -> None:
+    three = done_reply("Done. Two. Three.")  # too many sentences: the fixed line instead
+    service, session = make(FakeSarvam([three]), language=language)
+
+    response = await service.handle(request(session, language=language))
+
+    assert response.status is StepStatus.task_done
+    assert response.instruction == f"{phrase(PhraseKey.TASK_DONE, language)} {thanks(language)}"
+
+
+async def test_an_answer_keeps_its_words_and_highlight_and_then_thanks() -> None:
+    service, session = make(FakeSarvam([answer_reply()]), goal=WEATHER_GOAL)
+
+    response = await service.handle(request(session, screen=weather_screen()))
+
+    assert response.status is StepStatus.task_done
+    assert (response.element_id, response.bounds) == ("e2", ANSWER_BOUNDS)
+    assert response.instruction == f"The answer is shown here: {ANSWER_QUOTE}. {thanks()}"
+    assert ENGLISH[PhraseKey.TRY_ALONE] not in response.instruction
+
+
+async def test_an_answer_that_states_a_number_is_still_the_fixed_line_then_thanks() -> None:
+    # The number check runs on the planner's words exactly as before; the closing is added
+    # only to what passed.
+    invented = answer_reply(f"It is 28 degrees: \u27e6{ANSWER_QUOTE}\u27e7.")
+    service, session = make(FakeSarvam([invented, invented]), goal=WEATHER_GOAL)
+
+    response = await service.handle(request(session, screen=weather_screen()))
+
+    assert response.status is StepStatus.task_done
+    assert "28" not in response.instruction
+    assert response.instruction == f"{ENGLISH[PhraseKey.TASK_DONE]} {thanks()}"
+    assert (response.element_id, response.bounds) == ("e2", ANSWER_BOUNDS)
+
+
+async def test_a_long_recap_is_judged_without_the_thank_you_line() -> None:
+    # 40 words with the try-alone line pass as before; the closing is not counted.
+    try_alone_words = len(ENGLISH[PhraseKey.TRY_ALONE].split())
+    recap = " ".join(["word"] * (40 - try_alone_words - 1)) + "."
+    service, session = make(FakeSarvam([done_reply(recap)]))
+
+    response = await service.handle(request(session))
+
+    assert response.instruction == f"{recap} {ENGLISH[PhraseKey.TRY_ALONE]} {thanks()}"
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        [reply()],  # next_step
+        [QUESTION_REPLY],  # the planner's own need_user
+        [reply(status="cannot_see", element_id="", action="none", instruction="Loading.")],
+        ["not json", "not json"],  # the fixed need_user line
+    ],
+    ids=["next_step", "planner_question", "planner_cannot_see", "fixed_need_user"],
+)
+async def test_only_a_task_done_says_thank_you(replies: list[str]) -> None:
+    service, session = make(FakeSarvam(replies))
+
+    response = await service.handle(request(session))
+
+    assert response.status is not StepStatus.task_done
+    assert thanks() not in response.instruction
+
+
+@pytest.mark.parametrize("key", ["refused", "user_input", "cannot_see"])
+async def test_screen_decided_lines_do_not_say_thank_you(key: str) -> None:
+    service, session = make(FakeSarvam([]))
+
+    response = await service.handle(request(session, screen=SHORT_CIRCUIT_SCREENS[key]))
+
+    assert thanks() not in response.instruction
+
+
+async def test_the_fixed_done_line_with_thanks_is_spoken_by_the_phrase_voice() -> None:
+    personal, shared = RecordingSpeaker("personal"), RecordingSpeaker("shared")
+    store = SessionStore()
+    session = store.create(Language.EN)
+    seed_goal_into(session, "Make the text bigger")
+    port = FakeSarvam([done_reply("Done. Two. Three."), DONE_REPLY])
+    service = StepService(port, store, personal, DENYLIST, phrase_speech=shared)
+
+    fixed = await service.handle(request(session))
+    other = store.create(Language.EN)
+    seed_goal_into(other, "Make the text bigger")
+    recap = await service.handle(request(other))
+
+    # Fixed words for everyone go to the shared voice; a recap holds the planner's words.
+    assert shared.texts == [f"{ENGLISH[PhraseKey.TASK_DONE]} {thanks()}"]
+    assert personal.texts == [recap.instruction]
+    assert audio_of(fixed) == f"shared:{fixed.instruction}".encode()

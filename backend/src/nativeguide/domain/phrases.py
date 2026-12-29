@@ -22,6 +22,8 @@ class PhraseKey(StrEnum):
     TYPE_YOURSELF = "type_yourself"
     TAP_WHEN_READY = "tap_when_ready"
     """Added to the planner's own cannot_see line, said as need_user (review ANS-PAR, m-4)."""
+    THANK_YOU = "thank_you"
+    """Ends every task_done, after every check of its words (with_closing); never said alone."""
 
 
 ENGLISH: dict[PhraseKey, str] = {
@@ -47,6 +49,7 @@ ENGLISH: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: "I'm not sure. I can't identify the correct option on this screen.",
     PhraseKey.TYPE_YOURSELF: "Please type it yourself. I will wait.",
     PhraseKey.TAP_WHEN_READY: "Tap me when it's ready.",
+    PhraseKey.THANK_YOU: "Thank you for using NativeGuide!",
 }
 """Source texts; every other language's table is translated from these."""
 
@@ -71,6 +74,8 @@ _KANNADA: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: "ನನಗೆ ಖಚಿತವಿಲ್ಲ. ಈ ಸ್ಕ್ರೀನ್ ಮೇಲೆ ಸರಿಯಾದ ಆಯ್ಕೆಯನ್ನು ಗುರುತಿಸಲು ಆಗುತ್ತಿಲ್ಲ.",
     PhraseKey.TYPE_YOURSELF: "ದಯವಿಟ್ಟು ನೀವೇ ಟೈಪ್ ಮಾಡಿ. ನಾನು ಕಾಯುತ್ತೇನೆ.",
     PhraseKey.TAP_WHEN_READY: "ಸಿದ್ಧವಾದಾಗ ನನ್ನನ್ನು ಒತ್ತಿ.",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "ನೇಟಿವ್ ಗೈಡ್ ಬಳಸಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು!",
 }
 
 # translation: unreviewed
@@ -100,6 +105,8 @@ _HINDI: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: "मुझे पक्का नहीं पता। इस स्क्रीन पर सही विकल्प पहचान में नहीं आ रहा है।",
     PhraseKey.TYPE_YOURSELF: "कृपया इसे आप खुद टाइप कीजिए। तब तक इंतज़ार रहेगा।",
     PhraseKey.TAP_WHEN_READY: "तैयार होने पर मुझे दबाइए।",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "नेटिवगाइड इस्तेमाल करने के लिए धन्यवाद!",
 }
 
 # machine translation, native review pending
@@ -126,6 +133,8 @@ _BENGALI: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: "আমি নিশ্চিত নই। আমি এই স্ক্রিনে সঠিক বিকল্পটি সনাক্ত করতে পারছি না।",
     PhraseKey.TYPE_YOURSELF: "অনুগ্রহ করে আপনি নিজেই টাইপ করুন। আমি অপেক্ষা করব।",
     PhraseKey.TAP_WHEN_READY: "প্রস্তুত হয়ে গেলে আমাকে ট্যাপ করো।",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "নেটিভগাইড ব্যবহার করার জন্য ধন্যবাদ!",
 }
 
 # machine translation, native review pending
@@ -152,6 +161,8 @@ _GUJARATI: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: "મને ખાતરી નથી. હું આ સ્ક્રીન પર યોગ્ય વિકલ્પને ઓળખી શકતી નથી.",
     PhraseKey.TYPE_YOURSELF: "કૃપા કરીને તે જાતે જ લખો. હું રાહ જોઈશ.",
     PhraseKey.TAP_WHEN_READY: "જ્યારે તે તૈયાર થઈ જાય ત્યારે મને ટેપ કરો.",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "નેટિવગાઇડ વાપરવા બદલ આભાર!",
 }
 
 # machine translation, native review pending
@@ -180,6 +191,8 @@ _MALAYALAM: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: ("എനിക്ക് ഉറപ്പില്ല. ഈ സ്ക്രീനിൽ ശരിയായ ഓപ്ഷൻ കണ്ടെത്താൻ എനിക്ക് കഴിയുന്നില്ല."),
     PhraseKey.TYPE_YOURSELF: "ദയവായി ഇത് സ്വയം ടൈപ്പ് ചെയ്യുക. ഞാൻ കാത്തിരിക്കാം.",
     PhraseKey.TAP_WHEN_READY: "തയ്യാറാകുമ്പോൾ എന്നെ ടാപ്പ് ചെയ്യുക.",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "നേറ്റീവ്ഗൈഡ് ഉപയോഗിച്ചതിന് നന്ദി!",
 }
 
 # machine translation, native review pending
@@ -202,6 +215,8 @@ _MARATHI: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: "मला नक्की माहीत नाही. मला या स्क्रीनवर योग्य पर्याय ओळखता येत नाही.",
     PhraseKey.TYPE_YOURSELF: "कृपया ते स्वतःच टाइप करा. मी वाट पाहीन.",
     PhraseKey.TAP_WHEN_READY: "तयार झाल्यावर मला टॅप कर.",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "नेटिवगाइड वापरल्याबद्दल धन्यवाद!",
 }
 
 # machine translation, native review pending
@@ -225,6 +240,8 @@ _ODIA: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: ("ମୁଁ ନିଶ୍ଚିତ ନୁହେଁ। ମୁଁ ଏହି ସ୍କ୍ରିନରେ ସଠିକ୍ ବିକଳ୍ପ ଚିହ୍ନଟ କରିପାରୁନାହିଁ।"),
     PhraseKey.TYPE_YOURSELF: "ଦୟାକରି ଏହାକୁ ନିଜେ ଟାଇପ୍ କରନ୍ତୁ। ମୁଁ ଅପେକ୍ଷା କରିବି।",
     PhraseKey.TAP_WHEN_READY: "ପ୍ରସ୍ତୁତ ହେବା ପରେ ମୋତେ ଟ୍ୟାପ୍ କରନ୍ତୁ।",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "ନେଟିଭଗାଇଡ୍ ବ୍ୟବହାର କରିଥିବାରୁ ଧନ୍ୟବାଦ!",
 }
 
 # machine translation, native review pending
@@ -251,6 +268,8 @@ _PUNJABI: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: ("ਮੈਨੂੰ ਯਕੀਨ ਨਹੀਂ ਹੈ। ਮੈਂ ਇਸ ਸਕ੍ਰੀਨ 'ਤੇ ਸਹੀ ਵਿਕਲਪ ਦੀ ਪਛਾਣ ਨਹੀਂ ਕਰ ਸਕਦੀ।"),
     PhraseKey.TYPE_YOURSELF: "ਕਿਰਪਾ ਕਰਕੇ ਇਸਨੂੰ ਖੁਦ ਟਾਈਪ ਕਰੋ। ਮੈਂ ਉਡੀਕ ਕਰਾਂਗੀ।",
     PhraseKey.TAP_WHEN_READY: "ਜਦੋਂ ਇਹ ਤਿਆਰ ਹੋ ਜਾਵੇ ਤਾਂ ਮੈਨੂੰ ਟੈਪ ਕਰੋ।",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "ਨੇਟਿਵਗਾਈਡ ਵਰਤਣ ਲਈ ਧੰਨਵਾਦ!",
 }
 
 # machine translation, native review pending
@@ -283,6 +302,8 @@ _TAMIL: dict[PhraseKey, str] = {
     ),
     PhraseKey.TYPE_YOURSELF: "தயவுசெய்து நீங்களே தட்டச்சு செய்யுங்கள். நான் காத்திருப்பேன்.",
     PhraseKey.TAP_WHEN_READY: "தயாரானதும் என்னை தட்டுங்கள்.",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "நேட்டிவ்கைடு பயன்படுத்தியதற்கு நன்றி!",
 }
 
 # machine translation, native review pending
@@ -304,6 +325,8 @@ _TELUGU: dict[PhraseKey, str] = {
     PhraseKey.CANT_SEE_HERE: "నాకు ఖచ్చితంగా తెలియదు. ఈ స్క్రీన్పై సరైన ఎంపికను నేను గుర్తించలేను.",
     PhraseKey.TYPE_YOURSELF: "దయచేసి మీరే టైప్ చేయండి. నేను వేచి ఉంటాను.",
     PhraseKey.TAP_WHEN_READY: "సిద్ధమైనప్పుడు నన్ను నొక్కండి.",
+    # machine translation (29 Dec, v2-F), native review pending; the name transliterated
+    PhraseKey.THANK_YOU: "నేటివ్ గైడ్ ఉపయోగించినందుకు ధన్యవాదాలు!",
 }
 
 # L-BE (29 Dec): the eight tables above were made once with Sarvam's own translation and the
@@ -327,3 +350,8 @@ _FIXED: dict[Language, dict[PhraseKey, str]] = {
 def phrase(key: PhraseKey, language: Language) -> str:
     """Return the fixed line in `language`."""
     return _FIXED[language][key]
+
+
+def with_closing(text: str, language: Language) -> str:
+    """`text` (a task_done's checked words) followed by the THANK_YOU line in `language`."""
+    return f"{text} {phrase(PhraseKey.THANK_YOU, language)}"
