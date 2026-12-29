@@ -1,5 +1,6 @@
 """The two-stage voice turn through the HTTP app: /v1/transcribe, then a confirming /v1/step."""
 
+import base64
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
@@ -22,6 +23,7 @@ TOKEN = "test-token-0123456789"
 AUTH = {"X-Demo-Token": TOKEN}
 MAX_AUDIO_BYTES = 960_044
 TRANSCRIPT = "make the letters bigger please"
+ACK = "Okay, let's make the letters bigger."
 WAV = b"RIFF0000WAVEfmt "
 BANK = "net.one97.paytm"  # on the packaged deny-list
 
@@ -129,6 +131,12 @@ class LiveFake(FakeSarvam):
     live = True
 
 
+async def app_prewarmed(client: httpx.AsyncClient) -> None:
+    """Wait until the background prewarm has spoken its last fixed phrase."""
+    app = client._transport.app  # type: ignore[attr-defined]
+    await app.state.prewarm
+
+
 # --- the boundary in fake and live mode -----------------------------------------
 
 
@@ -146,6 +154,10 @@ async def _boundary_flow(port: FakeSarvam, mode: str) -> None:
             "status": "heard",
             "transcription_id": "t1",
             "transcript": TRANSCRIPT,
+            "confirmation_audio_mp3_b64": spoken(f"I heard: {TRANSCRIPT}. Is that right?"),
+            "ack_text": "Okay, I am on it.",
+            "ack_audio_mp3_b64": spoken("Okay, I am on it."),
+            "wait_audio_mp3_b64": spoken("One moment."),
         }
         assert calls(port, "chat") == 0
 
@@ -379,7 +391,15 @@ async def test_a_spoken_goal_holding_a_secret_is_not_kept_or_echoed() -> None:
         response = await transcribe(client, session_id)
     body = response.json()
     assert response.status_code == 200
-    assert body == {"status": "withheld", "transcription_id": "t1", "transcript": None}
+    assert body == {
+        "status": "withheld",
+        "transcription_id": "t1",
+        "transcript": None,
+        "confirmation_audio_mp3_b64": None,
+        "ack_text": None,
+        "ack_audio_mp3_b64": None,
+        "wait_audio_mp3_b64": None,
+    }
     assert "4 8 1 5" not in response.text
     assert calls(port, "chat") == 0
 
@@ -503,3 +523,70 @@ async def test_a_refused_session_replays_the_same_step_and_refuses_everything_el
         assert response.json() == {"error": "session_not_found"}
     assert port.calls == sarvam_calls
     assert calls(port, "chat") == 0
+
+
+# --- speak-back and the ack line ------------------------------------------------
+
+
+class TalkingFake(LiveFake):
+    """Live fake whose talker answers `ACK`; only the thinker takes the scripted replies."""
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, object] | None,
+        *,
+        model: str | None = None,
+    ) -> str:
+        if model is not None:
+            self.calls.append(("chat", "talker", model))
+            return ACK
+        return await super().chat(messages, json_schema)
+
+
+def spoken(text: str) -> str:
+    return base64.b64encode(b"ID3fake:" + text.encode()).decode("ascii")
+
+
+async def test_a_heard_response_carries_the_read_back_ack_and_wait_audio() -> None:
+    port = TalkingFake(chat_replies=[reply()], transcript=TRANSCRIPT)
+    async with running(create_app(settings(), port=port)) as client:
+        session_id = await new_session(client)
+        first = await transcribe(client, session_id)
+        replay = await transcribe(client, session_id)
+        step = await client.post("/v1/step", data=step_form(session_id, confirmed_goal=goal()))
+
+    body = first.json()
+    assert body["confirmation_audio_mp3_b64"] == spoken(f"I heard: {TRANSCRIPT}. Is that right?")
+    assert body["ack_text"] == ACK
+    assert body["ack_audio_mp3_b64"] == spoken(ACK)
+    assert body["wait_audio_mp3_b64"] == spoken("One moment.")
+    assert replay.json() == body
+    assert step.json()["status"] == "next_step"
+    talker_calls = [call for call in port.calls if call[:2] == ("chat", "talker")]
+    assert talker_calls == [("chat", "talker", "sarvam-105b-conversations")]  # not on replay
+
+
+async def test_the_persons_words_are_not_kept_in_the_speech_cache() -> None:
+    port = TalkingFake(chat_replies=[reply()], transcript=TRANSCRIPT)
+    async with running(create_app(settings(), port=port)) as client:
+        await app_prewarmed(client)
+        session_id = await new_session(client)
+        await transcribe(client, session_id)
+        before = calls(port, "speak")
+        await transcribe(client, session_id)
+
+    # The read-back and the ack are synthesised again; "One moment." is prewarmed.
+    assert calls(port, "speak") - before == 2
+
+
+async def test_fake_mode_sends_the_fixed_ack_and_no_audio() -> None:
+    async with running(create_app(settings())) as client:
+        session_id = await new_session(client)
+        body = (await transcribe(client, session_id)).json()
+
+    assert body["status"] == "heard"
+    assert body["ack_text"] == "Okay. I'm looking at your screen."
+    assert body["confirmation_audio_mp3_b64"] is None
+    assert body["ack_audio_mp3_b64"] is None
+    assert body["wait_audio_mp3_b64"] is None

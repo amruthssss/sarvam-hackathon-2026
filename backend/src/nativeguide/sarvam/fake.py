@@ -33,9 +33,15 @@ class FakeSarvam:
         return self._transcript
 
     async def chat(
-        self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+        self,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, object] | None,
+        *,
+        model: str | None = None,
     ) -> str:
-        self.calls.append(("chat", "no_schema" if json_schema is None else "schema"))
+        """Recorded as ("chat", "schema" or "no_schema"), with the model name added if given."""
+        kind = "no_schema" if json_schema is None else "schema"
+        self.calls.append(("chat", kind) if model is None else ("chat", kind, model))
         if self._chat_replies:
             return self._chat_replies.pop(0)
         if self._default_chat_reply is not None:
@@ -46,8 +52,12 @@ class FakeSarvam:
         self.calls.append(("identify_language",))
         return self._lid if self._lid is not None else _language_of_script(text)
 
-    async def translate(self, text: str, target: Language) -> str:
-        self.calls.append(("translate", target.value))
+    async def translate(
+        self, text: str, target: Language, *, source: str = "auto", model: str | None = None
+    ) -> str:
+        """Recorded as ("translate", target), with the model name added if given."""
+        call = ("translate", target.value)
+        self.calls.append(call if model is None else (*call, model))
         return text + self._translate_suffix
 
     async def speak(self, text: str, language: Language) -> bytes:

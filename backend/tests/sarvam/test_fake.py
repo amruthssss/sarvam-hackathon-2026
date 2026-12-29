@@ -74,7 +74,7 @@ async def test_calls_record_method_names_and_no_content() -> None:
 
     await fake.transcribe(b"secret audio", Language.KN, ["secretA", "secretB", "secretC"])
     await fake.chat(MESSAGES, {"title": "secret schema"})
-    await fake.chat(MESSAGES, None)
+    await fake.chat(MESSAGES, None, model="talker-x")
     await fake.identify_language("secret text")
     await fake.translate("secret text", Language.HI)
     await fake.speak("secret text", Language.KN)
@@ -83,7 +83,7 @@ async def test_calls_record_method_names_and_no_content() -> None:
     assert fake.calls == [
         ("transcribe", "kn-IN", "3"),
         ("chat", "schema"),
-        ("chat", "no_schema"),
+        ("chat", "no_schema", "talker-x"),
         ("identify_language",),
         ("translate", "hi-IN"),
         ("speak", "kn-IN"),

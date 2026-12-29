@@ -6,6 +6,7 @@ from nativeguide.domain.guards import (
     GuardFailure,
     check_decision,
     done_when_already_true,
+    extract_json_object,
     goal_reveals_secret,
     invalid_reply_fields,
     label_element_mismatches,
@@ -452,7 +453,9 @@ def reply_with(**changes: object) -> str:
     return json.dumps(VALID_REPLY | changes)
 
 
-@pytest.mark.parametrize("raw", ["this is not json", "{not json", "", "\ud800"])
+@pytest.mark.parametrize(
+    "raw", ["this is not json", "{not json", "", "\ud800", '{"status": "\\ud800"}']
+)
 def test_invalid_reply_fields_of_a_reply_that_is_not_json(raw: str) -> None:
     assert invalid_reply_fields(raw) == []
 
@@ -480,6 +483,238 @@ def test_invalid_reply_fields_names_only_allowed_paths(raw: str, fields: list[st
 
     assert result == fields
     assert not any("ZZSENTINEL" in field for field in result)
+
+
+# --- reasoning replies (29 Dec): JSON inside prose or fences, screen_changed without value ---
+
+
+E1 = reply_with(element_id="e1")
+E2 = reply_with(element_id="e2")
+
+
+def test_extract_json_object_strips_prose_and_fences() -> None:
+    assert extract_json_object('```json\n{"a":1}\n```') == '{"a":1}'
+    assert extract_json_object('Here: {"a":{"b":2}} done') == '{"a":{"b":2}}'
+    assert extract_json_object("no json") == "no json"
+
+
+FENCED_BRACE = reply_with(instruction="Press the } key.")
+
+
+@pytest.mark.parametrize(
+    ("raw", "extracted"),
+    [
+        (E1, E1),
+        (f"  \n{E1}\n", E1),
+        (f"```\n{FENCED_BRACE}\n```", FENCED_BRACE),  # a brace inside a string is not the end
+        (f"Step: {E1} (see {{x}}).", E1),  # braces in the prose after it
+        (f"Use {{kind}}. {E1}", E1),  # closed prose braces before it are skipped
+        # No decision at all: the outermost braces, which are not one JSON object.
+        ('{"a":1} and {"b":2}', '{"a":1} and {"b":2}'),
+        ('Answer: {"a": 1,} end', '{"a": 1,}'),
+        # Cut off: nothing closes, or only an inner object closes. Never the inner object.
+        (
+            'Answer: {"status": "next_step", "element_id": "e1',
+            'Answer: {"status": "next_step", "element_id": "e1',
+        ),
+        (E1[:-1], E1[:-1]),
+        ("}{", "}{"),
+        ("", ""),
+        ("[" * 100_000, "[" * 100_000),
+        ("{" + "[" * 100_000 + "}", "{" + "[" * 100_000 + "}"),
+    ],
+    ids=[
+        "bare",
+        "whitespace",
+        "brace_in_string",
+        "braces_after",
+        "braces_before",
+        "two_plain_objects",
+        "invalid_json",
+        "truncated",
+        "truncated_nested",
+        "reversed",
+        "empty",
+        "deep_array",
+        "deep_array_in_braces",
+    ],
+)
+def test_extract_json_object_cases(raw: str, extracted: str) -> None:
+    assert extract_json_object(raw) == extracted
+
+
+def _with_extra_key(reply: str, key: str, value: str) -> str:
+    """`reply` with `key` written a second time, last: a self-contradicting reply."""
+    return f"{reply[:-1]}, {json.dumps(key)}: {json.dumps(value)}}}"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        _with_extra_key(E1, "element_id", "e7"),
+        _with_extra_key(E1, "status", "task_done"),
+        _with_extra_key(E1, "instruction", "Tap it now."),
+        E1.replace('"kind": "screen_changed"', '"kind": "screen_changed", "kind": "text_visible"'),
+    ],
+    ids=["element_id", "status", "instruction", "done_when_kind"],
+)
+def test_duplicate_keys_rejected(raw: str) -> None:
+    # Review B1: the last value used to win, so "e1 ... e7" was spoken as e7.
+    assert raw.count('"') > E1.count('"')  # the key really is written twice
+    assert parse_decision(raw) is None
+    assert parse_decision(extract_json_object(raw)) is None
+    assert parse_decision(extract_json_object(f"```json\n{raw}\n```")) is None
+    assert invalid_reply_fields(raw) == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"{E1} Correction: {E2}",
+        f"[{E1}, {E2}]",
+        f"{E1}\n{E1}",
+        f"```json\n{E1}\n```\nActually: ```json\n{E2}\n```",
+        # A correction that is itself broken still withdraws the draft.
+        f"{E1} Correction: {reply_with(element_id='e2', status='ZZSENTINEL')}",
+        f"{E1} Correction: " + '{"element_id": "e2"}',
+    ],
+    ids=["correction", "array", "repeated", "two_fences", "broken_correction", "partial"],
+)
+def test_two_decisions_rejected(raw: str) -> None:
+    assert extract_json_object(raw) == raw
+    assert parse_decision(extract_json_object(raw)) is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"Use {{kind}} here. {E1}",
+        f"{{draft}} {{another}} {E1}",
+        '{"note": "my reasoning"} ' + E1,
+        f"{E1} (see {{x}}).",
+        f"Step {{1}}: ```json\n{E1}\n``` done {{ok}}",
+        # Broken, with an escaped quote and a brace inside a string: skipped whole.
+        '{"note": "say \\"}\\" then", oops} ' + E1,
+    ],
+    ids=[
+        "prose_before",
+        "two_prose_before",
+        "plain_object_before",
+        "prose_after",
+        "fenced",
+        "broken_object_with_escapes_before",
+    ],
+)
+def test_prose_braces_before_single_decision_accepted(raw: str) -> None:
+    extracted = extract_json_object(raw)
+
+    assert extracted == E1
+    parsed = parse_decision(extracted)
+    assert parsed is not None
+    assert parsed.element_id == "e1"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # A cut-off reply never yields an object nested inside it, a whole decision included.
+        '{"status": "next_step", "alternative": ' + E2,
+        '{"status": "next_step", "done_when": {"kind": "text_visible", "value": "Wi-Fi"}',
+        # Braces that never close hide everything after them.
+        "Use {kind. " + E2,
+    ],
+    ids=["nested_decision", "nested_done_when", "unclosed_prose"],
+)
+def test_a_truncated_reply_never_yields_a_nested_object(raw: str) -> None:
+    extracted = extract_json_object(raw)
+
+    assert parse_decision(extracted) is None
+    assert extracted != E2
+    assert not extracted.startswith('{"kind"')
+
+
+def test_a_single_broken_decision_is_returned_for_its_feedback() -> None:
+    broken = reply_with(status="ZZSENTINEL")
+
+    assert extract_json_object(f"Use {{kind}}. {broken} ok") == broken
+    assert invalid_reply_fields(extract_json_object(f"Use {{kind}}. {broken} ok")) == ["status"]
+
+
+def test_parse_decision_screen_changed_without_value() -> None:
+    raw = (
+        '{"status":"next_step","element_id":"e2","action":"tap",'
+        '"instruction":"Tap ⟦Search settings⟧.","done_when":{"kind":"screen_changed"}}'
+    )
+
+    parsed = parse_decision(raw)
+
+    assert parsed is not None
+    assert parsed.done_when.kind is DoneWhenKind.screen_changed
+    assert parsed.done_when.value == ""
+    assert parsed.instruction == "Tap ⟦Search settings⟧."
+    assert parse_decision(raw.replace("screen_changed", "text_visible")) is None
+
+
+@pytest.mark.parametrize("kind", ["text_visible", "element_gone", "toggle_state"])
+def test_only_screen_changed_may_leave_out_its_value(kind: str) -> None:
+    raw = reply_with(done_when={"kind": kind})
+
+    assert parse_decision(raw) is None
+    assert invalid_reply_fields(raw) == ["done_when.value"]
+
+
+def test_a_missing_screen_changed_value_is_not_named_as_a_problem() -> None:
+    assert invalid_reply_fields(reply_with(done_when={"kind": "screen_changed"})) == []
+    # Another problem is still named; the missing value is not.
+    both = reply_with(status="ZZSENTINEL", done_when={"kind": "screen_changed"})
+    assert invalid_reply_fields(both) == ["status"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        reply_with(done_when={"kind": "screen_changed", "value": None}),
+        reply_with(done_when={"kind": "screen_changed", "value": 3}),
+        reply_with(done_when="screen_changed"),
+        reply_with(done_when={"value": ""}),
+        '["screen_changed"]',
+    ],
+    ids=["null_value", "number_value", "not_an_object", "no_kind", "array"],
+)
+def test_only_a_missing_screen_changed_value_is_filled_in(raw: str) -> None:
+    assert parse_decision(raw) is None
+
+
+# --- contract v0.3: text_to_type belongs to a type step only --------------------------------
+
+
+def test_a_type_decision_carries_its_text() -> None:
+    parsed = parse_decision(reply_with(action="type", text_to_type="cooking videos"))
+
+    assert parsed is not None
+    assert parsed.text_to_type == "cooking videos"
+    assert invalid_reply_fields(reply_with(action="type", text_to_type="cooking videos")) == []
+
+
+@pytest.mark.parametrize("action", ["tap", "scroll", "go_back", "none"])
+def test_text_to_type_with_another_action_is_an_invalid_reply(action: str) -> None:
+    raw = reply_with(action=action, text_to_type="cooking videos")
+
+    assert parse_decision(raw) is None
+    assert invalid_reply_fields(raw) == ["text_to_type"]
+
+
+@pytest.mark.parametrize("text", [None, "", "   "])
+@pytest.mark.parametrize("action", ["tap", "type"])
+def test_a_blank_or_null_text_to_type_reads_as_none(action: str, text: str | None) -> None:
+    parsed = parse_decision(reply_with(action=action, text_to_type=text))
+
+    assert parsed is not None
+    assert parsed.text_to_type is None
+
+
+def test_a_text_to_type_that_is_not_a_string_is_named() -> None:
+    assert invalid_reply_fields(reply_with(action="type", text_to_type=3)) == ["text_to_type"]
 
 
 def test_extra_labels_allow_a_label_given_earlier() -> None:
@@ -928,7 +1163,8 @@ def test_guard_a_failures_come_after_the_others_in_declaration_order() -> None:
         "unquoted_money",
     ]
     assert result == expected, "case all-four"
-    assert list(GuardFailure)[-5:] == expected
+    # Last of check_decision's guards; the verifier's members (B3) follow them.
+    assert list(GuardFailure)[:11][-5:] == expected
 
 
 _RECAP_WITH_MONEY = "You sent ₹500 to the shop."
@@ -1020,3 +1256,86 @@ def test_guard_b_pins_a_parent_label_that_folds_child_text() -> None:
 )
 def test_guard_b_counts_only_a_next_step_with_a_target(step: PlannerDecision) -> None:
     assert label_element_mismatches(step, snapshot(WIFI, "Bluetooth")) == 0
+
+
+# Live emulator run, 28 Dec: the planner said "Tap ⟦Media volume⟧", the plain heading above a
+# volume slider. Nothing happens on that tap, so the step could never complete.
+def _screen_with(role: str, clickable: bool) -> ScreenSnapshot:
+    return ScreenSnapshot(
+        package="com.android.settings",
+        elements=[
+            UiElement(
+                id="e1", role=role, label="Media volume", bounds=(0, 0, 10, 10), clickable=clickable
+            )
+        ],
+    )
+
+
+def test_a_tap_on_plain_unclickable_text_is_rejected() -> None:
+    result = check_decision(decision("Tap ⟦Media volume⟧"), _screen_with("text", clickable=False))
+
+    assert result == [GuardFailure.target_not_tappable]
+
+
+@pytest.mark.parametrize(
+    ("role", "clickable"),
+    [
+        ("button", True),
+        ("list_item", True),
+        ("text", True),  # a clickable node whose role fell back to text
+        ("switch", False),  # a switch inside a clickable row
+        ("edit", False),
+    ],
+)
+def test_a_tap_on_something_the_user_can_act_on_passes(role: str, clickable: bool) -> None:
+    result = check_decision(decision("Tap ⟦Media volume⟧"), _screen_with(role, clickable))
+
+    assert GuardFailure.target_not_tappable not in result
+
+
+@pytest.mark.parametrize(
+    ("status", "action"),
+    [("next_step", "scroll"), ("next_step", "go_back"), ("cannot_see", "tap")],
+)
+def test_only_a_next_step_tap_must_target_something_tappable(status: str, action: str) -> None:
+    result = check_decision(
+        decision("Look at ⟦Media volume⟧", status=status, action=action),
+        _screen_with("text", clickable=False),
+    )
+
+    assert GuardFailure.target_not_tappable not in result
+
+
+def test_an_unknown_target_is_reported_once_not_also_as_untappable() -> None:
+    result = check_decision(
+        decision("Tap ⟦Media volume⟧", element_id="e9"), _screen_with("text", clickable=False)
+    )
+
+    assert GuardFailure.target_not_tappable not in result
+    assert GuardFailure.unknown_element in result
+
+
+def test_verifier_failures_are_appended_in_order() -> None:
+    # B3: after every guard of check_decision, in this order; the ruling's label rule last.
+    assert [str(failure) for failure in GuardFailure][-7:] == [
+        "scroll_without_more",
+        "type_target_not_edit",
+        "unsafe_type_text",
+        "sensitive_field",
+        "repeated_without_progress",
+        "dead_end_revisit",
+        "label_not_target",
+    ]
+    assert list(GuardFailure)[:11] == [
+        GuardFailure.unknown_element,
+        GuardFailure.target_not_tappable,
+        GuardFailure.label_not_on_screen,
+        GuardFailure.too_long,
+        GuardFailure.sensitive_request,
+        GuardFailure.empty_instruction,
+        GuardFailure.done_when_already_true,
+        GuardFailure.unquoted_url,
+        GuardFailure.unquoted_email,
+        GuardFailure.unquoted_phone_number,
+        GuardFailure.unquoted_money,
+    ]

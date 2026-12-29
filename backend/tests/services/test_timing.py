@@ -33,6 +33,26 @@ async def test_every_port_call_is_timed_by_name(caplog: pytest.LogCaptureFixture
     assert "heard" not in caplog.text
 
 
+async def test_the_chat_model_is_passed_through() -> None:
+    fake = FakeSarvam(["one", "two"])
+    port = TimedPort(fake)
+
+    await port.chat([], None, model="talker-x")
+    await port.chat([], {"type": "object"})
+
+    assert fake.calls == [("chat", "no_schema", "talker-x"), ("chat", "schema")]
+
+
+async def test_a_port_without_the_model_keyword_still_gets_calls_without_a_model() -> None:
+    class OlderPort(FakeSarvam):
+        async def chat(  # type: ignore[override]
+            self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+        ) -> str:
+            return "reply"
+
+    assert await TimedPort(OlderPort([])).chat([], None) == "reply"
+
+
 async def test_failed_call_is_timed_and_reraised(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO)
     port = TimedPort(FakeSarvam([]))

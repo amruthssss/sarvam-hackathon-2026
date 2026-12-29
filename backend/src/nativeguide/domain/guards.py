@@ -1,5 +1,6 @@
 """Checks that reject a planner decision before it is spoken to the user."""
 
+import json
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -23,6 +24,7 @@ _REPLY_FIELDS = (
     "done_when",
     "done_when.kind",
     "done_when.value",
+    "text_to_type",
 )
 _UNEXPECTED_FIELD = "unexpected field"
 # Pydantic error types that mean the reply could not be read as JSON at all.
@@ -73,6 +75,7 @@ _DIGIT_RUN = re.compile(r"\d(?:[\s-]?\d){3}")
 
 class GuardFailure(StrEnum):
     unknown_element = "unknown_element"
+    target_not_tappable = "target_not_tappable"
     label_not_on_screen = "label_not_on_screen"
     too_long = "too_long"
     sensitive_request = "sensitive_request"
@@ -82,6 +85,14 @@ class GuardFailure(StrEnum):
     unquoted_email = "unquoted_email"
     unquoted_phone_number = "unquoted_phone_number"
     unquoted_money = "unquoted_money"
+    # The verifier (verifier.py, B3), after every guard above.
+    scroll_without_more = "scroll_without_more"
+    type_target_not_edit = "type_target_not_edit"
+    unsafe_type_text = "unsafe_type_text"
+    sensitive_field = "sensitive_field"
+    repeated_without_progress = "repeated_without_progress"
+    dead_end_revisit = "dead_end_revisit"
+    label_not_target = "label_not_target"
 
 
 # Guard A (Proposal 3) reads the text the user would hear outside the quoted ⟦labels⟧ (see
@@ -296,6 +307,7 @@ def check_decision(
         GuardFailure.unknown_element: (
             not no_target and snapshot.element(decision.element_id) is None
         ),
+        GuardFailure.target_not_tappable: _untappable_target(decision, snapshot),
         GuardFailure.label_not_on_screen: bool(
             unmatched_labels(instruction, snapshot, extra_labels)
         ),
@@ -306,6 +318,22 @@ def check_decision(
         **_speech_failures(instruction),
     }
     return [failure for failure, is_failed in failed.items() if is_failed]
+
+
+# Roles the phone gives to something the user can act on even when the node itself is not
+# clickable: a switch inside a clickable row, a text field.
+_ACTIONABLE_ROLES = frozenset({"button", "list_item", "switch", "edit"})
+
+
+def _untappable_target(decision: PlannerDecision, snapshot: ScreenSnapshot) -> bool:
+    """A next_step tap aimed at plain text that is not clickable, such as a heading or the name
+    of a slider: the tap does nothing, so the step could never complete (live run, 28 Dec 2026).
+    An unknown target is left to unknown_element.
+    """
+    if decision.status != "next_step" or decision.action != "tap":
+        return False
+    target = snapshot.element(decision.element_id)
+    return target is not None and not target.clickable and target.role not in _ACTIONABLE_ROLES
 
 
 def label_element_mismatches(decision: PlannerDecision, snapshot: ScreenSnapshot) -> int:
@@ -325,10 +353,126 @@ def label_element_mismatches(decision: PlannerDecision, snapshot: ScreenSnapshot
     return sum(1 for label in extract_labels(decision.instruction) if _label_key(label) != own)
 
 
-def parse_decision(raw: str) -> PlannerDecision | None:
-    """Read the planner's JSON reply; None if it is not a valid decision."""
+_DECODER = json.JSONDecoder()
+_DECISION_KEYS = frozenset(PlannerDecision.model_fields)
+"""A decoded object with any of these keys is a decision, valid or not."""
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """An object hook that refuses a key written twice: with the last value winning, a reply
+    with "element_id":"e1" and then "e7" was read as e7 (review, 29 Dec)."""
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) < len(keys):
+        raise ValueError("a key is repeated")
+    return dict(pairs)
+
+
+_STRICT_DECODER = json.JSONDecoder(object_pairs_hook=_unique_keys)
+
+
+def _closing_brace(text: str, start: int) -> int:
+    """The index of the "}" that closes the "{" at `start`, outside JSON strings; -1 if it is
+    never closed."""
+    depth, in_string, escaped = 0, False, False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _top_level_objects(raw: str) -> list[tuple[int, int, object]]:
+    """Each JSON object at the top level of `raw`, as (start, end, value), in order.
+
+    A "{" that starts no JSON object is skipped to its closing brace, so an object nested in
+    it is never found; if it never closes (a cut-off reply), nothing after it counts.
+    """
+    found: list[tuple[int, int, object]] = []
+    index = raw.find("{")
+    while index >= 0:
+        try:
+            value, end = _DECODER.raw_decode(raw, index)
+        except (ValueError, RecursionError):
+            end = _closing_brace(raw, index) + 1
+            if end == 0:
+                break
+        else:
+            found.append((index, end, value))
+        index = raw.find("{", end)
+    return found
+
+
+def extract_json_object(raw: str) -> str:
+    """The one decision in a reply that may wrap it in prose or a code fence.
+
+    Every top-level JSON object is read. If exactly one has a decision key, that object is
+    returned (parse_decision then checks it). If two or more do, `raw` is returned unchanged,
+    which never parses: a draft followed by a correction, or two decisions in an array, gives
+    no step, so the call is retried (review, 29 Dec). If none does, the outermost "{...}" as it
+    stands; `raw` unchanged if there is no "{" before a "}". A reasoning reply has no
+    response_format to keep it bare (29 Dec).
+    """
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end < start:
+        return raw
+    decisions = [
+        raw[first:last]
+        for first, last, value in _top_level_objects(raw)
+        if isinstance(value, dict) and _DECISION_KEYS & value.keys()
+    ]
+    if len(decisions) == 1:
+        return decisions[0]
+    return raw if decisions else raw[start : end + 1]
+
+
+def _canonical_reply(raw: str) -> str | None:
+    """`raw` as one JSON value, re-encoded, or None if it is not exactly one JSON value or any
+    object in it repeats a key.
+
+    A done_when of kind screen_changed with no value gets value "". The contract allows an
+    empty value for that kind, and leaving it out was the most common unparseable reasoning
+    reply (29 Dec). Every other kind still needs one.
+    """
     try:
-        return PlannerDecision.model_validate_json(raw)
+        reply = _STRICT_DECODER.decode(raw)
+        if isinstance(reply, dict):
+            done_when = reply.get("done_when")
+            if (
+                isinstance(done_when, dict)
+                and done_when.get("kind") == DoneWhenKind.screen_changed.value
+                and "value" not in done_when
+            ):
+                reply = {**reply, "done_when": {**done_when, "value": ""}}
+        return json.dumps(reply)
+    except (ValueError, RecursionError):
+        return None
+
+
+def parse_decision(raw: str) -> PlannerDecision | None:
+    """Read the planner's JSON reply; None if it is not a valid decision.
+
+    A reply that repeats a key, in any object, is not valid. A done_when of kind
+    screen_changed may leave out its value, which then reads as "".
+    """
+    text = _canonical_reply(raw)
+    if text is None:
+        return None
+    try:
+        return PlannerDecision.model_validate_json(text)
     except ValueError:  # covers pydantic's ValidationError and unencodable text
         return None
 
@@ -337,9 +481,13 @@ def invalid_reply_fields(raw: str) -> list[str]:
     """Which schema fields made a reply invalid; [] if it is not JSON at all.
 
     Only known paths are returned, in schema order: a key the model made up is never echoed.
+    The reply is read as parse_decision reads it: a repeated key gives [].
     """
+    text = _canonical_reply(raw)
+    if text is None:
+        return []
     try:
-        PlannerDecision.model_validate_json(raw, extra="forbid")
+        PlannerDecision.model_validate_json(text, extra="forbid")
     except ValidationError as exc:
         errors = exc.errors()
         if any(error["type"] in _NOT_JSON and not error["loc"] for error in errors):

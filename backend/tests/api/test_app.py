@@ -23,7 +23,7 @@ from nativeguide.api.schemas import ExplainResponse
 from nativeguide.config import ConfigError, Settings, load_settings
 from nativeguide.domain.guards import check_decision, mentions_secret, parse_decision
 from nativeguide.domain.labels import word_count
-from nativeguide.domain.models import Language, ScreenSnapshot, StepRequest
+from nativeguide.domain.models import Language, ScreenSnapshot
 from nativeguide.domain.phrases import PhraseKey
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.port import SarvamError
@@ -51,6 +51,11 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "PLANNER_TEMPERATURE",
         "PLANNER_REASONING_EFFORT",
         "PLANNER_MAX_TOKENS",
+        "PLANNER_MODE",
+        "PLANNER_CALL_TIMEOUT_S",
+        "PLANNER_SPEECH_RESERVE_S",
+        "PLANNER_MIN_ATTEMPT_S",
+        "TALKER_MODEL",
     ):
         monkeypatch.delenv(name, raising=False)
     logger = logging.getLogger("nativeguide")
@@ -251,8 +256,11 @@ class RecordingHttp:
         temperature: float,
         reasoning_effort: str,
         max_tokens: int,
+        planner_mode: str,
+        talker_model: str,
     ) -> None:
         self.decoding = (temperature, reasoning_effort, max_tokens)
+        self.models = (planner_mode, talker_model)
         self.api_key = api_key
         self.base_url = base_url
         self.speaker = speaker
@@ -296,7 +304,7 @@ async def test_a_configured_key_builds_the_http_adapter_and_closes_it_on_shutdow
     assert http.speaker == "anushka"
     assert http.voices == ({Language.HI: "priya_hi_customer"}, False)
     assert http.schema_mode == "json_object"
-    assert http.speaks == 27
+    assert http.speaks == 36
     assert http.closed
 
 
@@ -315,6 +323,71 @@ async def test_live_mode_passes_the_planner_decoding_settings(
     )
     (http,) = RecordingHttp.instances
     assert http.decoding == (0.2, "off", 2048)
+
+
+async def test_live_mode_thinks_with_reasoning_and_talks_with_the_talker_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    RecordingHttp.instances.clear()
+    monkeypatch.setattr(app_module, "SarvamHttp", RecordingHttp)
+    create_app(settings(sarvam_api_key="placeholder-not-a-key"))
+    (http,) = RecordingHttp.instances
+    assert http.decoding == (0.5, "low", 4096)
+    assert http.models == ("reasoning", "sarvam-105b-conversations")
+
+
+async def test_live_mode_passes_the_planner_mode_and_talker_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    RecordingHttp.instances.clear()
+    monkeypatch.setattr(app_module, "SarvamHttp", RecordingHttp)
+    create_app(
+        settings(
+            sarvam_api_key="placeholder-not-a-key",
+            planner_mode="strict_json",
+            talker_model="talker-x",
+        )
+    )
+    (http,) = RecordingHttp.instances
+    assert http.models == ("strict_json", "talker-x")
+
+
+def test_create_app_gives_the_step_service_the_call_limit_and_talker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[dict[str, object]] = []
+
+    class RecordingSteps(StepService):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            built.append(kwargs)
+            super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(app_module, "StepService", RecordingSteps)
+    create_app(
+        settings(
+            planner_call_timeout_s=9.5,
+            planner_speech_reserve_s=2.5,
+            planner_min_attempt_s=6.0,
+            talker_model="talker-x",
+        ),
+        port=FakeSarvam(chat_replies=[]),
+    )
+    (kwargs,) = built
+    assert kwargs["planner_call_timeout_s"] == 9.5
+    assert kwargs["planner_speech_reserve_s"] == 2.5
+    assert kwargs["planner_min_attempt_s"] == 6.0
+    assert kwargs["talker_model"] == "talker-x"
+
+
+async def test_explain_goes_to_the_talker_model() -> None:
+    port = FakeSarvam(chat_replies=["This is the settings screen."])
+    async with running(create_app(settings(), port=port)) as client:
+        session_id = await new_session(client)
+        response = await client.post(
+            "/v1/explain", json={"session_id": session_id, "language": "en-IN", "screen": screen()}
+        )
+    assert response.status_code == 200
+    assert ("chat", "no_schema", "sarvam-105b-conversations") in port.calls
 
 
 # --- the fake-mode demo step (P3-A) ----------------------------------------------
@@ -362,9 +435,9 @@ class DemoSpy:
             self.chats += 1
             return await chat(port, messages, json_schema)
 
-        def counting_plan(req: StepRequest, history: list[str]) -> str:
+        def counting_plan(screen: ScreenSnapshot, history: list[str]) -> str:
             self.plans += 1
-            return plan(req, history)
+            return plan(screen, history)
 
         monkeypatch.setattr(app_module.DemoSarvam, "chat", counting_chat)
         monkeypatch.setattr(app_module, "demo_plan", counting_plan)
@@ -419,7 +492,8 @@ async def test_fake_mode_valid_clickable_e1_gets_one_highlighted_step(
     assert body["status"] == "next_step"
     assert body["element_id"] == "e1"
     assert body["bounds"] == E1_BOUNDS
-    assert body["instruction"] == "Tap the highlighted item."
+    # It names its own target (label_not_target, B3); markers are not spoken.
+    assert body["instruction"] == "Tap the highlighted item, Display."
     assert body["done_when"] == {"kind": "screen_changed", "value": ""}
     assert body["delivery"] == "text_only"
     assert body["transcript"] is None
@@ -500,7 +574,7 @@ async def test_startup_prewarms_fixed_phrases_in_live_mode_only() -> None:
     async with running(app):
         await app.state.prewarm
     speaks = [call for call in live.calls if call[0] == "speak"]
-    assert len(speaks) == len(PhraseKey) * len(TESTED) == 27
+    assert len(speaks) == (len(PhraseKey) - 1) * len(TESTED) == 36  # not the I_HEARD template
     assert sorted(set(speaks)) == sorted(("speak", lang.value) for lang in TESTED)
 
     fake = FakeSarvam(chat_replies=[])
@@ -537,7 +611,7 @@ async def test_a_prewarm_failure_is_logged_and_does_not_stop_startup(
         await app.state.prewarm
     assert response.status_code == 200
     failures = [r for r in caplog.records if r.getMessage().startswith("prewarm_failed")]
-    assert len(failures) == 27
+    assert len(failures) == 36
     assert "All done" not in caplog.text
 
 
@@ -580,7 +654,7 @@ async def test_prewarm_runs_at_most_three_syntheses_at_once() -> None:
     async with running(app):
         await app.state.prewarm
     assert port.most_active == 3
-    assert len([call for call in port.calls if call[0] == "speak"]) == 27
+    assert len([call for call in port.calls if call[0] == "speak"]) == 36
 
 
 async def test_prewarm_stops_at_its_time_cap(
@@ -667,6 +741,61 @@ async def test_session_then_step_returns_next_step() -> None:
     assert base64.b64decode(body["audio_mp3_b64"]).startswith(b"ID3")
     assert body["delivery"] == "spoken"
     assert body["transcript"] is None
+    # Contract v0.3: present and null until the backend sets them for scroll and type steps.
+    assert body["action"] is None
+    assert body["text_to_type"] is None
+
+
+async def test_a_v03_snapshot_with_the_list_signal_is_planned() -> None:
+    port = FakeSarvam(chat_replies=[reply()], transcript=GOAL)
+    async with running(create_app(settings(), port=port)) as client:
+        session_id = await new_session(client)
+        goal = await confirm_goal(client, session_id)
+        v03_screen = {**screen(), "more_below": True, "more_below_bounds": [0, 300, 1080, 2200]}
+        response = await client.post(
+            "/v1/step",
+            data={"request": step_request(session_id, confirmed_goal=goal, screen=v03_screen)},
+        )
+    assert response.status_code == 200
+    assert response.json()["status"] == "next_step"
+
+
+async def test_inverted_more_below_bounds_get_422_without_echoing_the_screen() -> None:
+    bad = {
+        **screen(label=SECRET_LABEL),
+        "more_below": True,
+        "more_below_bounds": [0, 900, 1080, 300],
+    }
+    async with running(create_app(settings(), port=FakeSarvam(chat_replies=[]))) as client:
+        response = await client.post("/v1/step", data={"request": step_request("x", screen=bad)})
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"] == "validation"
+    assert [item["loc"] for item in body["detail"]] == [
+        ["body", "request", "screen", "more_below_bounds"]
+    ]
+    assert SECRET_LABEL not in response.text
+
+
+async def test_a_transcription_carries_the_v03_audio_fields() -> None:
+    port = FakeSarvam(chat_replies=[], transcript=GOAL)
+    async with running(create_app(settings(), port=port)) as client:
+        session_id = await new_session(client)
+        body = {"session_id": session_id, "transcription_id": "t1", "language": "en-IN"}
+        response = await client.post(
+            "/v1/transcribe",
+            data={"request": json.dumps(body)},
+            files={"audio": ("speech.wav", WAV, "audio/wav")},
+        )
+    assert response.status_code == 200
+    heard = response.json()
+    for field in (
+        "confirmation_audio_mp3_b64",
+        "ack_text",
+        "ack_audio_mp3_b64",
+        "wait_audio_mp3_b64",
+    ):
+        assert isinstance(heard[field], str)
 
 
 async def test_creating_a_session_purges_expired_ones(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -827,6 +956,11 @@ async def test_slow_speech_gives_text_only_responses_within_the_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(app_module, "StepService", partial(StepService, tts_budget_s=0.6))
+    monkeypatch.setattr(
+        app_module,
+        "TranscriptionService",
+        partial(app_module.TranscriptionService, response_budget_s=0.6),
+    )
     port = StalledSpeech(chat_replies=[reply(), "This is the settings screen."], transcript=GOAL)
     loop = asyncio.get_running_loop()
     start = loop.time()
@@ -979,7 +1113,34 @@ def test_planner_decoding_defaults_load(monkeypatch: pytest.MonkeyPatch) -> None
     loaded = load_settings(env_file=None)
     assert loaded.planner_temperature == 0.5
     assert loaded.planner_reasoning_effort == "low"
-    assert loaded.planner_max_tokens == 1024
+    assert loaded.planner_max_tokens == 4096
+    assert loaded.planner_mode == "reasoning"
+    assert loaded.planner_call_timeout_s == 25.0
+    assert loaded.planner_speech_reserve_s == 3.0
+    assert loaded.planner_min_attempt_s == 8.0
+    assert loaded.talker_model == "sarvam-105b-conversations"
+
+
+def test_the_planner_time_settings_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", TOKEN)
+    monkeypatch.setenv("PLANNER_SPEECH_RESERVE_S", "2.5")
+    monkeypatch.setenv("PLANNER_MIN_ATTEMPT_S", "6")
+    loaded = load_settings(env_file=None)
+    assert loaded.planner_speech_reserve_s == 2.5
+    assert loaded.planner_min_attempt_s == 6.0
+
+
+def test_the_planner_mode_call_limit_and_talker_model_are_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DEMO_TOKEN", TOKEN)
+    monkeypatch.setenv("PLANNER_MODE", "strict_json")
+    monkeypatch.setenv("PLANNER_CALL_TIMEOUT_S", "9.5")
+    monkeypatch.setenv("TALKER_MODEL", "talker-x")
+    loaded = load_settings(env_file=None)
+    assert loaded.planner_mode == "strict_json"
+    assert loaded.planner_call_timeout_s == 9.5
+    assert loaded.talker_model == "talker-x"
 
 
 def test_planner_temperature_and_the_other_decoding_settings_are_read(
@@ -1002,6 +1163,12 @@ def test_planner_temperature_and_the_other_decoding_settings_are_read(
         ("PLANNER_TEMPERATURE", "2"),
         ("PLANNER_MAX_TOKENS", "64"),
         ("PLANNER_MAX_TOKENS", "8192"),
+        ("PLANNER_CALL_TIMEOUT_S", "0.1"),
+        ("PLANNER_CALL_TIMEOUT_S", "60"),
+        ("PLANNER_SPEECH_RESERVE_S", "0"),
+        ("PLANNER_SPEECH_RESERVE_S", "20"),
+        ("PLANNER_MIN_ATTEMPT_S", "0.1"),
+        ("PLANNER_MIN_ATTEMPT_S", "60"),
     ],
 )
 def test_planner_decoding_range_ends_are_accepted(
@@ -1021,6 +1188,18 @@ def test_planner_decoding_range_ends_are_accepted(
         ("PLANNER_REASONING_EFFORT", "max"),
         ("PLANNER_MAX_TOKENS", "63"),
         ("PLANNER_MAX_TOKENS", "8193"),
+        ("PLANNER_MODE", "fast"),
+        ("PLANNER_CALL_TIMEOUT_S", "0"),
+        ("PLANNER_CALL_TIMEOUT_S", "-1"),
+        ("PLANNER_CALL_TIMEOUT_S", "60.5"),
+        ("PLANNER_CALL_TIMEOUT_S", "nan"),
+        ("PLANNER_SPEECH_RESERVE_S", "-0.1"),
+        ("PLANNER_SPEECH_RESERVE_S", "20.5"),
+        ("PLANNER_SPEECH_RESERVE_S", "nan"),
+        ("PLANNER_MIN_ATTEMPT_S", "0"),
+        ("PLANNER_MIN_ATTEMPT_S", "60.5"),
+        ("PLANNER_MIN_ATTEMPT_S", "nan"),
+        ("TALKER_MODEL", " "),
     ],
 )
 def test_an_invalid_planner_decoding_setting_is_named_without_its_value(

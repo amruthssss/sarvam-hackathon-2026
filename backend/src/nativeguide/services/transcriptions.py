@@ -1,8 +1,9 @@
 """Stage 1 of a voice turn: speech recognition only, into a short-lived pending record.
 
-The service can reach nothing but a `Transcriber`: it never plans, and no step is produced
-here. A heard transcript waits in the session as an OPEN record until the user confirms it
-on the phone; StepService then validates and claims it under the session lock (stage 2).
+The service recognises with a `Transcriber` and may hand a heard result to a `Voice`, which adds
+the spoken lines. It never plans, and no step is produced here. A heard transcript waits in the
+session as an OPEN record until the user confirms it on the phone; StepService then validates and
+claims it under the session lock (stage 2).
 
 Every record function runs under `session.lock`, with no await between a check and the
 change it guards. Log records carry event keys and numbers only, never ids or text.
@@ -34,6 +35,8 @@ PENDING_TTL_S = 90.0
 """An OPEN or HELD record can be confirmed for this long after it was returned or renewed."""
 TRANSCRIBE_BUDGET_S = 28.0
 """Recognition gets at most this long; then the result is `failed`."""
+RESPONSE_BUDGET_S = 6.0
+"""Spoken lines are dropped rather than delaying the response past this."""
 MAX_TRANSCRIPTIONS = 64
 """Records kept per session; the oldest terminal one is evicted to make room."""
 MAX_TRANSCRIPTION_IDS = 256
@@ -43,6 +46,14 @@ MAX_TRANSCRIPTION_IDS = 256
 class Transcriber(Protocol):
     async def transcribe(self, audio_wav: bytes, language: Language, keyterms: list[str]) -> str:
         """Speech to text."""
+        ...
+
+
+class Voice(Protocol):
+    async def dress(
+        self, response: TranscribeResponse, language: Language, budget_s: float
+    ) -> TranscribeResponse:
+        """`response` with whatever spoken lines were ready within `budget_s`."""
         ...
 
 
@@ -78,6 +89,8 @@ class PendingTranscription:
     expires_at: float
     consumed_by: str | None = None
     """The step_id that claimed the record."""
+    ack_text: str | None = None
+    """The ack line of a heard record, for a replay; erased with the transcript."""
 
 
 class TranscriptionNotValid(Exception):
@@ -145,6 +158,7 @@ def claim(record: PendingTranscription, step_id: str) -> None:
     record.state = PendingState.CONFIRMING
     record.consumed_by = step_id
     record.transcript = None
+    record.ack_text = None
 
 
 def finish(record: PendingTranscription, completed: bool) -> None:
@@ -155,6 +169,7 @@ def close(record: PendingTranscription, state: PendingState) -> None:
     """Move the record to a terminal `state` and erase its transcript."""
     record.state = state
     record.transcript = None
+    record.ack_text = None
 
 
 def insert(session: Session, record: PendingTranscription) -> None:
@@ -179,6 +194,8 @@ class TranscriptionService:
         clock: Callable[[], float] = time.monotonic,
         ttl_s: float = PENDING_TTL_S,
         budget_s: float = TRANSCRIBE_BUDGET_S,
+        voice: Voice | None = None,
+        response_budget_s: float = RESPONSE_BUDGET_S,
     ) -> None:
         """Build with `TimedPort(raw_port)` so each recognition call is logged with its time."""
         self._transcriber = transcriber
@@ -186,9 +203,29 @@ class TranscriptionService:
         self._clock = clock
         self._ttl_s = ttl_s
         self._budget_s = budget_s
+        self._voice = voice
+        self._response_budget_s = response_budget_s
 
     async def transcribe(self, req: TranscribeRequest, audio_wav: bytes) -> TranscribeResponse:
-        """Transcribe once into a new pending record; the same id replays its first answer."""
+        """Transcribe once into a new pending record; the same id replays its first answer.
+
+        The spoken lines of a `heard` answer are made outside the session lock, so they never
+        hold up a cancel. A replay speaks them again, with the ack text the record kept: no
+        audio is kept here.
+        """
+        started = self._clock()
+        response, record = await self._record(req, audio_wav)
+        if self._voice is None or response.status is not TranscribeStatus.heard:
+            return response
+        left = self._response_budget_s - (self._clock() - started)
+        dressed = await self._voice.dress(response, req.language, left)
+        if record.state in CONFIRMABLE_STATES:  # not cancelled or replaced meanwhile
+            record.ack_text = dressed.ack_text
+        return dressed
+
+    async def _record(
+        self, req: TranscribeRequest, audio_wav: bytes
+    ) -> tuple[TranscribeResponse, PendingTranscription]:
         session = self._session(req.session_id)
         async with session.lock:
             if session.closed:  # closed by a refusal this request waited behind
@@ -197,7 +234,7 @@ class TranscriptionService:
             found = id_state(session, req.transcription_id)
             if isinstance(found, PendingTranscription):
                 if found.state in _REPLAYABLE_STATES and found.status is not None:
-                    return _response(found, found.status)
+                    return _response(found, found.status), found
                 _log.warning("transcription_invalid")
                 raise TranscriptionNotValid
             if found != "new":
@@ -221,7 +258,7 @@ class TranscriptionService:
             )
             insert(session, record)
             _log.info("transcribed status=%s", status.value)
-            return _response(record, status)
+            return _response(record, status), record
 
     async def cancel(self, session_id: str, transcription_id: str) -> CancelStatus:
         """Close a pending record, or say why it can't be; an unseen id becomes a tombstone."""
@@ -300,5 +337,8 @@ def _status(heard: str | None, purpose: Literal["goal", "answer"]) -> Transcribe
 
 def _response(record: PendingTranscription, status: TranscribeStatus) -> TranscribeResponse:
     return TranscribeResponse(
-        status=status, transcription_id=record.id, transcript=record.transcript
+        status=status,
+        transcription_id=record.id,
+        transcript=record.transcript,
+        ack_text=record.ack_text,
     )

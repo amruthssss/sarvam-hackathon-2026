@@ -13,6 +13,7 @@ from nativeguide.api.schemas import (
 from nativeguide.domain.models import (
     ConfirmedGoal,
     Language,
+    PlannerDecision,
     ScreenSnapshot,
     StepRequest,
     StepResponse,
@@ -174,6 +175,10 @@ def test_the_v02_shapes_validate() -> None:
         "status": "heard",
         "transcription_id": "t1",
         "transcript": "Make the text bigger",
+        "confirmation_audio_mp3_b64": None,
+        "ack_text": None,
+        "ack_audio_mp3_b64": None,
+        "wait_audio_mp3_b64": None,
     }
     assert TranscribeResponse(status="withheld", transcription_id="t1").transcript is None
     assert {status.value for status in TranscribeStatus} == {
@@ -280,3 +285,151 @@ def test_the_v02_examples_parse() -> None:
     assert len(confirmed.step_id) == 36
     assert verification.confirmed_goal is None
     assert response.step_id == verification.step_id
+
+
+# --- contract v0.3 --------------------------------------------------------------
+
+
+def test_v02_snapshot_still_valid() -> None:
+    snapshot = ScreenSnapshot.model_validate(
+        {"package": "com.android.settings", "title": "Settings", "elements": []}
+    )
+    request = StepRequest.model_validate(make_request_data())
+
+    assert snapshot.more_below is False
+    assert snapshot.more_below_bounds is None
+    assert request.screen.more_below is False
+    assert request.screen.more_below_bounds is None
+
+
+def test_v03_snapshot_carries_the_list_signal() -> None:
+    snapshot = ScreenSnapshot.model_validate(
+        {
+            "package": "com.android.settings",
+            "elements": [],
+            "more_below": True,
+            "more_below_bounds": [0, 300, 1080, 2200],
+        }
+    )
+
+    assert snapshot.more_below is True
+    assert snapshot.more_below_bounds == (0, 300, 1080, 2200)
+
+
+@pytest.mark.parametrize("bounds", [[10, 10, 5, 20], [10, 10, 20, 5], [10, 10, 10, 20]])
+def test_more_below_bounds_must_be_ordered(bounds: list[int]) -> None:
+    with pytest.raises(ValidationError) as caught:
+        ScreenSnapshot.model_validate(
+            {"package": "p", "more_below": True, "more_below_bounds": bounds, "elements": []}
+        )
+    assert caught.value.errors()[0]["loc"] == ("more_below_bounds",)
+
+
+def type_step(**changes: object) -> StepResponse:
+    data: dict[str, object] = {
+        "status": "next_step",
+        "step_id": "s1",
+        "element_id": "e1",
+        "bounds": [0, 100, 1080, 200],
+        "instruction": "Type cooking videos in Search.",
+        "done_when": {"kind": "screen_changed", "value": ""},
+        "action": "type",
+        "text_to_type": "cooking videos",
+        **changes,
+    }
+    return StepResponse.model_validate(data)
+
+
+def test_step_response_serialises_action_and_text() -> None:
+    body = type_step().model_dump(mode="json")
+
+    assert body["action"] == "type"
+    assert body["text_to_type"] == "cooking videos"
+    for action in ("tap", "scroll", "go_back"):
+        assert type_step(action=action, text_to_type=None).model_dump(mode="json")["action"] == (
+            action
+        )
+    plain = StepResponse(status=StepStatus.need_user, step_id="s1", instruction="x")
+    assert plain.action is None
+    assert plain.text_to_type is None
+    dumped = plain.model_dump(mode="json")
+    assert dumped["action"] is None
+    assert dumped["text_to_type"] is None
+
+
+@pytest.mark.parametrize("action", ["none", "click", "TYPE", ""])
+def test_step_response_action_has_four_values(action: str) -> None:
+    with pytest.raises(ValidationError):
+        type_step(action=action, text_to_type=None)
+
+
+@pytest.mark.parametrize("action", ["tap", "scroll", "go_back", None])
+@pytest.mark.parametrize("text", ["cooking videos", ""])
+def test_text_to_type_only_with_type_action(action: str | None, text: str) -> None:
+    with pytest.raises(ValueError, match="text_to_type"):
+        type_step(action=action, text_to_type=text)
+    # The same response without the text is valid.
+    assert type_step(action=action, text_to_type=None).text_to_type is None
+
+
+def test_a_type_step_may_leave_out_its_text() -> None:
+    # The person types it themselves (the text failed a check, or there was none to offer).
+    assert type_step(text_to_type=None).action == "type"
+
+
+def test_text_to_type_stays_out_of_repr_and_errors() -> None:
+    secret = "zebra-lantern-42"
+    step = type_step(text_to_type=secret)
+
+    assert secret not in repr(step)
+    assert secret not in str(step)
+    with pytest.raises(ValidationError) as caught:
+        type_step(action="tap", text_to_type=secret)
+    assert secret not in str(caught.value)
+    assert secret not in repr(caught.value)
+
+
+def test_transcribe_response_new_fields_default_null() -> None:
+    heard = TranscribeResponse.model_validate(
+        {"status": "heard", "transcription_id": "t1", "transcript": "Make the text bigger"}
+    )
+
+    assert heard.confirmation_audio_mp3_b64 is None
+    assert heard.ack_text is None
+    assert heard.ack_audio_mp3_b64 is None
+    assert heard.wait_audio_mp3_b64 is None
+    filled = TranscribeResponse(
+        status=TranscribeStatus.heard,
+        transcription_id="t1",
+        transcript="Make the text bigger",
+        confirmation_audio_mp3_b64="SUQz1",
+        ack_text="Okay, let's find the text size.",
+        ack_audio_mp3_b64="SUQz2",
+        wait_audio_mp3_b64="SUQz3",
+    )
+    assert filled.model_dump(mode="json") == {
+        "status": "heard",
+        "transcription_id": "t1",
+        "transcript": "Make the text bigger",
+        "confirmation_audio_mp3_b64": "SUQz1",
+        "ack_text": "Okay, let's find the text size.",
+        "ack_audio_mp3_b64": "SUQz2",
+        "wait_audio_mp3_b64": "SUQz3",
+    }
+
+
+def test_planner_decision_text_to_type_defaults_to_none() -> None:
+    decision = PlannerDecision.model_validate(
+        {
+            "status": "next_step",
+            "element_id": "e1",
+            "action": "type",
+            "instruction": "Type it in ⟦Search⟧.",
+            "done_when": {"kind": "screen_changed", "value": ""},
+        }
+    )
+
+    assert decision.text_to_type is None
+    typed = decision.model_validate({**decision.model_dump(), "text_to_type": "cooking videos"})
+    assert typed.text_to_type == "cooking videos"
+    assert "cooking videos" not in repr(typed)

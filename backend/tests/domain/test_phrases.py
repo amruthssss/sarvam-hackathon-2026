@@ -30,6 +30,12 @@ def test_english_source_texts() -> None:
             "This is taking many steps. Let's start again: tap me and tell me your task."
         ),
         PhraseKey.TRY_ALONE: "Next time, try it yourself; tap the bubble if you need me.",
+        PhraseKey.ON_IT: "Okay. I'm looking at your screen.",
+        PhraseKey.I_HEARD: "I heard: {transcript}. Is that right?",
+        PhraseKey.ONE_MOMENT: "One moment.",
+        PhraseKey.CANT_SEE_HERE: (
+            "I'm not sure. I can't identify the correct option on this screen."
+        ),
     }
 
 
@@ -100,3 +106,13 @@ def test_no_fixed_phrase_names_a_secret(key: PhraseKey, language: Language) -> N
     text = phrase(key, language)
     assert text is not None
     assert not mentions_secret(text)
+
+
+def test_cant_see_here_translations() -> None:
+    # B3: the verifier rejected every reply, so nothing on this screen can be pointed at.
+    assert phrase(PhraseKey.CANT_SEE_HERE, Language.HI) == (
+        "मुझे पक्का नहीं पता। इस स्क्रीन पर सही विकल्प पहचान में नहीं आ रहा है।"
+    )
+    assert phrase(PhraseKey.CANT_SEE_HERE, Language.KN) == (
+        "ನನಗೆ ಖಚಿತವಿಲ್ಲ. ಈ ಸ್ಕ್ರೀನ್ ಮೇಲೆ ಸರಿಯಾದ ಆಯ್ಕೆಯನ್ನು ಗುರುತಿಸಲು ಆಗುತ್ತಿಲ್ಲ."
+    )

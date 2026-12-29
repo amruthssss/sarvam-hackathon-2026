@@ -21,6 +21,19 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from nativeguide.api.auth import Unauthorized, demo_token_auth
+from nativeguide.api.installs import (
+    InstallLimiter,
+    InstallTracker,
+    StatusCounts,
+    admin_token_auth,
+)
+from nativeguide.api.keys import (
+    KeyCheckResponse,
+    add_key_error_handlers,
+    check_key,
+    sarvam_key,
+    sarvam_key_header,
+)
 from nativeguide.api.schemas import (
     CancelResult,
     CancelTranscription,
@@ -30,9 +43,10 @@ from nativeguide.api.schemas import (
     SessionCreate,
     SessionCreated,
 )
-from nativeguide.config import Settings, load_settings
+from nativeguide.config import KeyMode, Settings, load_settings
 from nativeguide.domain.models import (
     Language,
+    ScreenSnapshot,
     StepRequest,
     StepResponse,
     TranscribeRequest,
@@ -47,6 +61,7 @@ from nativeguide.services.language import localised_phrase
 from nativeguide.services.sessions import SessionNotFound, SessionStore
 from nativeguide.services.speech import Speaker, SpeechService
 from nativeguide.services.steps import StepService
+from nativeguide.services.talker import SpeakBack, Talker
 from nativeguide.services.timing import TimedPort
 from nativeguide.services.transcriptions import (
     Transcriber,
@@ -77,15 +92,20 @@ CANNED_DEMO_REPLY = json.dumps(
 CANNED_DEMO_GOAL = "Show me how this works"
 """What fake mode hears in every recording; the user still confirms it before any planning."""
 
-CANNED_DEMO_STEP = json.dumps(
-    {
-        "status": "next_step",
-        "element_id": "e1",
-        "action": "tap",
-        "instruction": "Tap the highlighted item.",
-        "done_when": {"kind": "screen_changed", "value": ""},
-    }
-)
+
+def canned_demo_step(label: str) -> str:
+    """The fake-mode step on e1. It quotes e1's own label: a step must name its target
+    (label_not_target, B3)."""
+    return json.dumps(
+        {
+            "status": "next_step",
+            "element_id": "e1",
+            "action": "tap",
+            "instruction": f"Tap the highlighted item, ⟦{label}⟧.",
+            "done_when": {"kind": "screen_changed", "value": ""},
+        }
+    )
+
 
 CANNED_DEMO_NO_TARGET = json.dumps(
     {
@@ -108,7 +128,7 @@ class AudioTooLarge(Exception):
     """The uploaded audio is over MAX_AUDIO_BYTES."""
 
 
-def demo_plan(req: StepRequest, history: list[str]) -> str:
+def demo_plan(screen: ScreenSnapshot, history: list[str]) -> str:
     """The planner reply in fake mode: one highlighted step on e1 if it is a labelled,
     clickable element, else a request for a better screen; task_done once history exists.
 
@@ -116,9 +136,9 @@ def demo_plan(req: StepRequest, history: list[str]) -> str:
     """
     if history:
         return CANNED_DEMO_REPLY
-    target = req.screen.element("e1")
+    target = screen.element("e1")
     if target is not None and target.clickable and target.label.strip():
-        return CANNED_DEMO_STEP
+        return canned_demo_step(target.label)
     return CANNED_DEMO_NO_TARGET
 
 
@@ -135,12 +155,16 @@ class DemoSarvam(FakeSarvam):
         return CANNED_DEMO_GOAL
 
     async def chat(
-        self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+        self,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, object] | None,
+        *,
+        model: str | None = None,
     ) -> str:
         if json_schema is None:
             self.calls.append(("chat", "no_schema"))
             return CANNED_DEMO_EXPLANATION
-        return await super().chat(messages, json_schema)
+        return await super().chat(messages, json_schema, model=model)
 
 
 class SilentSpeech:
@@ -161,16 +185,21 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     Live mode (real Sarvam, phrase prewarm) needs a key and no injected port, or an injected
     port with a true `live` attribute. Fake mode (no key, no injected port) sends no audio.
     The background prewarm task is `app.state.prewarm` (None when not live).
+
+    KEY_MODE=user is live with no environment key and no prewarm: each Sarvam-calling request
+    brings its own key in X-Sarvam-Key (api/keys.py).
     """
     _configure_logging(settings.log_level)
+    user_keys = settings.key_mode is KeyMode.user
+    env_key = None if user_keys else settings.sarvam_api_key
     http: SarvamHttp | None = None
     raw: SarvamPort
     if port is not None:
         raw = port
         live = getattr(port, "live", False) is True
-    elif settings.sarvam_api_key is not None:
+    elif user_keys or env_key is not None:
         http = SarvamHttp(
-            api_key=settings.sarvam_api_key.get_secret_value(),
+            api_key=None if env_key is None else env_key.get_secret_value(),
             base_url=settings.sarvam_base_url,
             speaker=settings.tts_speaker,
             speakers=settings.tts_speakers,
@@ -179,6 +208,8 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
             temperature=settings.planner_temperature,
             reasoning_effort=settings.planner_reasoning_effort,
             max_tokens=settings.planner_max_tokens,
+            planner_mode=settings.planner_mode,
+            talker_model=settings.talker_model,
         )
         raw = http
         live = True
@@ -190,8 +221,9 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     timed = TimedPort(raw)
     sessions = SessionStore()
     speech: Speaker
+    personal: Speaker  # for lines holding the person's words: nothing is cached
     if isinstance(raw, DemoSarvam):
-        speech = SilentSpeech()
+        speech = personal = SilentSpeech()
     else:
         speech = SpeechService(
             timed,
@@ -199,21 +231,36 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
             speakers=settings.tts_speakers,
             preprocessing=settings.tts_preprocessing,
         )
+        personal = SpeechService(
+            timed,
+            speaker=settings.tts_speaker,
+            speakers=settings.tts_speakers,
+            preprocessing=settings.tts_preprocessing,
+            max_items=0,
+        )
+    # KEY_MODE=user: step and explanation audio goes in no cache shared between people. A
+    # session's own step replay store still keeps that session's responses, audio included.
     steps = StepService(
         raw,
         sessions,
-        speech,
+        personal if user_keys else speech,
         load_denylist(),
         demo_planner=demo_plan if isinstance(raw, DemoSarvam) else None,
+        planner_call_timeout_s=settings.planner_call_timeout_s,
+        talker_model=settings.talker_model,
+        planner_speech_reserve_s=settings.planner_speech_reserve_s,
+        planner_min_attempt_s=settings.planner_min_attempt_s,
     )
     # Recognition goes through the timed port too, so every call is logged with its duration.
     transcriber: Transcriber = timed
-    transcriptions = TranscriptionService(transcriber, sessions)
+    voice = SpeakBack(Talker(timed, settings.talker_model), timed, speech, personal)
+    transcriptions = TranscriptionService(transcriber, sessions, voice=voice)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # In the background, so the server answers at once; steps meanwhile synthesise as usual.
-        prewarm = asyncio.create_task(_prewarm(speech, timed)) if live else None
+        warm = live and not user_keys  # in KEY_MODE=user there is no key until a request
+        prewarm = asyncio.create_task(_prewarm(speech, timed)) if warm else None
         app.state.prewarm = prewarm
         try:
             yield
@@ -226,12 +273,24 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
                 if http is not None:
                     await http.aclose()
 
-    # No interactive docs or schema routes: every route but /healthz needs the token.
+    # No interactive docs or schema routes: every route but /healthz and /v1/admin/status needs
+    # the token (in KEY_MODE=user only if DEMO_TOKEN is set; see Hosted mode).
     app = FastAPI(
         title="NativeGuide", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
     _add_error_handlers(app)
-    auth = [Depends(demo_token_auth(settings.demo_token))]
+    add_key_error_handlers(app)
+    # DEMO_TOKEN is always set in KEY_MODE=server; in `user` it is enforced only if set.
+    token = settings.demo_token
+    auth = [Depends(demo_token_auth(token))] if token is not None else []
+    read_key = sarvam_key_header(settings.key_mode)  # X-Sarvam-Key; None in KEY_MODE=server
+    # Per-install limits (X-Install-Id) and the owner's counts, in memory only.
+    tracker = InstallTracker(
+        per_minute=settings.rate_per_minute,
+        per_day=settings.rate_per_day,
+        key_check_per_minute=settings.key_check_per_minute,
+    )
+    app.add_middleware(InstallLimiter, tracker=tracker)
 
     @app.get("/healthz")
     async def healthz() -> Health:
@@ -246,6 +305,7 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     async def transcribe(
         request_json: Annotated[str, Form(alias="request")],
         audio: Annotated[UploadFile, File()],
+        key: Annotated[str | None, Depends(read_key)],
     ) -> TranscribeResponse:
         try:
             req = TranscribeRequest.model_validate_json(request_json)
@@ -255,7 +315,8 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
         audio_wav = await audio.read(MAX_AUDIO_BYTES + 1)
         if len(audio_wav) > MAX_AUDIO_BYTES:
             raise AudioTooLarge
-        return await transcriptions.transcribe(req, audio_wav)
+        async with sarvam_key(key):
+            return await transcriptions.transcribe(req, audio_wav)
 
     @app.post("/v1/transcribe/cancel", dependencies=auth)
     async def cancel_transcription(body: CancelTranscription) -> CancelResult:
@@ -265,6 +326,7 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
     @app.post("/v1/step", dependencies=auth)
     async def step(
         request_json: Annotated[str, Form(alias="request")],
+        key: Annotated[str | None, Depends(read_key)],
         audio: Annotated[UploadFile | None, File()] = None,
     ) -> StepResponse:
         if audio is not None:  # audio goes only to /v1/transcribe
@@ -275,12 +337,27 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
         except ValidationError as error:
             raise _form_field_error("request", error) from None
         # No session lookup here: handle finds a closed session too, so it can replay.
-        return await steps.handle(req)
+        async with sarvam_key(key):
+            return await steps.handle(req)
 
     @app.post("/v1/explain", dependencies=auth)
-    async def explain(body: ExplainRequest) -> ExplainResponse:
-        text, audio = await steps.explain(body.session_id, body.language, body.screen)
+    async def explain(
+        body: ExplainRequest, key: Annotated[str | None, Depends(read_key)]
+    ) -> ExplainResponse:
+        async with sarvam_key(key):
+            text, audio = await steps.explain(body.session_id, body.language, body.screen)
         return ExplainResponse(text=text, audio_mp3_b64=_b64(audio))
+
+    @app.post("/v1/key/check", dependencies=auth)
+    async def key_check(key: Annotated[str | None, Depends(read_key)]) -> KeyCheckResponse:
+        return await check_key(timed, key)
+
+    if settings.admin_token is not None:  # unset: no such route, so the page is 404
+        admin = [Depends(admin_token_auth(settings.admin_token))]
+
+        @app.get("/v1/admin/status", dependencies=admin)
+        async def admin_status() -> StatusCounts:
+            return tracker.snapshot()
 
     return app
 
@@ -310,7 +387,8 @@ async def _prewarm(speech: Speaker, port: SarvamPort) -> None:
         async with asyncio.timeout(PREWARM_TIMEOUT_S), asyncio.TaskGroup() as group:
             for language in PREWARM_LANGUAGES:
                 for key in PhraseKey:
-                    group.create_task(warm(language, key))
+                    if key is not PhraseKey.I_HEARD:  # a template, never spoken as it is
+                        group.create_task(warm(language, key))
     except TimeoutError:
         _log.warning("prewarm_timed_out")
 

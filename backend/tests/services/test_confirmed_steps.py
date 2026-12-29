@@ -21,7 +21,7 @@ from nativeguide.domain.models import (
     CancelStatus,
     Language,
     LastStep,
-    StepRequest,
+    ScreenSnapshot,
     StepResult,
     StepStatus,
 )
@@ -621,8 +621,8 @@ async def test_an_expired_session_invalidates_its_pending_transcription() -> Non
 async def test_demo_planner_reply_still_passes_the_guards() -> None:
     planned: list[str] = []
 
-    def absent_target(req: StepRequest, history: list[str]) -> str:
-        planned.append(req.step_id)
+    def absent_target(screen: ScreenSnapshot, history: list[str]) -> str:
+        planned.append(screen.package)
         return plan_reply(element_id="e9", instruction="Tap the highlighted item.")
 
     rig = Rig(demo_planner=absent_target)
@@ -634,6 +634,6 @@ async def test_demo_planner_reply_still_passes_the_guards() -> None:
     assert response.instruction == NEED_USER
     assert response.element_id is None
     assert response.bounds is None
-    assert planned == ["s1"] * steps_module.PLANNER_ATTEMPTS
+    assert planned == ["com.android.settings"] * steps_module.PLANNER_ATTEMPTS
     assert rig.port.count("chat") == 0  # the hook stands in for the planner call
     assert rig.record("t1").state is PendingState.FAILED

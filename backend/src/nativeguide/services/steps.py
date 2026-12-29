@@ -26,6 +26,7 @@ from nativeguide.domain.guards import (
     MAX_INSTRUCTION_WORDS,
     GuardFailure,
     check_decision,
+    extract_json_object,
     goal_reveals_secret,
     invalid_reply_fields,
     label_element_mismatches,
@@ -41,12 +42,20 @@ from nativeguide.domain.models import (
     DoneWhen,
     DoneWhenKind,
     Language,
+    LastStep,
     PlannerDecision,
     ScreenSnapshot,
     StepRequest,
     StepResponse,
     StepResult,
     StepStatus,
+)
+from nativeguide.domain.navigation import (
+    Transition,
+    Visit,
+    classify_transition,
+    render_discrepancy,
+    render_visits,
 )
 from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
 from nativeguide.domain.policy import ScreenAction, classify_screen
@@ -58,6 +67,7 @@ from nativeguide.domain.prompt import (
 )
 from nativeguide.domain.scrub import scrub_snapshot
 from nativeguide.domain.state import Event, IllegalTransition, SessionState, transition
+from nativeguide.domain.verifier import screen_key, verify_step
 from nativeguide.sarvam.port import SarvamError, SarvamPort, SarvamTimeout
 from nativeguide.services.language import ensure_language, localised_phrase
 from nativeguide.services.sessions import GivenStep, Session, SessionNotFound, SessionStore
@@ -85,6 +95,14 @@ MAX_EXPLAIN_WORDS = 60
 MAX_RECAP_SENTENCES = 2
 STEP_BUDGET_S = 28.0
 """Hearing, planning and language repair of a step finish within about this long."""
+PLANNER_CALL_TIMEOUT_S = 25.0
+"""The upper cap on one planner call. Within it, each call gets the step budget left less
+PLANNER_SPEECH_RESERVE_S: correct reasoning calls took up to about 26 s on the live scorecard,
+and a fixed 13 s limit turned them into "not sure" (29 Dec)."""
+PLANNER_SPEECH_RESERVE_S = 3.0
+"""Step budget kept back from planning, for the response and its speech."""
+PLANNER_MIN_ATTEMPT_S = 8.0
+"""Another planner attempt is made only if at least this long is left after the reserve."""
 REPAIR_MIN_S = 5.0
 """The language repair is skipped when less of the step budget than this remains."""
 TTS_BUDGET_S = 5.0
@@ -117,7 +135,7 @@ Rules:
 """
 
 
-__all__ = ["SessionNotFound", "StepService"]
+__all__ = ["PlannedStep", "SessionNotFound", "StepService"]
 
 
 @dataclass
@@ -134,6 +152,29 @@ class _Turn:
     """The screen was refused: the session closes once the response is stored."""
     planner_attempts: int = 0
     """Planner calls attempted, for the outcome log."""
+    cant_see_here: bool = False
+    """The last planner reply was rejected by the verifier: nothing on this screen is known to
+    lead to the goal, so the answer is CANT_SEE_HERE rather than the plain NEED_USER."""
+    out_of_time: bool = False
+    """The step budget ran out while planning."""
+
+
+@dataclass
+class PlannedStep:
+    """What StepService.plan_step decided, and how."""
+
+    decision: PlannerDecision | None
+    """The reply that passed every check; None for "I'm not sure"."""
+    attempts: int
+    failures: list[list[GuardFailure]]
+    """The checks' failures for each reply that parsed, in order; [] for the one accepted."""
+    unparseable: int
+    """Replies that were not one valid decision."""
+    ms: int
+    failure: str = "rejected"
+    """Without a decision, why: rejected, timeout (a call's own limit), sarvam or budget."""
+    cant_see_here: bool = False
+    """The last reply was rejected by the verifier."""
 
 
 class StepService:
@@ -147,7 +188,11 @@ class StepService:
         clock: Callable[[], float] = time.monotonic,
         tts_budget_s: float = TTS_BUDGET_S,
         response_deadline_s: float = RESPONSE_DEADLINE_S,
-        demo_planner: Callable[[StepRequest, list[str]], str] | None = None,
+        demo_planner: Callable[[ScreenSnapshot, list[str]], str] | None = None,
+        planner_call_timeout_s: float = PLANNER_CALL_TIMEOUT_S,
+        talker_model: str | None = None,
+        planner_speech_reserve_s: float = PLANNER_SPEECH_RESERVE_S,
+        planner_min_attempt_s: float = PLANNER_MIN_ATTEMPT_S,
     ) -> None:
         """Build `speech` over `TimedPort(raw_port)` and pass the raw port here, so each real
         TTS call is timed exactly once and speech cache hits are not timed at all.
@@ -156,9 +201,16 @@ class StepService:
         at most `tts_budget_s`, and never runs past `response_deadline_s`. All are measured by
         `clock` in seconds from the start of the step (or explanation).
 
-        `demo_planner` is for fake mode only: given the request and the session history, its
+        `demo_planner` is for fake mode only: given the screen and the session history, its
         reply stands in for the planner call and is parsed and guarded like one. Live mode
         never sets it.
+
+        Each planner call gets the step budget left less `planner_speech_reserve_s`, at most
+        `planner_call_timeout_s`. Another attempt is made only if at least
+        `planner_min_attempt_s` is left after the reserve. Planner calls always go to the
+        port's thinker (no `model`): a step is never planned by a faster model, even when the
+        thinker fails or is out of time.
+        `talker_model` is the model that explains a screen (None: the port's default).
         """
         self._port = TimedPort(port)
         self._sessions = sessions
@@ -169,6 +221,10 @@ class StepService:
         self._tts_budget_s = tts_budget_s
         self._response_deadline_s = response_deadline_s
         self._demo_planner = demo_planner
+        self._planner_call_timeout_s = planner_call_timeout_s
+        self._talker_model = talker_model
+        self._planner_speech_reserve_s = planner_speech_reserve_s
+        self._planner_min_attempt_s = planner_min_attempt_s
 
     async def handle(self, req: StepRequest) -> StepResponse:
         """Return the step for `req`; the same step_id gets the identical response.
@@ -288,6 +344,7 @@ class StepService:
         if req.last_step is not None:
             result_event = _RESULT_EVENTS[req.last_step.result]
             self._advance(session, Event.speech_done, Event.user_acted, result_event)
+            _record_result(session, req.last_step)
         if record is not None:  # no await since check_confirmation
             self._claim(session, record, req)
             turn.record = record
@@ -300,16 +357,14 @@ class StepService:
             session.drop_goal()
             return await self._need_user(session, req, PhraseKey.STEP_CAP)
 
-        try:
-            async with asyncio.timeout(self._remaining(deadline)):
-                decision = await self._plan(session.goal, session, req, turn)
-        except TimeoutError:
-            turn.failure = "timeout"
-            return await self._out_of_time(session, req)
+        decision = await self._plan(session.goal, session, req, turn, deadline)
+        if turn.out_of_time:
+            return await self._need_user(session, req)
         turn.planned = decision is not None
         if decision is not None:  # accepted by the guards, perhaps through the fallback
             _log_label_mismatches(decision, req.screen)
-        return await self._respond(session, req, decision, deadline)
+        abstain = PhraseKey.CANT_SEE_HERE if turn.cant_see_here else PhraseKey.NEED_USER
+        return await self._respond(session, req, decision, deadline, abstain)
 
     def _claim(self, session: Session, record: PendingTranscription, req: StepRequest) -> None:
         """Claim the validated record for this step_id. The only code that sets a goal."""
@@ -318,16 +373,19 @@ class StepService:
         if record.purpose == "goal":
             session.goal = text
             session.planned_steps = 0
+            session.visits = []  # a new task
         elif record.question_open:  # an answer to the planner's question
             session.goal = f"{session.goal} | User's answer: {text}"
 
     def _remaining(self, deadline: float) -> float:
         return deadline - self._clock()
 
-    async def _out_of_time(self, session: Session, req: StepRequest) -> StepResponse:
-        """The step budget ran out while planning: the fixed need_user line."""
-        _log.warning("step_budget_exceeded state=%s", session.state.value)
-        return await self._need_user(session, req)
+    def _planning_time(self, deadline: float) -> float:
+        """What is left of the step budget for planning: the speech reserve is kept back."""
+        return self._remaining(deadline) - self._planner_speech_reserve_s
+
+    def _time_for_another_attempt(self, deadline: float) -> bool:
+        return self._planning_time(deadline) >= self._planner_min_attempt_s
 
     async def _need_user(
         self, session: Session, req: StepRequest, key: PhraseKey = PhraseKey.NEED_USER
@@ -337,70 +395,172 @@ class StepService:
             self._advance(session, Event.need_help)
         return await self._fixed(req, key, StepStatus.need_user)
 
-    async def _plan(
-        self, goal: str, session: Session, req: StepRequest, turn: _Turn
-    ) -> PlannerDecision | None:
-        """Ask the planner up to PLANNER_ATTEMPTS times; None if no reply passes the guards.
+    async def plan_step(
+        self,
+        goal: str,
+        language: Language,
+        screen: ScreenSnapshot,
+        history: list[str],
+        visits: list[Visit],
+        last_step: LastStep | None,
+        *,
+        given_labels: frozenset[str] = frozenset(),
+        deadline: float | None = None,
+    ) -> PlannedStep:
+        """The whole planning pipeline for one screen, with no session side effects: the
+        prompt, the thinker, extraction, parsing, the guards, the verifier and the code rules,
+        up to PLANNER_ATTEMPTS times. The seam that /v1/step (through _plan) and the offline
+        scorecard both call.
+
+        `screen` is already scrubbed. `history`, `visits` and `given_labels` are read, never
+        changed; `given_labels` are the labels a task_done recap may quote again. Planning
+        ends by `deadline` (default: the step budget from now); past it the result has no
+        decision and failure "budget".
 
         On the last attempt, a next_step whose only failure is an already-true text_visible or
         element_gone done_when is accepted with done_when screen_changed (value ""), which
         step-api.md allows. Never a toggle_state: pointing at a switch already in the wanted
-        state could lead the user to flip it back.
+        state could lead the user to flip it back. An attempt is the last when it is the
+        PLANNER_ATTEMPTS-th or too little time is left for another.
+
+        The reply's one decision is read out of any prose or code fence around it first. Each
+        call gets the planning time left (_planning_time), at most `planner_call_timeout_s`;
+        a call cut there is tried again like a rejected reply. Another attempt is made only if
+        _time_for_another_attempt; otherwise there is no decision ("I'm not sure"), never a
+        guess. A SarvamTimeout (the client's own limit) is not retried.
         """
+        started = self._clock()
+        if deadline is None:
+            deadline = started + self._step_budget_s
+        planned = PlannedStep(decision=None, attempts=0, failures=[], unparseable=0, ms=0)
+        try:
+            async with asyncio.timeout(self._remaining(deadline)):
+                await self._attempts(
+                    planned,
+                    goal,
+                    language,
+                    screen,
+                    history,
+                    visits,
+                    last_step,
+                    given_labels,
+                    deadline,
+                )
+        except TimeoutError:
+            _log.warning("step_budget_exceeded")
+            planned.decision, planned.failure = None, "budget"
+        planned.ms = round((self._clock() - started) * 1000)
+        return planned
+
+    async def _attempts(
+        self,
+        planned: PlannedStep,
+        goal: str,
+        language: Language,
+        screen: ScreenSnapshot,
+        history: list[str],
+        visits: list[Visit],
+        last_step: LastStep | None,
+        given_labels: frozenset[str],
+        deadline: float,
+    ) -> None:
+        """plan_step's attempts, recorded in `planned`."""
+        visited, discrepancy = render_visits(visits), _discrepancy(visits, screen, last_step)
         # What was wrong with the previous reply, for the retry's prompt only; never logged.
         feedback: list[GuardFailure] = []
         unmatched: list[str] = []
         invalid_fields: list[str] | None = None
         for attempt in range(1, PLANNER_ATTEMPTS + 1):
+            if attempt > 1 and not self._time_for_another_attempt(deadline):
+                _log.warning("planner_retry_skipped reason=time")
+                break
             messages = build_planner_messages(
                 goal,
-                req.language,
-                session.history,
-                req.last_step,
-                req.screen,
+                language,
+                history,
+                last_step,
+                screen,
                 feedback,
                 unmatched=unmatched,
                 invalid_fields=invalid_fields,
+                visited=visited,
+                discrepancy=discrepancy,
             )
             feedback, unmatched, invalid_fields = [], [], None
-            turn.planner_attempts += 1
+            planned.attempts += 1
+            planned.cant_see_here = False
             try:
-                if self._demo_planner is None:
-                    raw = await self._port.chat(messages, PLANNER_SCHEMA)
-                else:
-                    raw = self._demo_planner(req, list(session.history))
+                limit = min(self._planner_call_timeout_s, self._planning_time(deadline))
+                async with asyncio.timeout(limit):
+                    if self._demo_planner is None:
+                        raw = await self._port.chat(messages, PLANNER_SCHEMA)
+                    else:
+                        raw = self._demo_planner(screen, list(history))
+            except TimeoutError:  # this call's own limit; the step budget's is a cancellation
+                _log.warning("planner_call_timed_out limit=call")
+                planned.failure = "timeout"
+                continue
             except SarvamTimeout:
                 _log.warning("planner_call_timed_out")
-                turn.failure = "sarvam"
+                planned.failure = "sarvam"
                 break  # a second attempt would likely time out too, past the step budget
             except SarvamError as exc:  # its message is content-free (sarvam/http.py)
                 _log.warning("planner_call_failed error=%s", exc)
-                turn.failure = "sarvam"
+                planned.failure = "sarvam"
                 continue
-            turn.failure = "rejected"
+            planned.failure = "rejected"
+            raw = extract_json_object(raw)
             decision = parse_decision(raw)
             if decision is None:
                 _log.warning("planner_invalid_reply")
+                planned.unparseable += 1
                 invalid_fields = invalid_reply_fields(raw)
                 continue
+            if decision.status == "next_step" and decision.action == "scroll":
+                # A scroll is checked by the screen changing; what it reveals is unknown.
+                decision = decision.model_copy(update={"done_when": _SCREEN_CHANGED})
             # A recap may also name what earlier steps named; a step only what is on screen.
-            earlier: frozenset[str] = frozenset()
-            if decision.status == "task_done":
-                earlier = frozenset(session.given_labels)
-            feedback = check_decision(decision, req.screen, earlier)
+            earlier = given_labels if decision.status == "task_done" else frozenset()
+            verified = verify_step(decision, screen, [goal], visits)
+            feedback = _merged(check_decision(decision, screen, earlier), verified)
+            planned.failures.append(feedback)
+            planned.cant_see_here = bool(verified)
             if not feedback:
-                return decision
-            unmatched = unmatched_labels(decision.instruction, req.screen, earlier)
+                planned.decision = decision
+                return
+            unmatched = unmatched_labels(decision.instruction, screen, earlier)
             _log.warning("guard_failure failures=%s", ",".join(feedback))
+            last = attempt == PLANNER_ATTEMPTS or not self._time_for_another_attempt(deadline)
             if (
-                attempt == PLANNER_ATTEMPTS
+                last
                 and decision.status == "next_step"
                 and decision.done_when.kind is not DoneWhenKind.toggle_state
                 and feedback == [GuardFailure.done_when_already_true]
             ):
                 _log.info("done_when_fallback kind=screen_changed")
-                return decision.model_copy(update={"done_when": _SCREEN_CHANGED})
-        return None
+                planned.decision = decision.model_copy(update={"done_when": _SCREEN_CHANGED})
+                return
+
+    async def _plan(
+        self, goal: str, session: Session, req: StepRequest, turn: _Turn, deadline: float
+    ) -> PlannerDecision | None:
+        """plan_step for this request and session; None if no reply passed. Records the
+        outcome in `turn` (turn.out_of_time when the step budget ran out)."""
+        planned = await self.plan_step(
+            goal,
+            req.language,
+            req.screen,
+            list(session.history),
+            list(session.visits),
+            req.last_step,
+            given_labels=frozenset(session.given_labels),
+            deadline=deadline,
+        )
+        turn.planner_attempts += planned.attempts
+        turn.cant_see_here = planned.cant_see_here
+        turn.out_of_time = planned.failure == "budget"
+        turn.failure = "timeout" if turn.out_of_time else planned.failure
+        return planned.decision
 
     async def _respond(
         self,
@@ -408,10 +568,12 @@ class StepService:
         req: StepRequest,
         decision: PlannerDecision | None,
         deadline: float,
+        abstain: PhraseKey = PhraseKey.NEED_USER,
     ) -> StepResponse:
+        """`abstain` is the fixed line said when no decision passed (`decision` None)."""
         if decision is None:
             self._advance(session, Event.need_help)
-            return await self._fixed(req, PhraseKey.NEED_USER, StepStatus.need_user)
+            return await self._fixed(req, abstain, StepStatus.need_user)
         if decision.status == "task_done":
             self._advance(session, Event.task_complete)
             return await self._recap(req, decision.instruction, deadline)
@@ -431,13 +593,24 @@ class StepService:
                 instruction=text,
             )
         self._advance(session, Event.plan_ready)
-        session.give_step(req.step_id, text, extract_labels(decision.instruction))
         element = req.screen.element(decision.element_id)  # present: the guards checked it
+        visit = Visit(
+            screen_key=screen_key(req.screen),
+            title=req.screen.title,
+            package=req.screen.package,
+            label=None if element is None else element.label,
+            action=decision.action,
+            done_when=decision.done_when,
+        )
+        session.give_step(req.step_id, text, extract_labels(decision.instruction), visit)
+        bounds = None if element is None else element.bounds
+        if decision.action == "scroll":  # the verifier checked that the list scrolls
+            bounds = req.screen.more_below_bounds or bounds
         return StepResponse(
             status=StepStatus.next_step,
             step_id=req.step_id,
             element_id=decision.element_id,
-            bounds=None if element is None else element.bounds,
+            bounds=bounds,
             instruction=text,
             done_when=decision.done_when,
         )
@@ -514,7 +687,7 @@ class StepService:
             {"role": "user", "content": render_screen(screen)},
         ]
         try:
-            raw = await self._port.chat(messages, None)
+            raw = await self._port.chat(messages, None, model=self._talker_model)
         except SarvamError:
             _log.warning("explain_call_failed")
             return await localised_phrase(PhraseKey.NEED_USER, language, self._port)
@@ -572,6 +745,30 @@ def _log_outcome(response: StepResponse, turn: _Turn, ms: int) -> None:
         "text_only" if response.audio_mp3_b64 is None else "spoken",
         ms,
     )
+
+
+def _record_result(session: Session, last_step: LastStep) -> None:
+    """The phone's result for the last step, on its visit (when that step was a next_step)."""
+    if session.visits and session.visits[-1].step_id == last_step.id:
+        session.visits[-1].result = last_step.result.value
+
+
+def _discrepancy(visits: list[Visit], screen: ScreenSnapshot, last_step: LastStep | None) -> str:
+    """The "Last step: expected ..., observed ..." line, when the last step was not_done or
+    the screen is not what it expected; "" otherwise or without visits."""
+    if not visits:
+        return ""
+    transition = classify_transition(visits[-1], screen)
+    not_done = last_step is not None and last_step.result is StepResult.not_done
+    if not_done or transition is not Transition.expected_reached:
+        return render_discrepancy(visits[-1], screen, transition)
+    return ""
+
+
+def _merged(*failures: list[GuardFailure]) -> list[GuardFailure]:
+    """The guards' and the verifier's failures together, in GuardFailure declaration order."""
+    found = {failure for group in failures for failure in group}
+    return [failure for failure in GuardFailure if failure in found]
 
 
 def _log_label_mismatches(decision: PlannerDecision, screen: ScreenSnapshot) -> None:

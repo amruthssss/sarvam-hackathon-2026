@@ -1,4 +1,4 @@
-# NativeGuide step API contract (v0.2)
+# NativeGuide step API contract (v0.3)
 
 This file is the single source for the request and response shapes shared by the Android app and the backend. Both sides must match it. Examples live in `examples/`: `step-request.json` (a verification step), `step-request-confirmed.json` (the step that confirms a goal), `step-response.json`, `transcribe-request.json`, `transcribe-response.json`, `transcribe-cancel-request.json` and `transcribe-cancel-response.json`.
 
@@ -6,11 +6,13 @@ Prototype status: this contract serves a hackathon prototype. It is not a produc
 
 Changes in v0.2 (Phase 3): a spoken turn takes two stages. `POST /v1/transcribe` only transcribes and keeps a short-lived pending record; `POST /v1/step` plans only from a goal the user confirmed against that record (`confirmed_goal`), or from a goal the session already holds from such a confirmation. New: `POST /v1/transcribe`, `POST /v1/transcribe/cancel`, `confirmed_goal`, the `409 transcription_invalid` error. `step_id` is bounded to 1-64 characters. Removed: the `audio` part of `/v1/step` and `goal_text` of `POST /v1/sessions`. A `refused` response closes the session. `StepResponse.transcript` is always `null`.
 
+Changes in v0.3: new optional fields only, so every v0.2 payload is still valid and a v0.2 client keeps working (a missing field means its default). `ScreenSnapshot` gains `more_below` and `more_below_bounds` (the list-continues signal, for code only). `StepResponse` gains `action` (`tap`, `type`, `scroll` or `go_back`) and `text_to_type` (only with `action` `type`). `TranscribeResponse` gains `confirmation_audio_mp3_b64`, `ack_text`, `ack_audio_mp3_b64` and `wait_audio_mp3_b64`. Backend status: the fields are accepted and returned; until the backend's scroll and typing steps and its spoken read-back are built, `action`, `text_to_type` and the four audio fields are always `null`.
+
 ## Conventions
 
 - Base URL: set on the phone's settings screen (an HTTPS tunnel for demos; `http://10.0.2.2:8000` on the emulator, debug builds only).
 - Content type: `application/json`, except `POST /v1/step` and `POST /v1/transcribe`, which are `multipart/form-data`.
-- Authentication: every endpoint except `GET /healthz` requires the header `X-Demo-Token`. A missing or wrong token gets `401`.
+- Authentication: every endpoint except `GET /healthz` and the owner-only `GET /v1/admin/status` requires the header `X-Demo-Token` (in KEY_MODE=user only if DEMO_TOKEN is set; see Hosted mode). A missing or wrong token gets `401`.
 - Languages (`language`): one of `kn-IN`, `hi-IN`, `en-IN` (tested) or `bn-IN`, `gu-IN`, `ml-IN`, `mr-IN`, `od-IN`, `pa-IN`, `ta-IN`, `te-IN` (accepted, untested). Anything else gets `422`.
 - Bounds: `[left, top, right, bottom]` in screen pixels, integers, with `left < right` and `top < bottom`.
 - Nullable fields: any field shown as "or null" may be omitted; a missing field means `null`.
@@ -26,7 +28,9 @@ Changes in v0.2 (Phase 3): a spoken turn takes two stages. `POST /v1/transcribe`
   "title": "Settings",
   "has_focused_password": false,
   "focused_password_bounds": null,
-  "elements": [UiElement, ...]
+  "elements": [UiElement, ...],
+  "more_below": false,
+  "more_below_bounds": null
 }
 ```
 
@@ -37,6 +41,8 @@ Changes in v0.2 (Phase 3): a spoken turn takes two stages. `POST /v1/transcribe`
 | `has_focused_password` | boolean | Default `false`. `true` when a password field has focus; then `focused_password_bounds` is required (`422` without it) |
 | `focused_password_bounds` | Bounds or null | Bounds of the focused password field only. Never its contents |
 | `elements` | UiElement[] | 0 to 60 items |
+| `more_below` | boolean | v0.3. Default `false`. `true` when a large visible list on screen can still scroll down: the list reports scroll-down, or scroll-forward on a clearly vertical list. Read from the node's flags and action list; nothing is performed. For code only: it is never shown to the planner |
+| `more_below_bounds` | Bounds or null | v0.3. Default `null`. The bounds of that list, for the scroll highlight. Bounds rules apply (`422` if not ordered) |
 
 The phone never sends password fields, their text, or any text from secure windows.
 
@@ -80,7 +86,7 @@ Response `200`: `{ "status": "ok", "sarvam": "live" | "fake" }`
 
 `fake` means the backend runs with scripted responses (no Sarvam key configured): every plan is `task_done`, recognition hears nothing (`not_heard`), explanations are a fixed sentence, and no audio is sent. Fake mode uses the same routes, records, validation and replay as live mode.
 
-### Endpoints (v0.2)
+### Endpoints (v0.3, unchanged since v0.2)
 
 | Endpoint | Purpose | May call the planner |
 | --- | --- | --- |
@@ -126,9 +132,22 @@ Response `200`: TranscribeResponse
 {
   "status": "heard" | "not_heard" | "withheld" | "failed",
   "transcription_id": "<same as request>",
-  "transcript": "<string or null>"
+  "transcript": "<string or null>",
+  "confirmation_audio_mp3_b64": "<base64 or null>",
+  "ack_text": "<string or null>",
+  "ack_audio_mp3_b64": "<base64 or null>",
+  "wait_audio_mp3_b64": "<base64 or null>"
 }
 ```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `confirmation_audio_mp3_b64` | base64 or null | v0.3. Default `null`. The read-back "I heard: <exact transcript>. Is that right?": a fixed phrase plus the transcript, never reworded by a model. The phone plays it with the confirmation and may replay it; audio stays in memory only |
+| `ack_text` | string or null | v0.3. Default `null`. A short "I'm on it" line, spoken while the first step is planned. It quotes no screen label and gives no instruction |
+| `ack_audio_mp3_b64` | base64 or null | v0.3. Default `null`. The audio of `ack_text` |
+| `wait_audio_mp3_b64` | base64 or null | v0.3. Default `null`. A fixed "One moment." clip the phone plays if a later step takes over about 2 s |
+
+The backend sets them only for `heard`; a `withheld` response never carries a read-back. A step's audio always pre-empts the `ack_text` audio: the phone never plays two clips at once.
 
 | `status` | Meaning | Pending record | Phone |
 | --- | --- | --- | --- |
@@ -198,9 +217,16 @@ Response `200`: StepResponse
   "done_when": DoneWhen | null,
   "audio_mp3_b64": "<base64 or null>",
   "delivery": "spoken" | "text_only",
-  "transcript": "<string or null>"
+  "transcript": "<string or null>",
+  "action": "tap" | "type" | "scroll" | "go_back" | null,
+  "text_to_type": "<string or null>"
 }
 ```
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `action` | `"tap"`, `"type"`, `"scroll"`, `"go_back"` or null | v0.3. Default `null`, which means a tap (as in v0.2). What a `next_step` asks the person to do. A phone that does not know the value treats it as a tap |
+| `text_to_type` | string or null | v0.3. Default `null`. Only with `action` `type`: the words the phone may type for the person after they agree. The backend never sends it with any other `action`. It is never logged, by either side |
 
 | Status | Meaning | Phone behaviour |
 | --- | --- | --- |
@@ -210,6 +236,15 @@ Response `200`: StepResponse
 | `user_input` | A password field has focus. The user must type it themselves. `bounds` is the field; `done_when.kind` is `screen_changed` | Speak, highlight the field, wait for the screen to change. Never read the field |
 | `cannot_see` | No usable elements on screen (e.g. loading) | Speak, wait, retry with a new snapshot |
 | `refused` | Sensitive app (banking or payments). No guidance is given, and the backend closes the session | Speak, end the session |
+
+`action` of a `next_step` (v0.3):
+
+| `action` | Meaning | Phone behaviour |
+| --- | --- | --- |
+| `tap` or null | Tap the element at `bounds` | As `next_step` above |
+| `scroll` | Scroll the list to see more. Sent only when the snapshot's `more_below` was `true`; `bounds` is `more_below_bounds` when known, else the element's; `done_when.kind` is `screen_changed` | Speak the instruction ("Scroll down."), highlight `bounds`, wait for the screen to change. The phone never scrolls itself |
+| `type` | Type into the text field at `bounds` | Without `text_to_type`: speak, highlight the field; the person types it themselves. With `text_to_type`: show the words large, speak them, offer "I'll type it" (highlight the field, then a Done button, since the field's content is never read) and "Type it for me". Only after the person taps "Type it for me", for this step only, the phone re-reads the screen, re-checks the field (editable, not a password, not a sensitive field, allowed window, app not deny-listed) and sets the text with `ACTION_SET_TEXT`; any failed check gives "Please type it yourself". It never clicks, never presses Enter, Search, Send or Submit, and never reads the field back |
+| `go_back` | Go back one screen | Speak, highlight `bounds` (the back or up button on this screen), verify `done_when` |
 
 Rules:
 
@@ -238,7 +273,57 @@ Response `200`: `{ "text": "<2-3 sentences>", "audio_mp3_b64": "<base64 or null>
 | `404` | `{ "error": "session_not_found" }` | Unknown, expired or closed (refused) `session_id`. A closed session still replays a stored `step_id` |
 | `409` | `{ "error": "transcription_invalid" }` | The same body for every reason: a `transcription_id` this session doesn't know (including one from another session, or an evicted one); a record that was cancelled, replaced, expired or not usable; a record already claimed under a different `step_id`; text that differs from the stored transcript; a goal turn confirmed after the session already has a goal; `/v1/transcribe` with an id whose record is closed; a new id after the session has used 256 ids. Never echoes the id or the text |
 | `413` | `{ "error": "audio_too_large" }` | `audio` over 960,044 bytes |
-| `422` | `{ "error": "validation", "detail": [{ "loc": [...], "msg": "...", "type": "..." }] }` | Malformed JSON, unknown language, bad bounds, over 60 elements, a label over 300 characters, `has_focused_password` without `focused_password_bounds`, a `step_id` or `transcription_id` outside 1-64 characters (on `/v1/step`, `/v1/transcribe` and `/v1/transcribe/cancel`), an incomplete `confirmed_goal`, an `audio` part on `/v1/step`, a missing `audio` part on `/v1/transcribe`, unknown fields on `/v1/sessions`, `/v1/transcribe` or `/v1/transcribe/cancel`. The submitted values are never echoed |
+| `422` | `{ "error": "validation", "detail": [{ "loc": [...], "msg": "...", "type": "..." }] }` | Malformed JSON, unknown language, bad bounds (`more_below_bounds` included), over 60 elements, a label over 300 characters, `has_focused_password` without `focused_password_bounds`, a `step_id` or `transcription_id` outside 1-64 characters (on `/v1/step`, `/v1/transcribe` and `/v1/transcribe/cancel`), an incomplete `confirmed_goal`, an `audio` part on `/v1/step`, a missing `audio` part on `/v1/transcribe`, unknown fields on `/v1/sessions`, `/v1/transcribe` or `/v1/transcribe/cancel`. The submitted values are never echoed |
 | `400` | Set by the web framework, not this contract | A multipart `request` field over 1 MB |
 
 Error bodies never contain screen text, transcripts, transcription ids or configuration values.
+
+## Hosted mode: your own Sarvam key, anonymous installs
+
+The backend setting `KEY_MODE` decides whose Sarvam key a call uses:
+
+- `server` (the default, for local runs): the server's own key from its environment. `X-Sarvam-Key` is ignored, and `X-Demo-Token` is required as described above.
+- `user` (hosted, for example on Render): the server holds no Sarvam key, and each request brings the person's own. The server's `DEMO_TOKEN` is optional in this mode. If it is set, `X-Demo-Token` is required as above; if it is unset, no request needs it.
+
+### Request headers
+
+| Header | Sent on | Meaning |
+| --- | --- | --- |
+| `X-Sarvam-Key` | `/v1/transcribe`, `/v1/step`, `/v1/explain`, `/v1/key/check` | User mode only (ignored in server mode). The person's own Sarvam API key, used for that request's Sarvam calls and nothing else: never stored, logged or echoed. If it is missing or blank, these routes answer `401` `key_required`. `/v1/sessions` and `/v1/transcribe/cancel` call no Sarvam endpoint and do not need it. |
+| `X-Install-Id` | every `/v1/` request | A random UUID v4 the phone makes once per install. It holds no personal data and is used only for the rate limit and the owner's counts; it is never logged or returned. Requests without a valid UUID v4 share one "unknown" bucket. |
+
+The checks run in this order: the rate limit (`429`), then `X-Demo-Token` (`401` `unauthorized`), then `X-Sarvam-Key` (`401` `key_required` or `key_invalid`).
+
+### POST /v1/key/check
+
+No body. It sends Sarvam's cheapest call (a short text-language identification) with the request's key; in server mode it uses the server's key. The whole check takes at most about 10 s.
+
+Response `200`: `{ "status": "ok" | "key_invalid" | "no_credits" | "unavailable" }`
+
+- `ok`: Sarvam accepted the key.
+- `key_invalid`: Sarvam refused the key (HTTP 401 or 403).
+- `no_credits`: Sarvam refused the key for lack of credits (HTTP 402).
+- `unavailable`: anything else, such as a timeout, an outage or an unexpected reply. This is not the key's fault; try again later.
+
+The response never contains the key. A malformed key (anything other than 1-256 printable ASCII characters without spaces) gets the `401` `key_invalid` error below, without a Sarvam call.
+
+### Rate limit
+
+Each install gets 30 requests a minute (a sliding minute) and 600 per UTC day, across every `/v1/` route except `/v1/admin/status`. `POST /v1/key/check` also has one limit shared by all installs: 60 a minute, counting only key checks that carry a well-formed `X-Sarvam-Key`. Over a limit, the request gets `429` `rate_limited` and is not counted. `GET /healthz` is never limited. The counts live in memory and reset when the server restarts and at 00:00 UTC.
+
+### GET /v1/admin/status (owner only)
+
+Not used by the phone. The route exists only when the server's `ADMIN_TOKEN` is set; otherwise it is `404`. It needs the header `X-Admin-Token`, compared in constant time; a missing or wrong token gets `401` `unauthorized`.
+
+Response `200`, counts only: `{ "installs_today": <int>, "steps_today": <int>, "transcriptions_today": <int>, "errors_today": <int>, "uptime_s": <int> }`. It never contains goals, screens, keys or install ids. `errors_today` counts requests that ended in a server error (5xx).
+
+### Hosted-mode errors
+
+| Status | Body | When |
+| --- | --- | --- |
+| `401` | `{ "error": "key_required" }` | User mode: `X-Sarvam-Key` is missing or blank on a route that calls Sarvam |
+| `401` | `{ "error": "key_invalid" }` | User mode: the key is malformed, or Sarvam refused it (HTTP 401 or 403) during this request |
+| `402` | `{ "error": "no_credits" }` | User mode: Sarvam refused the key for lack of credits (HTTP 402) during this request |
+| `429` | `{ "error": "rate_limited" }` | This install (or the shared "unknown" bucket) is over its per-minute or per-day limit, or `/v1/key/check` is over its limit shared by all installs |
+
+`key_invalid` and `no_credits` replace whatever the route would otherwise have answered. A `/v1/step` that gets one may already have used its confirmation (as with any failed planning, its fallback is stored for that `step_id`), so after fixing the key the phone starts a new turn.

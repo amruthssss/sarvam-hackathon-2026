@@ -1,0 +1,29 @@
+# Render Blueprint: one free web service for the NativeGuide backend (spec 13.4).
+# Owner steps: docs/deploy-render.md. Untested on Render until the owner deploys.
+#
+# The server holds no Sarvam key (KEY_MODE=user): each person types their own key into the
+# app. One instance only, because sessions live in memory.
+services:
+  - type: web
+    name: nativeguide-backend
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    numInstances: 1
+    envVars:
+      - key: KEY_MODE
+        value: user
+      - key: LOG_LEVEL
+        value: INFO
+      # Render's default web port; set explicitly so uvicorn and Render agree.
+      - key: PORT
+        value: "10000"
+      # Asked for when the Blueprint is first created; never stored in this file.
+      - key: ADMIN_TOKEN
+        sync: false
+      - key: DEMO_TOKEN
+        sync: false

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from nativeguide.domain.models import Language, StepResponse
+from nativeguide.domain.navigation import Visit, mark_dead_end
 from nativeguide.domain.state import SessionState
 
 if TYPE_CHECKING:
@@ -36,6 +37,10 @@ class GivenStep:
     """Its history entry."""
     labels: frozenset[str]
     """The labels it added to `given_labels`; not those an earlier step had already given."""
+    visit: bool = False
+    """It added a visit, the last in `visits`."""
+    marked: int | None = None
+    """The index of the visit its go_back marked as a dead end."""
 
 
 @dataclass
@@ -54,6 +59,9 @@ class Session:
     """⟦Labels⟧ quoted in the steps given, which a task_done recap may quote again."""
     last_given: GivenStep | None = None
     """The most recent next_step; StepService takes it back if the phone re-plans it unshown."""
+    visits: list[Visit] = field(default_factory=list)
+    """The next_steps of this task (B4), for the verifier and the planner; cleared with the
+    goal, never logged or stored anywhere else."""
     responses: dict[str, StepResponse] = field(default_factory=dict)
     transcriptions: "dict[str, PendingTranscription]" = field(default_factory=dict)
     """By transcription id, in insertion order; at most MAX_TRANSCRIPTIONS records."""
@@ -69,14 +77,27 @@ class Session:
         self.history = []
         self.given_labels = set()
         self.last_given = None
+        self.visits = []
 
-    def give_step(self, step_id: str, text: str, labels: Iterable[str]) -> None:
-        """Record a next_step: its text in the history, its labels and one more planned step."""
+    def give_step(
+        self, step_id: str, text: str, labels: Iterable[str], visit: Visit | None = None
+    ) -> None:
+        """Record a next_step: its text in the history, its labels, one more planned step and
+        its visit. A go_back visit first marks the visit that led here as a dead end.
+        """
         added = frozenset(labels) - self.given_labels
         self.history.append(text)
         self.given_labels |= added
         self.planned_steps += 1
-        self.last_given = GivenStep(step_id=step_id, text=text, labels=added)
+        marked = None
+        if visit is not None:
+            if visit.action == "go_back":
+                marked = mark_dead_end(self.visits)
+            visit.step_id = step_id
+            self.visits.append(visit)
+        self.last_given = GivenStep(
+            step_id=step_id, text=text, labels=added, visit=visit is not None, marked=marked
+        )
 
     def take_back(self, step: GivenStep) -> None:
         """Undo `give_step` for `step`, the last step given: its history entry, the labels it
@@ -86,6 +107,10 @@ class Session:
         self.given_labels -= step.labels
         self.planned_steps = max(0, self.planned_steps - 1)
         self.last_given = None
+        if step.visit:
+            self.visits.pop()
+        if step.marked is not None:
+            self.visits[step.marked].dead_end = False
 
 
 class SessionStore:
@@ -129,6 +154,7 @@ class SessionStore:
         session.history = []
         session.given_labels = set()
         session.last_given = None
+        session.visits = []
         session.transcriptions = {}
         session.retired_ids = set()
 

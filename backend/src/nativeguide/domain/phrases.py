@@ -15,6 +15,10 @@ class PhraseKey(StrEnum):
     GOAL_WITHHELD = "goal_withheld"
     STEP_CAP = "step_cap"
     TRY_ALONE = "try_alone"
+    ON_IT = "on_it"
+    I_HEARD = "i_heard"
+    ONE_MOMENT = "one_moment"
+    CANT_SEE_HERE = "cant_see_here"
 
 
 ENGLISH: dict[PhraseKey, str] = {
@@ -34,6 +38,10 @@ ENGLISH: dict[PhraseKey, str] = {
         "This is taking many steps. Let's start again: tap me and tell me your task."
     ),
     PhraseKey.TRY_ALONE: "Next time, try it yourself; tap the bubble if you need me.",
+    PhraseKey.ON_IT: "Okay. I'm looking at your screen.",
+    PhraseKey.I_HEARD: "I heard: {transcript}. Is that right?",
+    PhraseKey.ONE_MOMENT: "One moment.",
+    PhraseKey.CANT_SEE_HERE: "I'm not sure. I can't identify the correct option on this screen.",
 }
 """Source texts. Untested languages are translated from these."""
 
@@ -52,6 +60,10 @@ _KANNADA: dict[PhraseKey, str] = {
     ),
     PhraseKey.STEP_CAP: ("ಇದಕ್ಕೆ ತುಂಬಾ ಹಂತಗಳು ಆಗುತ್ತಿವೆ. ಮತ್ತೆ ಶುರು ಮಾಡೋಣ: ನನ್ನನ್ನು ಒತ್ತಿ, ನಿಮ್ಮ ಕೆಲಸವನ್ನು ಹೇಳಿ."),
     PhraseKey.TRY_ALONE: "ಮುಂದಿನ ಬಾರಿ ನೀವೇ ಪ್ರಯತ್ನಿಸಿ; ಸಹಾಯ ಬೇಕಾದರೆ ಬಬಲ್ ಮೇಲೆ ಟ್ಯಾಪ್ ಮಾಡಿ.",
+    PhraseKey.ON_IT: "ಸರಿ. ನಿಮ್ಮ ಸ್ಕ್ರೀನ್ ನೋಡುತ್ತಿದ್ದೇನೆ.",
+    PhraseKey.I_HEARD: "ನನಗೆ ಕೇಳಿಸಿದ್ದು: {transcript}. ಇದು ಸರಿಯೇ?",
+    PhraseKey.ONE_MOMENT: "ಒಂದು ಕ್ಷಣ.",
+    PhraseKey.CANT_SEE_HERE: "ನನಗೆ ಖಚಿತವಿಲ್ಲ. ಈ ಸ್ಕ್ರೀನ್ ಮೇಲೆ ಸರಿಯಾದ ಆಯ್ಕೆಯನ್ನು ಗುರುತಿಸಲು ಆಗುತ್ತಿಲ್ಲ.",
 }
 
 # translation: unreviewed
@@ -75,6 +87,10 @@ _HINDI: dict[PhraseKey, str] = {
         "इसमें बहुत सारे कदम हो रहे हैं। चलिए फिर से शुरू करते हैं: मुझे दबाइए और अपना काम बताइए।"
     ),
     PhraseKey.TRY_ALONE: "अगली बार इसे खुद करके देखें; ज़रूरत हो तो बबल पर टैप करें।",
+    PhraseKey.ON_IT: "ठीक है। अब आपकी स्क्रीन देखी जा रही है।",
+    PhraseKey.I_HEARD: "सुनाई दिया: {transcript}. क्या यह सही है?",
+    PhraseKey.ONE_MOMENT: "एक पल रुकिए।",
+    PhraseKey.CANT_SEE_HERE: "मुझे पक्का नहीं पता। इस स्क्रीन पर सही विकल्प पहचान में नहीं आ रहा है।",
 }
 
 _FIXED: dict[Language, dict[PhraseKey, str]] = {

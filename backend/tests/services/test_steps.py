@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import dataclasses
 import json
 import logging
 import re
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 
 from conftest import ScriptedTranscriber, confirm_text, seed_goal_into
+from nativeguide.domain.guards import GuardFailure
 from nativeguide.domain.models import (
     ConfirmedGoal,
     DoneWhen,
@@ -26,14 +28,17 @@ from nativeguide.domain.models import (
     UiElement,
 )
 from nativeguide.domain.phrases import ENGLISH, PhraseKey, phrase
+from nativeguide.domain.prompt import PLANNER_SCHEMA
+from nativeguide.domain.scrub import scrub_snapshot
 from nativeguide.domain.state import SessionState
+from nativeguide.domain.verifier import screen_key
 from nativeguide.sarvam.fake import FakeSarvam
 from nativeguide.sarvam.port import SarvamError, SarvamTimeout
 from nativeguide.services import steps as steps_module
 from nativeguide.services.language import clear_phrase_cache
 from nativeguide.services.sessions import Session, SessionStore
 from nativeguide.services.speech import SpeechService
-from nativeguide.services.steps import SessionNotFound, StepService
+from nativeguide.services.steps import PlannedStep, SessionNotFound, StepService
 from nativeguide.services.timing import TimedPort
 from nativeguide.services.transcriptions import PendingState, TranscriptionService
 
@@ -347,13 +352,20 @@ async def test_already_true_done_when_on_last_attempt_falls_back_to_screen_chang
 
 
 @pytest.mark.parametrize(
-    "second",
+    ("second", "said"),
     [
-        reply(element_id="e9", kind="text_visible", value="Display"),  # + unknown_element
-        reply(instruction="Tap ⟦Wallpaper⟧.", kind="element_gone", value="Wallpaper"),  # + label
+        # + unknown_element
+        (reply(element_id="e9", kind="text_visible", value="Display"), PhraseKey.NEED_USER),
+        # + label_not_on_screen, and so the verifier's label_not_target (B3): "I can't see it"
+        (
+            reply(instruction="Tap ⟦Wallpaper⟧.", kind="element_gone", value="Wallpaper"),
+            PhraseKey.CANT_SEE_HERE,
+        ),
     ],
 )
-async def test_already_true_plus_another_failure_on_last_attempt_is_need_user(second: str) -> None:
+async def test_already_true_plus_another_failure_on_last_attempt_is_need_user(
+    second: str, said: PhraseKey
+) -> None:
     port = FakeSarvam([reply(kind="text_visible", value="Display"), second])
     service, session = make(port)
 
@@ -361,7 +373,7 @@ async def test_already_true_plus_another_failure_on_last_attempt_is_need_user(se
 
     assert len(chat_calls(port)) == 2
     assert response.status is StepStatus.need_user
-    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert response.instruction == ENGLISH[said]
     assert response.element_id is None
     assert response.done_when is None
     assert session.state is SessionState.NEED_USER
@@ -946,8 +958,9 @@ async def test_translation_over_40_words_falls_back_to_the_guarded_text() -> Non
 async def test_unspeakable_text_without_a_safe_original_gives_need_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Defence in depth: even if the planner guard were bypassed, the final check holds.
+    # Defence in depth: even if the planner guards were bypassed, the final check holds.
     monkeypatch.setattr(steps_module, "check_decision", lambda *_: [])
+    monkeypatch.setattr(steps_module, "verify_step", lambda *_: [])
     port = FakeSarvam([reply(instruction="Tell me your OTP.")])
     service, session = make(port)
 
@@ -1098,7 +1111,7 @@ async def test_empty_screen_cannot_see() -> None:
 
 
 async def test_untested_language_phrase_is_translated() -> None:
-    port = FakeSarvam([], translate_suffix=" [ta]")
+    port = FakeSarvam([], translate_suffix=" [ta]", lid="ta-IN")
     service, session = make(port, language=Language.TA)
 
     response = await service.handle(
@@ -1494,6 +1507,26 @@ async def test_slow_planner_gives_need_user_within_the_budget() -> None:
     assert await service.handle(request(session)) == response  # stored under step_id
 
 
+async def test_the_step_budget_bounds_planning_even_past_a_call_limit(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Defence in depth: each call's own limit is within the budget; the budget holds anyway.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(StepService, "_planning_time", lambda self, deadline: 25.0)
+    port = SlowFake([reply()], slow=frozenset({"chat"}))
+    service, session = make(port, step_budget_s=0.2)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    response = await service.handle(request(session))
+
+    assert loop.time() - start < 2
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert session.state is SessionState.NEED_USER
+    assert messages_starting(caplog, "step_budget_exceeded") == ["step_budget_exceeded"]
+
+
 async def test_planner_timeout_after_a_confirmation_keeps_the_goal() -> None:
     port = SlowFake([reply()], slow=frozenset({"chat"}), transcript=TRANSCRIPT)
     service, session = make(port, goal=None, step_budget_s=0.2)
@@ -1524,6 +1557,172 @@ async def test_a_planner_timeout_is_not_retried() -> None:
     assert chat_calls(port) == [("chat", "timed_out")]
 
 
+class StallingThinker(FakeSarvam):
+    """FakeSarvam whose first `stalls` chat calls never answer; it keeps what each call asked
+    for (the schema and the model, no content).
+    """
+
+    def __init__(self, chat_replies: list[str], stalls: int) -> None:
+        super().__init__(chat_replies)
+        self.stalls = stalls
+        self.asked: list[tuple[dict[str, object] | None, str | None]] = []
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, object] | None,
+        *,
+        model: str | None = None,
+    ) -> str:
+        self.asked.append((json_schema, model))
+        if len(self.asked) <= self.stalls:
+            await asyncio.sleep(10)
+        return await super().chat(messages, json_schema, model=model)
+
+
+async def test_reasoning_timeout_never_falls_back() -> None:
+    port = StallingThinker([reply()], stalls=2)
+    service, session = make(port, planner_call_timeout_s=0.05, talker_model="talker-x")
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    response = await service.handle(request(session))
+
+    assert loop.time() - start < 2
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert response.element_id is None
+    assert session.state is SessionState.NEED_USER
+    # Two thinker calls, each cut at its own limit; no third call to a faster planner, no
+    # strict-JSON or talker fallback.
+    assert port.asked == [(PLANNER_SCHEMA, None), (PLANNER_SCHEMA, None)]
+
+
+async def test_a_planner_call_cut_at_its_limit_is_tried_once_more(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    port = StallingThinker([reply()], stalls=1)
+    service, session = make(port, planner_call_timeout_s=0.05)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert response.instruction == "Tap Display."
+    assert port.asked == [(PLANNER_SCHEMA, None), (PLANNER_SCHEMA, None)]
+    assert "planner_call_timed_out limit=call" in caplog.text
+    expected = r"step_outcome status=next_step done_when=screen_changed attempts=2 .*"
+    assert any(re.fullmatch(expected, r.getMessage()) for r in caplog.records)
+
+
+async def test_the_step_budget_still_bounds_the_planner_calls() -> None:
+    port = StallingThinker([reply()], stalls=2)
+    service, session = make(port, planner_call_timeout_s=5.0, step_budget_s=0.2)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    response = await service.handle(request(session))
+
+    assert loop.time() - start < 2
+    assert response.status is StepStatus.need_user
+    assert port.asked == [(PLANNER_SCHEMA, None)]
+
+
+@pytest.mark.parametrize(
+    "wrapped",
+    [
+        "```json\n" + reply() + "\n```",
+        "Here is the next step: " + reply() + " I chose Display.",
+    ],
+    ids=["fenced", "prose"],
+)
+async def test_a_reply_wrapped_in_prose_or_fences_is_planned(wrapped: str) -> None:
+    port = FakeSarvam([wrapped])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert response.element_id == "e1"
+    assert response.instruction == "Tap Display."
+    assert len(chat_calls(port)) == 1
+
+
+async def test_a_reply_whose_screen_changed_check_has_no_value_is_planned() -> None:
+    raw = json.loads(reply())
+    del raw["done_when"]["value"]
+    port = FakeSarvam(["```json\n" + json.dumps(raw) + "\n```"])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert response.done_when == DoneWhen(kind=DoneWhenKind.screen_changed, value="")
+    assert len(chat_calls(port)) == 1
+
+
+async def test_a_wrapped_invalid_reply_names_its_problem_fields() -> None:
+    port = RecordingFake(["Sure: " + reply(status="ZZSENTINEL") + " ok", reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert "Problem fields: status." in port.messages[1][-1]["content"]
+
+
+async def test_a_tap_reply_with_text_to_type_is_retried_not_crashed() -> None:
+    bad = json.loads(reply())
+    bad["text_to_type"] = "cooking videos"
+    port = RecordingFake([json.dumps(bad), reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert response.text_to_type is None
+    assert "Problem fields: text_to_type." in port.messages[1][-1]["content"]
+    assert "cooking videos" not in port.messages[1][-1]["content"]
+
+
+NETWORK_REPLY = reply(element_id="e2", instruction="Tap ⟦Network & internet⟧.")
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        reply()[:-1] + ', "element_id": "e2"}',
+        reply() + " Correction: " + NETWORK_REPLY,
+        "[" + reply() + ", " + NETWORK_REPLY + "]",
+    ],
+    ids=["repeated_key", "draft_and_correction", "two_in_an_array"],
+)
+async def test_a_self_contradicting_reply_is_retried_never_spoken(first: str) -> None:
+    port = RecordingFake([first, NETWORK_REPLY])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    # Neither the draft nor the last value of a repeated key was taken: the retry was.
+    assert len(chat_calls(port)) == 2
+    assert response.status is StepStatus.next_step
+    assert response.element_id == "e2"
+    assert "not valid JSON" in port.messages[1][-1]["content"] or (
+        "Problem fields" in port.messages[1][-1]["content"]
+    )
+
+
+async def test_prose_braces_before_the_one_decision_are_planned() -> None:
+    port = FakeSarvam(["I use {kind} and {value} here. " + reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert response.element_id == "e1"
+    assert len(chat_calls(port)) == 1
+
+
 class Clock:
     """A clock the test moves by hand."""
 
@@ -1532,6 +1731,127 @@ class Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+# --- planner time: the step budget minus a speech reserve (scorecard ruling, 29 Dec) ---
+
+
+@pytest.fixture
+def timeouts(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
+    """Every asyncio.timeout delay opened during the test, in order: the step budget first,
+    then each planner call. Numbers only."""
+    delays: list[float | None] = []
+    original = asyncio.timeout
+
+    def recording(delay: float | None) -> asyncio.Timeout:
+        delays.append(delay)
+        return original(delay)
+
+    monkeypatch.setattr(steps_module.asyncio, "timeout", recording)
+    return delays
+
+
+async def test_slow_first_call_uses_remaining_budget(timeouts: list[float | None]) -> None:
+    clock = Clock()
+    # The live scorecard: correct reasoning calls took up to about 26 s; the old fixed 13 s
+    # limit turned them into "not sure".
+    port = chat_taking(clock, 20.0)([reply()])
+    service, session = make(port, clock=clock)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert response.instruction == "Tap Display."
+    assert timeouts[:2] == [28.0, 25.0]  # the step budget, then 28 s less the 3 s reserve
+    assert len(chat_calls(port)) == 1
+
+
+async def test_each_attempt_gets_the_time_left_minus_the_reserve(
+    timeouts: list[float | None],
+) -> None:
+    clock = Clock()
+    port = chat_taking(clock, 10.0)(["not json", reply()])
+    service, session = make(port, clock=clock)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert timeouts[:3] == [28.0, 25.0, 15.0]  # 18 s left after the first call, less 3 s
+
+
+@pytest.mark.parametrize(
+    "first",
+    ["not json", reply(element_id="e9")],
+    ids=["invalid_reply", "guard_failure"],
+)
+async def test_no_retry_when_under_min_attempt_time(
+    first: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    clock = Clock()
+    port = chat_taking(clock, 18.0)([first, reply()])  # 10 s left: 7 s after the reserve
+    service, session = make(port, clock=clock)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    assert session.state is SessionState.NEED_USER
+    assert len(chat_calls(port)) == 1
+    assert "planner_retry_skipped reason=time" in caplog.text
+
+
+async def test_a_retry_runs_with_exactly_the_min_attempt_time_left() -> None:
+    clock = Clock()
+    port = chat_taking(clock, 17.0)(["not json", reply()])  # 11 s left: 8 s after the reserve
+    service, session = make(port, clock=clock)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert len(chat_calls(port)) == 2
+
+
+async def test_call_cap_still_applies(timeouts: list[float | None]) -> None:
+    clock = Clock()
+    port = chat_taking(clock, 1.0)([reply()])
+    service, session = make(port, clock=clock, planner_call_timeout_s=10.0)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert timeouts[:2] == [28.0, 10.0]
+
+
+async def test_the_reserve_and_min_attempt_time_are_settings(
+    timeouts: list[float | None],
+) -> None:
+    clock = Clock()
+    port = chat_taking(clock, 10.0)(["not json", reply()])
+    service, session = make(
+        port, clock=clock, planner_speech_reserve_s=1.0, planner_min_attempt_s=20.0
+    )
+
+    response = await service.handle(request(session))
+
+    # 27 s for the first call; then 17 s after the reserve is under 20 s: no second call.
+    assert timeouts[:2] == [28.0, 25.0]
+    assert response.status is StepStatus.need_user
+    assert len(chat_calls(port)) == 1
+
+
+async def test_a_first_attempt_with_no_time_for_another_gets_the_done_when_fallback() -> None:
+    clock = Clock()
+    # Its only fault: "Display" is already on screen. No time is left for a second attempt,
+    # so this attempt is the last, as the second would be.
+    port = chat_taking(clock, 18.0)([reply(kind="text_visible", value="Display"), reply()])
+    service, session = make(port, clock=clock)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert response.done_when == DoneWhen(kind=DoneWhenKind.screen_changed, value="")
+    assert len(chat_calls(port)) == 1
 
 
 async def test_little_budget_left_skips_the_language_repair() -> None:
@@ -1852,6 +2172,27 @@ async def test_explain_returns_text_and_audio() -> None:
     assert '"Display"' in prompt
 
 
+async def test_explain_uses_talker_model() -> None:
+    text = "This is the Settings screen. It lists Display and Network options."
+    port = FakeSarvam([text])
+    service, session = make(port, talker_model="sarvam-105b-conversations")
+
+    spoken, _ = await service.explain(session.id, Language.EN, settings_screen())
+
+    assert spoken == text
+    assert chat_calls(port) == [("chat", "no_schema", "sarvam-105b-conversations")]
+
+
+async def test_the_talker_never_plans_a_step() -> None:
+    port = FakeSarvam([reply()])
+    service, session = make(port, talker_model="sarvam-105b-conversations")
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert chat_calls(port) == [("chat", "schema")]
+
+
 async def test_explain_is_language_checked() -> None:
     port = FakeSarvam(["This is Settings."], translate_suffix=" ಸೆಟ್ಟಿಂಗ್ಸ್")
     service, session = make(port, language=Language.KN)
@@ -2060,7 +2401,8 @@ async def test_a_label_with_marker_characters_fails_the_exact_match_guard_safely
     response = await service.handle(request(session, screen=screen))
 
     assert response.status is StepStatus.need_user
-    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+    # No quote is the target's own label either (label_not_target, B3): "I can't see it here".
+    assert response.instruction == ENGLISH[PhraseKey.CANT_SEE_HERE]
     assert len(chat_calls(port)) == 2
     assert "label_not_on_screen" in port.messages[1][-1]["content"]
     assert screen.elements[0].label == "⟦Wi-Fi⟧"
@@ -2327,13 +2669,15 @@ async def test_a_request_with_a_last_step_takes_nothing_back(
     result: StepResult, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO)
-    port = FakeSarvam([reply(), reply()])
+    # Another target: after not_done, the same one on the same screen is rejected (B3).
+    network = reply(element_id="e2", instruction="Tap \u27e6Network & internet\u27e7.")
+    port = FakeSarvam([reply(), network])
     service, session = make(port)
     await service.handle(request(session, "s1"))
 
     await service.handle(request(session, "s2", last_step=LastStep(id="s1", result=result)))
 
-    assert session.history == ["Tap Display.", "Tap Display."]
+    assert session.history == ["Tap Display.", "Tap Network & internet."]
     assert session.planned_steps == 2
     assert messages_starting(caplog, "replan_rollback") == []
 
@@ -2521,3 +2865,429 @@ async def test_explain_never_sees_a_code() -> None:
     assert len(port.messages) == 1
     assert "Display" in str(port.messages)
     assert "482913" not in str(port.messages)
+
+
+# --- B3: the deterministic verifier ---------------------------------------------
+
+LIST_BOUNDS = (0, 300, 1080, 1800)
+SCROLL_REPLY = reply(action="scroll", instruction="Scroll down the list.")
+SCROLL_FEEDBACK = (
+    "- scroll_without_more: This list does not scroll. Choose search, go back, or say you can't "
+    "see it."
+)
+LABEL_NOT_TARGET_FEEDBACK = (
+    "- label_not_target: The words in \u27e6 \u27e7 must be the label of the element you chose. "
+    "Choose the element whose label you quote."
+)
+
+
+def scrolling_screen(bounds: tuple[int, int, int, int] | None = LIST_BOUNDS) -> ScreenSnapshot:
+    return settings_screen(more_below=True, more_below_bounds=bounds)
+
+
+async def test_plan_feeds_verifier_failures_back() -> None:
+    port = RecordingFake([SCROLL_REPLY, reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session))  # the list cannot scroll
+
+    first, second = (messages[-1]["content"] for messages in port.messages)
+    assert SCROLL_FEEDBACK not in first
+    assert SCROLL_FEEDBACK in second
+    assert response.status is StepStatus.next_step
+    assert response.element_id == "e1"
+    assert response.instruction == "Tap Display."
+
+
+async def test_two_failed_attempts_say_cant_see(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    port = FakeSarvam([SCROLL_REPLY, SCROLL_REPLY])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == (
+        "I'm not sure. I can't identify the correct option on this screen."
+    )
+    assert response.instruction == ENGLISH[PhraseKey.CANT_SEE_HERE]
+    assert response.element_id is None
+    assert response.bounds is None
+    assert session.history == []
+    assert session.state is SessionState.NEED_USER
+    assert (
+        messages_starting(caplog, "guard_failure")
+        == ["guard_failure failures=scroll_without_more"] * 2
+    )
+
+
+async def test_cant_see_here_is_spoken_in_the_users_language() -> None:
+    service, session = make(FakeSarvam([SCROLL_REPLY, SCROLL_REPLY]), language=Language.HI)
+
+    response = await service.handle(request(session, language=Language.HI))
+
+    assert response.instruction == phrase(PhraseKey.CANT_SEE_HERE, Language.HI)
+
+
+async def test_a_verifier_rejection_then_an_unreadable_reply_is_the_plain_not_sure() -> None:
+    service, session = make(FakeSarvam([SCROLL_REPLY, "not json"]))
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.need_user
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+
+
+async def test_guard_failures_alone_still_give_the_plain_not_sure() -> None:
+    service, session = make(FakeSarvam([reply(element_id="e9"), reply(element_id="e9")]))
+
+    response = await service.handle(request(session))
+
+    assert response.instruction == ENGLISH[PhraseKey.NEED_USER]
+
+
+async def test_a_passing_scroll_points_at_the_list_and_waits_for_a_change() -> None:
+    hopeful = reply(
+        action="scroll", instruction="Scroll down.", kind="text_visible", value="Display"
+    )
+    port = FakeSarvam([hopeful])
+    service, session = make(port)
+
+    response = await service.handle(request(session, screen=scrolling_screen()))
+
+    # Display is already on screen: the scroll's own done_when would have been rejected.
+    assert len(chat_calls(port)) == 1
+    assert response.status is StepStatus.next_step
+    assert response.bounds == LIST_BOUNDS
+    assert response.done_when == DoneWhen(kind=DoneWhenKind.screen_changed, value="")
+
+
+async def test_a_scroll_on_a_list_without_bounds_points_at_its_element() -> None:
+    service, session = make(FakeSarvam([SCROLL_REPLY]))
+
+    response = await service.handle(request(session, screen=scrolling_screen(bounds=None)))
+
+    assert response.status is StepStatus.next_step
+    assert response.bounds == DISPLAY_BOUNDS
+
+
+async def test_a_quoted_label_that_is_not_the_target_is_retried() -> None:
+    wrong_target = reply(element_id="e2", instruction="Tap \u27e6Display\u27e7.")
+    port = RecordingFake([wrong_target, reply()])
+    service, session = make(port)
+
+    response = await service.handle(request(session))
+
+    assert LABEL_NOT_TARGET_FEEDBACK in port.messages[1][-1]["content"]
+    assert response.element_id == "e1"
+    assert response.bounds == DISPLAY_BOUNDS
+
+
+async def test_verifier_failures_log_only_their_codes(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    wrong_target = reply(element_id="e2", instruction="Tap \u27e6Display\u27e7 for ZZSENTINEL.")
+    service, session = make(FakeSarvam([wrong_target, reply()]))
+
+    await service.handle(request(session, screen=screen_with_heading()))
+
+    assert messages_starting(caplog, "guard_failure") == ["guard_failure failures=label_not_target"]
+    assert "ZZSENTINEL" not in caplog.text
+    assert "Display" not in caplog.text
+
+
+# --- B4: session task state and the plan_step seam --------------------------------
+
+SOUND_BOUNDS = (0, 600, 1080, 750)
+TO_BRIGHTNESS = reply(kind="text_visible", value="Brightness level")
+
+
+def sound_screen() -> ScreenSnapshot:
+    return settings_screen(
+        title="Sound & vibration",
+        elements=[
+            element("e1", "Media volume", DISPLAY_BOUNDS),
+            element("e5", "Navigate up", (0, 0, 100, 100)),
+        ],
+    )
+
+
+GO_BACK = reply(element_id="e5", action="go_back", instruction="Tap \u27e6Navigate up\u27e7.")
+
+
+async def test_the_step_records_its_visit() -> None:
+    service, session = make(FakeSarvam([TO_BRIGHTNESS]))
+
+    await service.handle(request(session))
+
+    [visit] = session.visits
+    assert visit.step_id == "s1"
+    assert (visit.title, visit.package, visit.label, visit.action) == (
+        "Settings",
+        "com.android.settings",
+        "Display",
+        "tap",
+    )
+    assert visit.done_when == DoneWhen(kind=DoneWhenKind.text_visible, value="Brightness level")
+    assert visit.screen_key == screen_key(scrub_snapshot(settings_screen()))
+    assert (visit.result, visit.dead_end) == (None, False)
+
+
+async def test_only_a_next_step_is_a_visit() -> None:
+    service, session = make(FakeSarvam([QUESTION_REPLY]))
+
+    await service.handle(request(session))
+
+    assert session.visits == []
+
+
+async def test_the_next_request_fills_the_visit_result() -> None:
+    service, session = make(FakeSarvam([TO_BRIGHTNESS, DONE_REPLY]))
+    await service.handle(request(session))
+
+    await service.handle(
+        request(session, "s2", last_step=LastStep(id="s1", result=StepResult.not_done))
+    )
+
+    assert session.visits[0].result == "not_done"
+
+
+async def test_a_result_for_another_step_fills_nothing() -> None:
+    service, session = make(FakeSarvam([TO_BRIGHTNESS, DONE_REPLY]))
+    await service.handle(request(session))
+
+    await service.handle(
+        request(session, "s2", last_step=LastStep(id="other", result=StepResult.not_done))
+    )
+
+    assert session.visits[0].result is None
+
+
+async def test_prompt_includes_visits_and_discrepancy_after_a_wrong_screen() -> None:
+    port = RecordingFake([TO_BRIGHTNESS, GO_BACK])
+    service, session = make(port)
+    await service.handle(request(session))
+
+    await service.handle(
+        request(
+            session,
+            "s2",
+            screen=sound_screen(),
+            last_step=LastStep(id="s1", result=StepResult.not_done),
+        )
+    )
+
+    second = port.messages[1][-1]["content"]
+    assert (
+        "Visited in this task: Settings \u2192 tapped \u27e6Display\u27e7 (did not work)" in second
+    )
+    assert (
+        'Last step: expected text_visible "Brightness level", observed wrong_screen '
+        "(title: Sound & vibration)"
+    ) in second
+    assert "Visited in this task" not in port.messages[0][-1]["content"]
+
+
+async def test_no_discrepancy_when_the_last_step_reached_its_screen() -> None:
+    port = RecordingFake([TO_BRIGHTNESS, DONE_REPLY])
+    service, session = make(port)
+    await service.handle(request(session))
+    display = settings_screen(
+        title="Display", elements=[element("e1", "Brightness level", DISPLAY_BOUNDS)]
+    )
+
+    await service.handle(
+        request(session, "s2", screen=display, last_step=LastStep(id="s1", result=StepResult.done))
+    )
+
+    second = port.messages[1][-1]["content"]
+    assert "Visited in this task: Settings \u2192 tapped \u27e6Display\u27e7" in second
+    assert "Last step: expected" not in second
+
+
+async def test_go_back_marks_previous_visit_dead_end() -> None:
+    service, session = make(FakeSarvam([reply(), GO_BACK]))
+    await service.handle(request(session))
+
+    response = await service.handle(
+        request(
+            session,
+            "s2",
+            screen=sound_screen(),
+            last_step=LastStep(id="s1", result=StepResult.done),
+        )
+    )
+
+    assert response.status is StepStatus.next_step
+    assert [(v.label, v.action, v.dead_end) for v in session.visits] == [
+        ("Display", "tap", True),
+        ("Navigate up", "go_back", False),
+    ]
+
+
+async def test_a_dead_end_is_not_offered_again_on_its_screen() -> None:
+    port = RecordingFake(
+        [
+            reply(),
+            GO_BACK,
+            reply(),
+            reply(element_id="e2", instruction="Tap \u27e6Network & internet\u27e7."),
+        ]
+    )
+    service, session = make(port)
+    await service.handle(request(session))
+    await service.handle(
+        request(
+            session,
+            "s2",
+            screen=sound_screen(),
+            last_step=LastStep(id="s1", result=StepResult.done),
+        )
+    )
+
+    response = await service.handle(
+        request(session, "s3", last_step=LastStep(id="s2", result=StepResult.done))
+    )
+
+    assert "- dead_end_revisit:" in port.messages[3][-1]["content"]
+    assert response.element_id == "e2"
+
+
+async def test_a_step_that_did_not_work_is_not_repeated_on_the_same_screen() -> None:
+    port = RecordingFake([reply(), reply(), DONE_REPLY])
+    service, session = make(port)
+    await service.handle(request(session))
+
+    response = await service.handle(
+        request(session, "s2", last_step=LastStep(id="s1", result=StepResult.not_done))
+    )
+
+    assert "- repeated_without_progress:" in port.messages[2][-1]["content"]
+    assert response.status is StepStatus.task_done
+
+
+async def test_a_new_goal_starts_with_no_visits() -> None:
+    port = FakeSarvam([reply(), reply()], transcript=TRANSCRIPT)
+    service, session = make(port)
+    await service.handle(request(session))
+    assert len(session.visits) == 1
+    session.goal = None  # test-only: the next confirmed words are a new goal
+    goal = await confirmed(service, session)
+
+    await service.handle(request(session, "s2", confirmed_goal=goal))
+
+    assert len(session.visits) == 1
+    assert session.visits[0].step_id == "s2"
+
+
+async def test_an_unshown_step_takes_its_visit_back() -> None:
+    port = FakeSarvam([reply(), reply()])
+    service, session = make(port)
+    await service.handle(request(session))
+
+    await service.handle(request(session, "s2"))  # the phone re-plans s1 unseen (X6)
+
+    assert [v.step_id for v in session.visits] == ["s2"]
+
+
+async def test_no_visit_logged(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    hidden = settings_screen(
+        title="ZZTITLE", elements=[element("e1", "ZZSENTINEL", DISPLAY_BOUNDS)]
+    )
+    tap = reply(instruction="Tap \u27e6ZZSENTINEL\u27e7.", kind="text_visible", value="ZZNEXT")
+    service, session = make(FakeSarvam([tap, tap, DONE_REPLY]))
+    await service.handle(request(session, screen=hidden))
+    await service.handle(
+        request(
+            session, "s2", screen=hidden, last_step=LastStep(id="s1", result=StepResult.not_done)
+        )
+    )
+
+    assert len(session.visits) == 1
+    for secret in ("ZZSENTINEL", "ZZTITLE", "ZZNEXT", session.visits[0].screen_key):
+        assert secret not in caplog.text
+        assert all(secret not in str(r.__dict__) for r in caplog.records)
+
+
+async def test_plan_step_has_no_session_side_effects() -> None:
+    media = reply(instruction="Tap \u27e6Media volume\u27e7.")
+    port = RecordingFake([media, SCROLL_REPLY, reply()])
+    service, session = make(port)
+    await service.handle(request(session, "s0", screen=sound_screen()))
+    assert len(session.visits) == 1
+    before = (
+        list(session.history),
+        [dataclasses.replace(v) for v in session.visits],
+        session.state,
+        session.planned_steps,
+        dict(session.responses),
+        session.goal,
+    )
+    history, visits = list(session.history), list(session.visits)
+
+    planned = await service.plan_step(
+        goal="Make the text bigger",
+        language=Language.EN,
+        screen=settings_screen(),
+        history=history,
+        visits=visits,
+        last_step=LastStep(id="s0", result=StepResult.not_done),
+    )
+
+    assert isinstance(planned, PlannedStep)
+    assert planned.decision is not None and planned.decision.element_id == "e1"
+    assert planned.attempts == 2
+    assert planned.failures == [[GuardFailure.scroll_without_more], []]
+    assert planned.unparseable == 0
+    assert planned.ms >= 0
+    after = (
+        list(session.history),
+        list(session.visits),
+        session.state,
+        session.planned_steps,
+        dict(session.responses),
+        session.goal,
+    )
+    assert after == before
+    assert (history, visits) == (session.history, session.visits)
+
+
+async def test_plan_step_counts_unreadable_replies() -> None:
+    service, _ = make(FakeSarvam(["not json", "{"]))
+
+    planned = await service.plan_step(
+        goal="Make the text bigger",
+        language=Language.EN,
+        screen=settings_screen(),
+        history=[],
+        visits=[],
+        last_step=None,
+    )
+
+    assert planned.decision is None
+    assert (planned.attempts, planned.unparseable, planned.failures) == (2, 2, [])
+
+
+async def test_plan_step_keeps_to_the_step_budget_by_itself(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The scorecard calls plan_step with no budget around it.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(StepService, "_planning_time", lambda self, deadline: 25.0)
+    service, _ = make(SlowFake([reply()], slow=frozenset({"chat"})), step_budget_s=0.2)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    planned = await service.plan_step(
+        goal="Make the text bigger",
+        language=Language.EN,
+        screen=settings_screen(),
+        history=[],
+        visits=[],
+        last_step=None,
+    )
+
+    assert loop.time() - start < 2
+    assert planned.decision is None
+    assert planned.failure == "budget"
+    assert "step_budget_exceeded" in caplog.text

@@ -100,6 +100,28 @@ def _fresh_phrase_cache() -> Iterator[None]:
     clear_phrase_cache()
 
 
+@pytest.fixture(autouse=True)
+def _ack_leaves_scripted_replies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The talker's ack on a heard transcription must not eat a FakeSarvam's scripted
+    replies: it is recorded as ("ack", model), so "chat" still counts planning and explaining.
+    """
+    scripted = FakeSarvam.chat
+
+    async def chat(
+        self: FakeSarvam,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, object] | None,
+        *,
+        model: str | None = None,
+    ) -> str:
+        if model is not None and messages and "that you are on it" in messages[0]["content"]:
+            self.calls.append(("ack", model))
+            return "Okay, I am on it."
+        return await scripted(self, messages, json_schema, model=model)
+
+    monkeypatch.setattr(FakeSarvam, "chat", chat)
+
+
 # --- the service rig --------------------------------------------------------------
 
 

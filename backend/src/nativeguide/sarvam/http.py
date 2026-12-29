@@ -4,11 +4,18 @@ Every failure is raised as SarvamError naming the operation and, if there was on
 status; a timeout is raised as its subclass SarvamTimeout. The key, the request and the
 response never reach the message, and SarvamError is raised outside any `except` block so
 that no chained exception carries them either.
+
+The key of a call is `request_key` if it is set (KEY_MODE=user: the caller's own key, for one
+request), else the constructor's. Sarvam's refusal of a key (HTTP 401, 402 or 403) is raised as
+SarvamKeyRejected and recorded in the request's `key_verdict`, if it has one. Sarvam's error
+text is never read, so a key it quotes cannot reach a message or a log.
 """
 
 import base64
+import json
 import logging
 from collections.abc import Mapping
+from contextvars import ContextVar
 from typing import Any, Literal
 
 import httpx
@@ -27,27 +34,72 @@ _KEYTERM_LIMIT = 50
 _LID_INPUT_LIMIT = 1000
 _FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "content_filter", "function_call"})
 
+THINKER_MODEL = "sarvam-105b"
+"""Decides every step; the model of a chat call made without `model`."""
+TALKER_MODEL = "sarvam-105b-conversations"
+"""Talks to the person; called with reasoning off. It never decides a step."""
+
 _log = logging.getLogger(__name__)
+
+KeyRefusal = Literal["key_invalid", "no_credits"]
+_KEY_REFUSALS: dict[int, KeyRefusal] = {401: "key_invalid", 403: "key_invalid", 402: "no_credits"}
+
+request_key: ContextVar[str | None] = ContextVar("sarvam_request_key", default=None)
+"""The caller's own Sarvam key, for one request only (KEY_MODE=user). api/keys.py sets it and
+resets it in a `finally`; tasks the request starts inherit it. Unset in KEY_MODE=server."""
+
+
+class KeyVerdict:
+    """What Sarvam said about one request's key: None, or the first refusal. One per request,
+    shared with the tasks that the request starts. Holds no key.
+    """
+
+    __slots__ = ("status",)
+
+    def __init__(self) -> None:
+        self.status: KeyRefusal | None = None
+
+
+key_verdict: ContextVar[KeyVerdict | None] = ContextVar("sarvam_key_verdict", default=None)
+"""Set beside `request_key`, so that a refusal swallowed by a service still reaches the API."""
+
+
+class SarvamKeyRejected(SarvamError):
+    """Sarvam refused the key: `reason` is "key_invalid" (HTTP 401/403) or "no_credits" (402)."""
+
+    def __init__(self, operation: str, status: int, reason: KeyRefusal) -> None:
+        super().__init__(f"{operation}: HTTP {status}")
+        self.reason: KeyRefusal = reason
 
 
 class SarvamHttp:
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None,
         base_url: str = "https://api.sarvam.ai",
         speaker: str | None = None,
         schema_mode: Literal["json_schema", "json_object"] = "json_schema",
         client: httpx.AsyncClient | None = None,
         temperature: float = 0.5,
         reasoning_effort: Literal["off", "low", "medium", "high"] = "low",
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         speakers: Mapping[Language, str] | None = None,
         preprocessing: bool = True,
+        planner_mode: Literal["reasoning", "strict_json"] = "reasoning",
+        talker_model: str = TALKER_MODEL,
     ) -> None:
         """`speakers` replaces the default voice of some languages; `speaker`, if set, is the
         voice of every language. A `client` passed in stays the caller's to close.
+
+        In `planner_mode` "reasoning" a thinker call with a schema (a planner call) sends no
+        response_format: any response_format makes sarvam-105b skip its reasoning (measured
+        29 Dec), so the caller reads the JSON from the reply text. "strict_json" sends the
+        `schema_mode` response_format as before. A call to `talker_model` always has reasoning
+        off, and keeps a schema it is given as a response_format.
+
+        `api_key=None` (KEY_MODE=user) sends a call only when `request_key` is set.
         """
-        self._headers = {"api-subscription-key": api_key}
+        self._api_key = api_key
         self._base_url = base_url.rstrip("/")
         self._speaker = speaker
         self._speakers: Mapping[Language, str] = {} if speakers is None else speakers
@@ -56,6 +108,8 @@ class SarvamHttp:
         self._temperature = temperature
         self._reasoning_effort = reasoning_effort
         self._max_tokens = max_tokens
+        self._planner_mode = planner_mode
+        self._talker_model = talker_model
         self._client = httpx.AsyncClient() if client is None else client
         self._owns_client = client is None
 
@@ -64,15 +118,15 @@ class SarvamHttp:
             await self._client.aclose()
 
     async def transcribe(self, audio_wav: bytes, language: Language, keyterms: list[str]) -> str:
-        form: dict[str, str | list[str]] = {
+        form: dict[str, str] = {
             "model": "saaras:v4",
             "mode": "codemix",
             "language_code": language.value,
         }
         if keyterms:
-            # One repeated `keyterms` field per term. This encoding is unverified until the
-            # live smoke test.
-            form["keyterms"] = keyterms[:_KEYTERM_LIMIT]
+            # One `keyterms` field holding a JSON array of strings: the live API answers 400
+            # ("'keyterms' must be a valid JSON array of strings") to repeated fields.
+            form["keyterms"] = json.dumps(keyterms[:_KEYTERM_LIMIT], ensure_ascii=False)
         reply = await self._post(
             "transcribe",
             "/speech-to-text",
@@ -83,17 +137,26 @@ class SarvamHttp:
         return _text("transcribe", reply.get("transcript"))
 
     async def chat(
-        self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+        self,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, object] | None,
+        *,
+        model: str | None = None,
     ) -> str:
+        """`model=None` is the thinker, THINKER_MODEL, which always reasons."""
+        chosen = THINKER_MODEL if model is None else model
+        talker = model is not None and model == self._talker_model
         body: dict[str, object] = {
-            "model": "sarvam-105b",
+            "model": chosen,
             "temperature": self._temperature,
             # JSON null is how Sarvam's model page disables reasoning.
-            "reasoning_effort": None if self._reasoning_effort == "off" else self._reasoning_effort,
+            "reasoning_effort": (
+                None if talker or self._reasoning_effort == "off" else self._reasoning_effort
+            ),
             "max_tokens": self._max_tokens,
             "messages": messages,
         }
-        if json_schema is not None:
+        if json_schema is not None and (talker or self._planner_mode == "strict_json"):
             body["response_format"] = self._response_format(json_schema)
         reply = await self._post("chat", "/v2/chat/completions", _CHAT_TIMEOUT, json=body)
         _log_chat_usage(reply)  # before the content, so a truncated empty reply is visible
@@ -112,18 +175,22 @@ class SarvamHttp:
         )
         return _text("identify_language", reply.get("language_code"))
 
-    async def translate(self, text: str, target: Language) -> str:
+    async def translate(
+        self, text: str, target: Language, *, source: str = "auto", model: str | None = None
+    ) -> str:
+        body = {
+            "input": text,
+            "source_language_code": source,
+            "target_language_code": target.value,
+            "model": model or "mayura:v1",
+        }
+        if model is None:  # the colloquial style is mayura's
+            body["mode"] = "modern-colloquial"
         reply = await self._post(
             "translate",
             "/translate",
             _TEXT_TIMEOUT,
-            json={
-                "input": text,
-                "source_language_code": "auto",
-                "target_language_code": target.value,
-                "model": "mayura:v1",
-                "mode": "modern-colloquial",
-            },
+            json=body,
         )
         return _text("translate", reply.get("translated_text"))
 
@@ -162,6 +229,12 @@ class SarvamHttp:
         response = await self._send(operation, path, seconds, content)
         if response.status_code == 429 or response.is_server_error:
             response = await self._send(operation, path, seconds, content)
+        refusal = _KEY_REFUSALS.get(response.status_code)
+        if refusal is not None:
+            verdict = key_verdict.get()
+            if verdict is not None and verdict.status is None:
+                verdict.status = refusal
+            raise SarvamKeyRejected(operation, response.status_code, refusal)
         if not response.is_success:
             raise SarvamError(f"{operation}: HTTP {response.status_code}")
         try:
@@ -175,9 +248,13 @@ class SarvamHttp:
     async def _send(
         self, operation: str, path: str, seconds: float, content: dict[str, Any]
     ) -> httpx.Response:
+        key = request_key.get() or self._api_key  # read per call: the caller's key, if any
+        if key is None:
+            raise SarvamError(f"{operation}: no key")
+        headers = {"api-subscription-key": key}
         try:
             return await self._client.post(
-                self._base_url + path, headers=self._headers, timeout=seconds, **content
+                self._base_url + path, headers=headers, timeout=seconds, **content
             )
         except httpx.TimeoutException:
             timed_out = True

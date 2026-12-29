@@ -34,15 +34,30 @@ class TimedPort:
         return await timed("transcribe", self._port.transcribe(audio_wav, language, keyterms))
 
     async def chat(
-        self, messages: list[dict[str, str]], json_schema: dict[str, object] | None
+        self,
+        messages: list[dict[str, str]],
+        json_schema: dict[str, object] | None,
+        *,
+        model: str | None = None,
     ) -> str:
-        return await timed("chat", self._port.chat(messages, json_schema))
+        # Without a model the call is made as before, so a port written before the keyword
+        # still serves the thinker.
+        if model is None:
+            return await timed("chat", self._port.chat(messages, json_schema))
+        return await timed("chat", self._port.chat(messages, json_schema, model=model))
 
     async def identify_language(self, text: str) -> str:
         return await timed("identify_language", self._port.identify_language(text))
 
-    async def translate(self, text: str, target: Language) -> str:
-        return await timed("translate", self._port.translate(text, target))
+    async def translate(
+        self, text: str, target: Language, *, source: str = "auto", model: str | None = None
+    ) -> str:
+        # Without options the call is made as before, as for chat.
+        if source == "auto" and model is None:
+            return await timed("translate", self._port.translate(text, target))
+        return await timed(
+            "translate", self._port.translate(text, target, source=source, model=model)
+        )
 
     async def speak(self, text: str, language: Language) -> bytes:
         return await timed("speak", self._port.speak(text, language))

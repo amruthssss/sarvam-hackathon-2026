@@ -1,0 +1,23 @@
+# Allow-list: only what the image needs goes into the build context.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/
+
+# Kept out by the first line already; named here so that nobody re-adds them by mistake.
+.env*
+**/.env*
+tests/
+scorecard/
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+Dockerfile
+.dockerignore

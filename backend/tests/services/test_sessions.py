@@ -3,7 +3,8 @@ import asyncio
 import pytest
 
 from conftest import SeedGoal
-from nativeguide.domain.models import Language, StepResponse, StepStatus
+from nativeguide.domain.models import DoneWhen, DoneWhenKind, Language, StepResponse, StepStatus
+from nativeguide.domain.navigation import Visit
 from nativeguide.domain.state import SessionState
 from nativeguide.services.sessions import GivenStep, Session, SessionStore
 
@@ -251,3 +252,78 @@ def test_dropping_the_goal_or_closing_forgets_the_last_given_step(store: Session
     session.give_step("s2", "Tap Display.", ["Display"])
     store.close(session.id)
     assert session.last_given is None
+
+
+# --- B4: visits of this task ----------------------------------------------------
+
+
+def _visit(label: str, action: str = "tap") -> Visit:
+    return Visit(
+        screen_key="k",
+        title="Settings",
+        package="com.android.settings",
+        label=label,
+        action=action,
+        done_when=DoneWhen(kind=DoneWhenKind.screen_changed, value=""),
+    )
+
+
+def test_a_given_step_records_its_visit() -> None:
+    session = Session(id="s", language=Language.EN, last_seen=0)
+    assert session.visits == []
+
+    session.give_step("s1", "Tap Display.", ["Display"], visit=_visit("Display"))
+
+    assert [v.label for v in session.visits] == ["Display"]
+    assert session.visits[0].step_id == "s1"
+
+
+def test_a_go_back_step_marks_the_visit_that_led_here() -> None:
+    session = Session(id="s", language=Language.EN, last_seen=0)
+    session.give_step("s1", "Tap Sound.", ["Sound"], visit=_visit("Sound"))
+
+    session.give_step(
+        "s2", "Tap Navigate up.", ["Navigate up"], visit=_visit("Navigate up", "go_back")
+    )
+
+    assert [(v.label, v.dead_end) for v in session.visits] == [
+        ("Sound", True),
+        ("Navigate up", False),
+    ]
+
+
+def test_taking_back_a_go_back_step_undoes_its_visit_and_its_mark() -> None:
+    session = Session(id="s", language=Language.EN, last_seen=0)
+    session.give_step("s1", "Tap Sound.", ["Sound"], visit=_visit("Sound"))
+    session.give_step(
+        "s2", "Tap Navigate up.", ["Navigate up"], visit=_visit("Navigate up", "go_back")
+    )
+    given = session.last_given
+    assert given is not None
+
+    session.take_back(given)
+
+    assert [(v.label, v.dead_end) for v in session.visits] == [("Sound", False)]
+
+
+def test_taking_back_a_step_without_a_visit_leaves_the_visits() -> None:
+    session = Session(id="s", language=Language.EN, last_seen=0)
+    session.give_step("s1", "Tap Sound.", ["Sound"], visit=_visit("Sound"))
+    session.give_step("s2", "Tap Display.", ["Display"])
+    given = session.last_given
+    assert given is not None
+
+    session.take_back(given)
+
+    assert [v.label for v in session.visits] == ["Sound"]
+
+
+def test_visits_cleared_with_goal(store: SessionStore) -> None:
+    session = store.create(Language.EN)
+    session.give_step("s1", "Tap Display.", ["Display"], visit=_visit("Display"))
+    session.drop_goal()
+    assert session.visits == []
+
+    session.give_step("s2", "Tap Display.", ["Display"], visit=_visit("Display"))
+    store.close(session.id)
+    assert session.visits == []

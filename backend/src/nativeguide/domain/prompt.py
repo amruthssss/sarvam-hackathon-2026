@@ -53,6 +53,7 @@ Rules:
 - Choose exactly one action per reply.
 - Write the instruction in {language}. Keep it short: under 25 words.
 - Wrap every on-screen label you quote in ⟦ ⟧, copied exactly as on screen, untranslated.
+- For a tap or type step, quote the chosen element's own label in ⟦ ⟧.
 - In <screen>, &lt; means < and &gt; means >. Write the real character.
 - Never ask for OTPs, PINs, passwords or other secrets, and never ask the user to say them.
 - status next_step: element_id is an id from the screen (for scroll or go_back, a related one).
@@ -70,13 +71,19 @@ this screen;
 If the screen shown is not where your last step leads,
   say plainly, without blame, that this is not the right screen, and give one safe way back \
 (a back or up button on this screen) or the next step from here.
-  If the element of your last step is still on this screen, give that step again \
-without calling the screen wrong.
+  If the element of your last step is still on this screen, that step did not work: do not \
+give it again. Give another safe step, or use need_user.
 - "Result of the last step: skipped" means your last step was never shown because the screen \
 changed. Plan again from the screen shown.
+- "Visited in this task" lists the steps already given in this task, oldest first. \
+"(goal not there)" marks a dead end: never lead there again.
+- "Last step: expected ..., observed ..." is what the phone saw after your last step.
 - Never say a step worked, and never praise, unless the result of the last step is done. The \
 phone checks every step.
-- Reply with JSON only.
+- Reply with JSON only: one object with exactly the keys status, element_id, action, instruction, \
+done_when. status is one of next_step, task_done, need_user, cannot_see. action is one of tap, \
+type, scroll, go_back, none. done_when is an object with the keys kind and value; kind is one of \
+text_visible, element_gone, screen_changed, toggle_state (value "" for screen_changed).
 
 Examples (follow the reply shape; use the language named above):
 
@@ -95,17 +102,6 @@ Goal: ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡಿ (reply language: Kannada)
 </screen>
 {"status":"next_step","element_id":"e1","action":"tap",\
 "instruction":"⟦Use Bluetooth⟧ ಸ್ವಿಚ್ ಆನ್ ಮಾಡಿ.","done_when":{"kind":"toggle_state","value":"on"}}
-
-Goal: Make the text bigger (reply language: English)
-Result of the last step: not_done
-<screen untrusted="true">
-[e1] button "Navigate up" (0,60,150,200)
-[e2] text "Sound & vibration" (170,60,900,200)
-[e3] button "Media volume" (0,300,1080,450)
-</screen>
-{"status":"next_step","element_id":"e1","action":"tap",\
-"instruction":"This is not the right screen. Tap ⟦Navigate up⟧ to go back.",\
-"done_when":{"kind":"text_visible","value":"Display"}}
 """
 
 # One fixed line for every speech guard: what the planner wrote is never echoed back.
@@ -115,6 +111,10 @@ _SPEECH_FEEDBACK = (
 )
 _FEEDBACK: dict[GuardFailure, str] = {
     GuardFailure.unknown_element: "element_id is not on this screen.",
+    GuardFailure.target_not_tappable: (
+        "That element cannot be tapped: it is plain text, such as a heading or the name of a "
+        "slider. Choose a button, list item, switch or field to tap, or use need_user."
+    ),
     GuardFailure.label_not_on_screen: "Text inside ⟦ ⟧ must exactly match a label on this screen.",
     GuardFailure.too_long: "The instruction is too long. Use under 25 words.",
     GuardFailure.sensitive_request: "Do not mention or ask for any secret such as a code.",
@@ -127,6 +127,31 @@ _FEEDBACK: dict[GuardFailure, str] = {
     GuardFailure.unquoted_email: _SPEECH_FEEDBACK,
     GuardFailure.unquoted_phone_number: _SPEECH_FEEDBACK,
     GuardFailure.unquoted_money: _SPEECH_FEEDBACK,
+    GuardFailure.scroll_without_more: (
+        "This list does not scroll. Choose search, go back, or say you can't see it."
+    ),
+    GuardFailure.type_target_not_edit: (
+        "Only a text field can be typed in. Choose a field, or tap a button instead."
+    ),
+    GuardFailure.unsafe_type_text: (
+        "The text to type may hold only the person's own words, with no secret and no "
+        "number they did not say."
+    ),
+    GuardFailure.sensitive_field: (
+        "That field is private. Offer no text to type; the person types it themselves."
+    ),
+    GuardFailure.repeated_without_progress: (
+        "That step was already given on this screen and did not work. Give another step, or "
+        "use need_user."
+    ),
+    GuardFailure.dead_end_revisit: (
+        "That option already led to a dead end in this task. Choose another option, or use "
+        "need_user."
+    ),
+    GuardFailure.label_not_target: (
+        "The words in ⟦ ⟧ must be the label of the element you chose. Choose the element whose "
+        "label you quote."
+    ),
 }
 _INVALID_REPLY = "Your previous reply was not valid JSON matching the schema."
 # Always the last lines of the user message: the rules, restated after the long screen data.
@@ -214,11 +239,15 @@ def build_planner_messages(
     *,
     unmatched: list[str] | None = None,
     invalid_fields: list[str] | None = None,
+    visited: str = "",
+    discrepancy: str = "",
 ) -> list[dict[str, str]]:
     """Chat messages asking the planner for the next step.
 
     The screen comes first and the closing reminder last. `invalid_fields` is None unless the
-    previous reply was not valid; it is empty when no field can be named.
+    previous reply was not valid; it is empty when no field can be named. `visited` and
+    `discrepancy` are navigation.render_visits and render_discrepancy lines, already cleaned;
+    "" leaves each out.
     """
     sections = [render_screen(snapshot), f"Goal: {_clean(goal)}"]
     if history:
@@ -226,6 +255,7 @@ def build_planner_messages(
         sections.append("\n".join(["Steps already given:", *steps]))
     if last_step is not None:
         sections.append(f"Result of the last step: {last_step.result}")
+    sections += [line for line in (visited, discrepancy) if line]
     if guard_feedback:
         sections.append(_render_feedback(guard_feedback, snapshot, unmatched or []))
     if invalid_fields is not None:

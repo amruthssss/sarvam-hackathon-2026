@@ -4,13 +4,24 @@ import unicodedata
 from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 Bounds = tuple[int, int, int, int]
 """Screen pixels as (left, top, right, bottom)."""
 
 Delivery = Literal["spoken", "text_only"]
 """How a response reaches the user: with audio to play, or as text only."""
+
+StepAction = Literal["tap", "type", "scroll", "go_back"]
+"""What a next_step asks the user to do (contract v0.3)."""
 
 
 def delivery_of(audio_mp3_b64: str | None) -> Delivery:
@@ -73,8 +84,14 @@ class ScreenSnapshot(_Model):
     has_focused_password: bool = False
     focused_password_bounds: Bounds | None = None
     elements: list[UiElement] = Field(max_length=60)
+    more_below: bool = False
+    """Contract v0.3: true when a large visible list on screen can still scroll down (the list
+    reports scroll-down, or scroll-forward on a clearly vertical list). For code only; never
+    shown to the planner (shown to the reasoning thinker, it scrolled on the wrong page)."""
+    more_below_bounds: Bounds | None = None
+    """Contract v0.3: the bounds of that list, when known."""
 
-    @field_validator("focused_password_bounds")
+    @field_validator("focused_password_bounds", "more_below_bounds")
     @classmethod
     def _bounds_ordered(cls, value: Bounds | None) -> Bounds | None:
         return None if value is None else _check_ordered(value)
@@ -125,11 +142,28 @@ class StepStatus(StrEnum):
 
 
 class PlannerDecision(_Model):
+    # A rejected reply's words never reach an error message.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     status: Literal["next_step", "task_done", "need_user", "cannot_see"]
     element_id: str
     action: Literal["tap", "type", "scroll", "go_back", "none"]
     instruction: str
     done_when: DoneWhen
+    text_to_type: str | None = Field(default=None, repr=False)
+    """Contract v0.3: the words a type step offers to type for the user. Never logged, and kept
+    out of repr. A blank value reads as null; any other value with an action other than "type"
+    makes the reply invalid."""
+
+    @field_validator("text_to_type")
+    @classmethod
+    def _text_only_for_type(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None or not value.strip():
+            return None
+        # An invalid or missing action is reported on its own; this adds no second error.
+        if "action" in info.data and info.data["action"] != "type":
+            raise ValueError("text_to_type is only for action type")
+        return value
 
 
 MAX_ID_CHARS = 64
@@ -176,6 +210,14 @@ class TranscribeResponse(_Model):
     transcription_id: str
     transcript: str | None = None
     """Set only for `heard`."""
+    confirmation_audio_mp3_b64: str | None = None
+    """Contract v0.3: the spoken read-back of what was heard."""
+    ack_text: str | None = None
+    """Contract v0.3: a short "I'm on it" line for the wait after the person confirms."""
+    ack_audio_mp3_b64: str | None = None
+    """Contract v0.3: the audio of `ack_text`."""
+    wait_audio_mp3_b64: str | None = None
+    """Contract v0.3: a "One moment." clip the phone plays when a later step is slow."""
 
 
 class CancelStatus(StrEnum):
@@ -187,6 +229,9 @@ class CancelStatus(StrEnum):
 
 
 class StepResponse(_Model):
+    # Built by the backend; a bad one must not put text_to_type into an error message.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     status: StepStatus
     step_id: str
     element_id: str | None = None
@@ -195,6 +240,18 @@ class StepResponse(_Model):
     done_when: DoneWhen | None = None
     audio_mp3_b64: str | None = None
     transcript: str | None = None
+    action: StepAction | None = None
+    """Contract v0.3: what a next_step asks the user to do; null means a tap (v0.2)."""
+    text_to_type: str | None = Field(default=None, repr=False)
+    """Contract v0.3: words the phone may type for the user, after they agree; only with
+    action "type". Never logged, and kept out of repr. model_copy skips this check, so a
+    response that sets it is built with the constructor or model_validate."""
+
+    @model_validator(mode="after")
+    def _text_only_for_type(self) -> Self:
+        if self.text_to_type is not None and self.action != "type":
+            raise ValueError("text_to_type needs action type")
+        return self
 
     @computed_field  # type: ignore[prop-decorator]
     @property
