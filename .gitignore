@@ -52,3 +52,6 @@ dist/
 .vscode/
 # Java/Kotlin language-server output (copies of the sources)
 android/*/bin/
+
+# Local scorecard reports (not published)
+docs/scorecard/
