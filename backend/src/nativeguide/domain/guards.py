@@ -121,6 +121,17 @@ _WEAK_INDIC_TERMS = (
     "పిన్",
     "కోడ్",
 )
+# Ordinary words that begin with a weak term: what may not follow it (review LANG-fix1, M-1).
+# A spoken answer naming one is otherwise withheld. Unreviewed, native review pending.
+_WEAK_INDIC_EXCEPTIONS: dict[str, tuple[str, ...]] = {
+    "পিন": ("াক",),  # bn: পিনাকী, a name
+    "કોડ": ("ી", "િય"),  # gu: કોડી "cowrie", કોડિયું "lamp"
+    "പിൻ": ("വലി", "വാങ്ങ", "ഭാഗ", "തുട", "വാതി", "മാറ"),  # ml: withdraw, back side, follow...
+    "ପିନ୍": ("ଧ",),  # od: ପିନ୍ଧ "wear"
+    "ਪਿੰਨ": ("ੀ",),  # pa: ਪਿੰਨੀ, a sweet
+    "கோட்": ("ட",),  # ta: கோட்டை "fort", புதுக்கோட்டை and other towns, கோட்டயம்
+    "పిన్": ("ని", "నమ్మ", "నాన్న"),  # te: పిన్ని, పిన్నమ్మ "aunt", పిన్నాన్న "uncle"
+}
 
 
 def _latin(terms: tuple[str, ...]) -> re.Pattern[str]:
@@ -239,7 +250,15 @@ def _speech_failures(instruction: str) -> dict[GuardFailure, bool]:
 
 
 _STRONG_INDIC_SECRETS = tuple(_normalised(term) for term in _STRONG_INDIC_TERMS)
-_INDIC_SECRETS = _STRONG_INDIC_SECRETS + tuple(_normalised(t) for t in _WEAK_INDIC_TERMS)
+
+
+def _indic_term(term: str) -> str:
+    """`term`, normalised, matched anywhere unless one of its _WEAK_INDIC_EXCEPTIONS follows."""
+    exceptions = "|".join(re.escape(_normalised(e)) for e in _WEAK_INDIC_EXCEPTIONS.get(term, ()))
+    return re.escape(_normalised(term)) + (f"(?!{exceptions})" if exceptions else "")
+
+
+_INDIC_SECRETS = re.compile("|".join(map(_indic_term, _STRONG_INDIC_TERMS + _WEAK_INDIC_TERMS)))
 
 # Words that give a value after a strong term: "my password is ...", "OTP: ...".
 _LATIN_CUE = re.compile(r"\b(?:is|was|are)\b|[=:]", re.IGNORECASE | re.ASCII)
@@ -256,7 +275,7 @@ def _names_secret(normalised: str) -> bool:
     """
     unmarked = normalised.replace("⟦", "").replace("⟧", "")
     return any(
-        _LATIN_SECRETS.search(form) or any(term in form for term in _INDIC_SECRETS)
+        _LATIN_SECRETS.search(form) or _INDIC_SECRETS.search(form)
         for form in (normalised, unmarked)
     )
 
@@ -342,7 +361,9 @@ def _part_of(quote: str, label: str) -> bool:
     breaks, so "27 °C" and "Scattered clouds" may be quoted from "Currently: 27 °C. Scattered
     clouds." but no fragment of a sentence is: "rain expected today" never drops the "No" of
     "No rain expected today", in any word order. A stop between two digits ("6:00", "24.5",
-    "1,000") ends no segment, so no part of a number is quoted as a number.
+    "1,000") ends no segment, so no part of a number is quoted as a number. A span may not end
+    at a ":" inside the label, so the key of "Refundable: No" is never quoted without its value
+    (review LANG-fix1, M-2).
     """
     key = _label_key(quote)
     if not key:
@@ -353,6 +374,8 @@ def _part_of(quote: str, label: str) -> bool:
     ends = [0, *_segment_ends(text), len(text)]
     for i, first in enumerate(ends):
         for last in ends[i + 1 :]:
+            if text[last - 1] == ":" and last < len(text):
+                continue  # a key is quoted with its value: never ⟦Refundable⟧ of "Refundable: No"
             span = text[first:last]
             if key in (_label_key(span), _label_key(span.rstrip().rstrip(_SEGMENT_STOPS))):
                 return True

@@ -155,6 +155,7 @@ The full notice, written to follow the GDPR and India's DPDP Act, is in [docs/PR
 - It needs an internet connection, and each step takes several seconds while the model reasons; up to about 30 s on busy web pages.
 - Only Kannada, Hindi and English were tried by hand; the other eight were measured by the scorecard only, with machine-translated goals and synthetic speech.
 - The fixed phrases in languages other than English are machine translations that no native speaker has reviewed yet.
+- A short yes-or-no answer that quotes nothing from the screen and points at nothing (for example "Yes, the store is open today") is not checked against the screen.
 
 ## Next steps
 

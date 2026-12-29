@@ -3,6 +3,8 @@ import json
 import pytest
 
 from nativeguide.domain.guards import (
+    _WEAK_INDIC_EXCEPTIONS,
+    _WEAK_INDIC_TERMS,
     GuardFailure,
     _part_of,
     check_decision,
@@ -1723,3 +1725,88 @@ def test_a_line_break_ends_a_segment() -> None:
 def test_a_blank_quote_is_part_of_no_label() -> None:
     assert not _part_of(" ", "Scattered clouds")
     assert not _part_of(" ", " ")
+
+
+# --- Review LANG-fix1 M-1: an ordinary word that holds a weak secret word -------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "పిన్నికి ఫోన్ చేయి",  # te: call my aunt
+        "పిన్ని",  # te: aunt, a one-word answer
+        "పిన్నమ్మ ఇంటికి వెళ్ళాలి",  # te: go to aunt's house
+        "புதுக்கோட்டை",  # ta: a town, a one-word answer
+        "கோட்டை பார்க்க வேண்டும்",  # ta: I want to see the fort
+        "പിൻവലിക്കുക",  # ml: withdraw
+        "5000 രൂപ പിൻവലിക്കുക",  # ml: withdraw 5000 rupees
+        "പിൻഭാഗം കാണിക്കൂ",  # ml: show the back side
+        "ଜାମା ପିନ୍ଧନ୍ତୁ",  # od: wear a shirt
+        "ਪਿੰਨੀ ਬਣਾਉਣ ਦੀ ਵਿਧੀ",  # pa: pinni (a sweet) recipe
+        "পিনাকীকে ফোন করো",  # bn: call Pinaki
+        "કોડિયું પ્રગટાવો",  # gu: light the lamp
+    ],
+)
+def test_an_ordinary_word_holding_a_secret_word_names_no_secret(text: str) -> None:
+    assert not mentions_secret(text)
+    assert not mentions_secret_anywhere(text)
+    assert not goal_reveals_secret(text)
+
+
+@pytest.mark.parametrize("answer_text", ["పిన్ని", "புதுக்கோட்டை", "ପିନ୍ଧନ୍ତୁ"])
+def test_an_ordinary_spoken_answer_is_not_withheld(answer_text: str) -> None:
+    assert not may_reveal_secret(answer_text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "మీ పిన్ చెప్పండి",  # te: say your PIN
+        "பின் நம்பர் கோட் சொல்லுங்கள்",  # ta: say the PIN code
+        "നിങ്ങളുടെ പിൻ പറയൂ",  # ml: say your PIN
+        "ପିନ୍ କୁହନ୍ତୁ",  # od: say the PIN
+        "ਆਪਣਾ ਪਿੰਨ ਦੱਸੋ",  # pa: tell your PIN
+        "আপনার পিন বলুন",  # bn: say your PIN
+        "કોડ જણાવો",  # gu: tell the code
+    ],
+)
+def test_a_weak_secret_word_with_an_exception_is_still_caught(text: str) -> None:
+    assert mentions_secret(text)
+    assert mentions_secret_anywhere(text)
+    assert may_reveal_secret(text)
+
+
+def test_every_exception_belongs_to_a_weak_secret_word() -> None:
+    assert set(_WEAK_INDIC_EXCEPTIONS) <= set(_WEAK_INDIC_TERMS)
+
+
+# --- Review LANG-fix1 M-2: a key is never quoted without its value --------------------------
+
+
+@pytest.mark.parametrize(
+    ("quote", "label"),
+    [
+        ("Refundable", "Refundable: No"),
+        ("Rain expected", "Rain expected: No"),
+        ("बारिश की संभावना", "बारिश की संभावना: नहीं"),
+        ("Currently", "Currently: 24 °C. Passing clouds."),
+    ],
+    ids=["refundable", "rain", "hindi", "key_of_a_longer_label"],
+)
+def test_a_key_is_never_quoted_without_its_value(quote: str, label: str) -> None:
+    result = check_decision(answer(f"Here is the answer: ⟦{quote}⟧."), answer_screen(label))
+
+    assert result == [GuardFailure.label_not_on_screen, GuardFailure.answer_not_quoted]
+
+
+@pytest.mark.parametrize(
+    ("quote", "label"),
+    [
+        ("Refundable: No", "Refundable: No"),
+        ("No", "Refundable: No"),
+        ("Rain expected: No", "Rain expected: No. Wind: light."),
+    ],
+    ids=["whole_label", "value_only", "key_with_value"],
+)
+def test_a_key_with_its_value_may_be_quoted(quote: str, label: str) -> None:
+    assert check_decision(answer(f"Here is the answer: ⟦{quote}⟧."), answer_screen(label)) == []
