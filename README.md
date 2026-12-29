@@ -14,13 +14,27 @@
 ![Languages](https://img.shields.io/badge/languages-11-0F766E)
 ![Licence](https://img.shields.io/badge/licence-MIT-blue)
 
-[Download the app](https://github.com/amruthssss/sarvam-hackathon-2026/releases/latest) • [Hackathon](#sarvam-year-end-hackathon-2026) • [Features](#features) • [How it works](#how-it-works) • [Use the app](#using-the-app) • [How it is built](#how-it-is-built) • [Privacy](#privacy-and-safety)
+[Download the app](https://github.com/amruthssss/sarvam-hackathon-2026/releases/latest) • [Watch the demo](#demo-video) • [Hackathon](#sarvam-year-end-hackathon-2026) • [Features](#features) • [How it works](#how-it-works) • [Use the app](#using-the-app) • [How it is built](#how-it-is-built) • [Privacy](#privacy-and-safety)
 
 </div>
 
 ---
 
 You tell NativeGuide what you want to do. It guides you one step at a time, highlights where to tap, waits while you do it, and then looks at the screen again before giving the next step. NativeGuide never taps for you: every action is yours, so you learn your phone as you go.
+
+## Demo video
+
+<!--
+  Put the demo video on the empty line below this comment.
+  Option 1: edit README.md on github.com, click the empty line and drag the MP4 onto it.
+            GitHub turns it into a video player. Free accounts can upload videos up to 10 MB.
+  Option 2: upload the video to YouTube and put this line there instead:
+            [![Watch the NativeGuide demo](docs/images/demo-thumbnail.png)](https://youtu.be/YOUR_VIDEO_ID)
+-->
+
+
+
+<p align="center"><em>A short walkthrough, about four minutes: installing NativeGuide from GitHub, the privacy notice, adding a Sarvam key, asking for the weather in Bengaluru and hearing the answer in Hindi, Kannada, Tamil and Bengali, booking a ride on a real phone, and stopping or starting a task at any time. Every voice in the video is Sarvam Bulbul.</em></p>
 
 ## Table of contents
 
