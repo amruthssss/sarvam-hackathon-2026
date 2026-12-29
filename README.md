@@ -32,6 +32,10 @@ You tell NativeGuide what you want to do. It guides you one step at a time, high
             [![Watch the NativeGuide demo](docs/images/demo-thumbnail.png)](https://youtu.be/YOUR_VIDEO_ID)
 -->
 
+https://github.com/user-attachments/assets/558bce40-65ff-42a8-b683-83a61bce6a00
+
+
+
 
 
 <p align="center"><em>A short walkthrough, about four minutes: installing NativeGuide from GitHub, the privacy notice, adding a Sarvam key, asking for the weather in Bengaluru and hearing the answer in Hindi, Kannada, Tamil and Bengali, booking a ride on a real phone, and stopping or starting a task at any time. Every voice in the video is Sarvam Bulbul.</em></p>
