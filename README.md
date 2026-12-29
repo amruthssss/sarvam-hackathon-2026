@@ -222,11 +222,11 @@ flowchart TB
         BULBUL["Bulbul<br/>text to speech"]
     end
 
-    PERSON -- "voice or typed goal" --> OVERLAY
-    OVERLAY -- "spoken step, caption, highlight" --> PERSON
-    PERSON -. "does every tap" .-> A11Y
-    CTRL -- "HTTPS: goal, language, filtered screen" --> API
-    VOICE -- "instruction, audio, target" --> CTRL
+    PERSON -->|voice or typed goal| OVERLAY
+    OVERLAY -->|spoken step, caption, highlight| PERSON
+    PERSON -.->|does every tap| A11Y
+    CTRL -->|HTTPS: goal, language, filtered screen| API
+    VOICE -->|instruction, audio, target| CTRL
     TURN --> SAARAS
     CHECK --> LID
     TALK --> C105
