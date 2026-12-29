@@ -74,6 +74,11 @@ Millions of people in India are using a smartphone for the first time. Many of t
 - **Works across apps.** Phone Settings, YouTube, Chrome, cab apps and other apps that label their buttons.
 - **Reads answers from the screen.** Ask "What is the temperature now?" on a weather page, and it quotes the answer's own words and highlights where they are.
 - **Typing help.** On a typing step it shows the words to type. If typing is hard, choose **Type it for me** and it fills in only those words, after you say yes. You press Search or Send yourself.
+- **Listens until you finish.** Listening stops by itself a moment after you stop speaking.
+- **Stop or start over at any time.** Tap **Stop** on the caption card to end a task, or tap the bubble during a task to start a new one.
+- **Knows your apps, if you want.** Turn on **Your apps** and NativeGuide reads the names of the apps on your phone, so it can tell you which app to open. Known banking and payment apps are left out, and **Forget my apps** deletes the list.
+- **Patient while apps open.** If an app is still loading, NativeGuide waits quietly instead of asking you to try again.
+- **Hide the bubble.** Drag the bubble onto the ✕ to hide it. Open NativeGuide again to bring it back.
 - **Checks every step before speaking.** Each instruction is checked against the current screen, so NativeGuide does not point at buttons that are not there. If no step passes the checks, it says it is not sure instead of guessing.
 - **Private by design.** It reads the screen only while you are getting help. It never reads passwords, OTPs or PINs, and it never works inside banking or payment apps.
 - **Bring your own key.** You enter only your own Sarvam API key. It is stored encrypted on your phone.
@@ -102,7 +107,7 @@ sequenceDiagram
         A->>P: Speaks, shows the caption, highlights the target
         P->>A: Does the step themselves
     end
-    A->>P: "All done." The bubble rests until the next tap.
+    A->>P: A short thank-you. The bubble rests until the next tap.
 ```
 
 1. **You ask.** Open the app you need help with, tap the floating NativeGuide bubble, and say or type what you want to do.
@@ -116,7 +121,7 @@ sequenceDiagram
 
 4. **It checks the step.** Code checks the step before anything is spoken. The button it names must be on the screen right now. Any answer it reads out must quote the screen's own words. Codes, links, phone numbers and amounts that are not on the screen are never said.
 5. **You act.** The instruction is spoken in your language, shown as a caption, and the target is highlighted. You do the tap.
-6. **It looks again.** When the screen changes, NativeGuide reads it again and gives the next step, until the task is done. Then the bubble goes back to rest until you tap it again.
+6. **It looks again.** When the screen changes, NativeGuide reads it again and gives the next step, until the task is done. Then it thanks you, and the bubble goes back to rest until you tap it again.
 
 ## Examples
 
@@ -185,14 +190,18 @@ Then continue with [Setup](#setup).
 
 <p align="center"><img src="docs/images/consent.png" alt="Privacy summary with an I agree button" width="260"></p>
 
-3. **Add your key.** Paste your Sarvam API key under **Your Sarvam key**, tap **Save**, then **Check key**.
+3. **Add your key.** Paste your Sarvam API key under **Your Sarvam key**, tap **Save**, then **Test key**. When the key works, NativeGuide shows **Tested and encrypted**.
 
-<p align="center"><img src="docs/images/key.png" alt="Sarvam key card" width="260"></p>
+<p align="center"><img src="docs/images/key.png" alt="Sarvam key card with Save, Test key and Remove key, and the Your apps card below" width="260"></p>
 
 4. **Turn on the guide.** Allow the microphone and turn on the NativeGuide accessibility service. The **Ready to guide** list on the home screen shows a tick for each.
 5. **Choose your language.** Tap your language under **Your language**.
 
 <p align="center"><img src="docs/images/languages.png" alt="Home screen with all 11 languages" width="260"></p>
+
+6. **Your apps (optional).** Under **Your apps**, tap **Let NativeGuide know my apps**, so it can tell you which app to open. Known banking and payment apps are left out. The list stays on your phone, and you can see it on the home screen.
+
+<p align="center"><img src="docs/images/apps.png" alt="The Your apps card listing the apps NativeGuide knows, with Refresh and Forget my apps" width="260"></p>
 
 ### Everyday use
 
@@ -200,11 +209,14 @@ Then continue with [Setup](#setup).
 2. Tap the NativeGuide bubble and say your goal. If you turned on **Type my request instead of speaking**, you can type it instead.
 3. Say **Yes** when NativeGuide repeats your goal correctly.
 4. Follow each step. Tap **Play again** to hear the last instruction again.
-5. When the task is done, the bubble rests. Tap it again whenever you need help with something new.
+5. To end a task early, tap **Stop** on the caption card. To start something new during a task, tap the bubble, then **Tap to speak** or **Type**. **Keep going** returns to the current task.
+6. When the task is done, NativeGuide thanks you and the bubble rests. Tap it again whenever you need help with something new.
+7. To hide the bubble, drag it onto the ✕ that appears. Open NativeGuide to bring it back.
 
 ### Managing your data
 
 - **Remove key** deletes your key from the phone.
+- **Forget my apps**, under **Your apps**, deletes the list of your apps.
 - **Withdraw consent**, on the privacy screen, removes your key and your agreement.
 - Turning off the accessibility service, or uninstalling the app, stops NativeGuide completely.
 
@@ -408,6 +420,7 @@ docs/         Privacy notice and deployment guide
 - It needs an internet connection, and each step takes a few seconds while the model reasons. Busy web pages can take longer.
 - The text in languages other than English is machine-translated and still needs review by native speakers.
 - A short yes-or-no answer that quotes nothing from the screen is not checked against the screen.
+- Some apps show typing suggestions in a separate pop-up that NativeGuide does not read, so it may not point at a suggestion there.
 
 ## Roadmap
 
