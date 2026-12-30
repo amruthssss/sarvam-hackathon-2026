@@ -103,15 +103,17 @@ Millions of people in India are using a smartphone for the first time. Many of t
 
 ## How it works
 
-<p align="center"><img src="docs/images/how-it-works.png" alt="Steps 1 to 4 on a weather page: you ask, it confirms what it heard, it decides one step, and you do the highlighted tap" width="100%"></p>
+Here is one guided run, from the home screen to the weather in Chrome:
 
-1. **You ask.** Open the app you need help with, tap the floating NativeGuide bubble, and say or type what you want to do.
+<p align="center"><img src="docs/images/how-it-works.png" alt="From the home screen: you ask, it confirms, it decides one step, you tap Chrome. Then it looks again each time: tap Search or type URL, type weather in Bangalore, tap the search, and Google's weather results" width="100%"></p>
+
+1. **You ask.** Tap the floating NativeGuide bubble, on the home screen or in any app, and say or type what you want to do.
 
 2. **It confirms.** NativeGuide repeats what it heard and waits for you to say it is right. It does not look at the screen before that.
 3. **It decides one step.** A fast model replies straight away ("Okay. I'm looking at your screen.") while a reasoning model works out the single next step from the words and buttons on the screen. Code then checks the step before anything is spoken: the button it names must be on the screen right now, any answer it reads out must quote the screen's own words, and codes, links, phone numbers and amounts that are not on the screen are never said.
 
 4. **You do the tap.** The instruction is spoken in your language, shown as a caption, and the place to tap is highlighted.
-5. **It looks again.** When the screen changes, NativeGuide reads it again and gives the next step, until the task is done. Then it thanks you, and the bubble goes back to rest until you tap it again.
+5. **It looks again.** When the screen changes, NativeGuide reads it again and gives the next step, until the task is done. On a typing step it shows the words to type, and can type them for you after you say yes. Then it thanks you, and the bubble goes back to rest until you tap it again.
 
 The same flow, between the phone, the server and Sarvam AI:
 
