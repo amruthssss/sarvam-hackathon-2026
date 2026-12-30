@@ -48,7 +48,7 @@ https://github.com/user-attachments/assets/558bce40-65ff-42a8-b683-83a61bce6a00
 4. [How it works](#how-it-works)
 5. [Examples](#examples)
    - [Ask a question in Chrome](#ask-a-question-in-chrome)
-   - [Search on YouTube, with typing help](#search-on-youtube-with-typing-help)
+   - [Book a cab, with typing help](#book-a-cab-with-typing-help)
 6. [Using the app](#using-the-app)
    - [Requirements](#requirements) · [Installing the app](#installing-the-app) · [Setup](#setup) · [Everyday use](#everyday-use) · [Managing your data](#managing-your-data)
 7. [How it is built](#how-it-is-built)
@@ -101,9 +101,19 @@ Millions of people in India are using a smartphone for the first time. Many of t
 - **Private by design.** It reads the screen only while you are getting help. It never reads passwords, OTPs or PINs, and it never works inside banking or payment apps.
 - **Bring your own key.** You enter only your own Sarvam API key. It is stored encrypted on your phone.
 
-<p align="center"><img src="docs/images/answer-bengali.png" alt="The answer quoted in Bengali and highlighted on the page" width="260"></p>
-
 ## How it works
+
+<p align="center"><img src="docs/images/how-it-works.png" alt="Steps 1 to 4 on a weather page: you ask, it confirms what it heard, it decides one step, and you do the highlighted tap" width="100%"></p>
+
+1. **You ask.** Open the app you need help with, tap the floating NativeGuide bubble, and say or type what you want to do.
+
+2. **It confirms.** NativeGuide repeats what it heard and waits for you to say it is right. It does not look at the screen before that.
+3. **It decides one step.** A fast model replies straight away ("Okay. I'm looking at your screen.") while a reasoning model works out the single next step from the words and buttons on the screen. Code then checks the step before anything is spoken: the button it names must be on the screen right now, any answer it reads out must quote the screen's own words, and codes, links, phone numbers and amounts that are not on the screen are never said.
+
+4. **You do the tap.** The instruction is spoken in your language, shown as a caption, and the place to tap is highlighted.
+5. **It looks again.** When the screen changes, NativeGuide reads it again and gives the next step, until the task is done. Then it thanks you, and the bubble goes back to rest until you tap it again.
+
+The same flow, between the phone, the server and Sarvam AI:
 
 ```mermaid
 sequenceDiagram
@@ -128,39 +138,32 @@ sequenceDiagram
     A->>P: A short thank-you. The bubble rests until the next tap.
 ```
 
-1. **You ask.** Open the app you need help with, tap the floating NativeGuide bubble, and say or type what you want to do.
-
-<p align="center"><img src="docs/images/listening.png" alt="NativeGuide listening to a spoken request" width="260"></p>
-
-2. **It confirms.** NativeGuide repeats what it heard and waits for you to say it is right. It does not look at the screen before that.
-3. **It decides one step.** A fast model replies straight away ("Okay. I'm looking at your screen.") while a reasoning model works out the single next step from the words and buttons on the screen.
-
-<p align="center"><img src="docs/images/thinking.png" alt="NativeGuide thinking about the next step" width="260"></p>
-
-4. **It checks the step.** Code checks the step before anything is spoken. The button it names must be on the screen right now. Any answer it reads out must quote the screen's own words. Codes, links, phone numbers and amounts that are not on the screen are never said.
-5. **You act.** The instruction is spoken in your language, shown as a caption, and the target is highlighted. You do the tap.
-6. **It looks again.** When the screen changes, NativeGuide reads it again and gives the next step, until the task is done. Then it thanks you, and the bubble goes back to rest until you tap it again.
-
 ## Examples
 
 ### Ask a question in Chrome
 
-You are on a weather page and ask, "What is the temperature now?"
+You are on a weather page and ask, "What is the weather in Bangalore?"
 
-> NativeGuide: "The current temperature is 24 °C. Passing clouds."
+> NativeGuide: "You are viewing the weather page. The answer is: 23 °C. Passing clouds. (Weather station: Bangalore / Hindustan, India)."
 
-"24 °C. Passing clouds." is copied word for word from the page, and a ring appears around the place on the page where it is written. NativeGuide only gives an answer it can quote from the screen.
+"23 °C. Passing clouds." is copied word for word from the page, and a ring appears around the place on the page where it is written. NativeGuide only gives an answer it can quote from the screen.
 
-<p align="center"><img src="docs/images/answer-tamil.png" alt="The answer quoted in Tamil and highlighted on the page" width="260"></p>
+Ask in another language and the answer comes in that language. The words from the page stay exactly as they are written, and the same place is ringed:
 
-### Search on YouTube, with typing help
+<p align="center"><img src="docs/images/languages.png" alt="The same weather answer in Kannada, Hindi, Tamil and Bengali, with the quoted words ringed on the page" width="100%"></p>
 
-You say, "Search cooking videos on YouTube."
+### Book a cab, with typing help
 
-1. "Tap the search icon." The search icon is highlighted.
-2. "Type: cooking videos." A card shows the words with two buttons: **I'll type it** and **Type it for me**.
-3. If you choose **Type it for me**, NativeGuide fills in "cooking videos" and nothing else.
-4. "Tap Search on the keyboard." You press Search yourself.
+On a real phone, you say, "I want to book a cab in Namma Yatri."
+
+1. NativeGuide repeats what it heard, and you tap **Yes, that's right**.
+2. "Tap Namma Yatri." The app's icon is ringed in your app list.
+3. "Tap Where are you going." The search box in the app is ringed.
+4. "Type: Airport." A card shows the word with two buttons: **I'll type it** and **Type it for me**. If you choose **Type it for me**, NativeGuide fills in "Airport" and nothing else.
+
+You choose the ride and book it yourself. NativeGuide never presses Book.
+
+<p align="center"><img src="docs/images/example-cab.png" alt="On a real phone: it checks it heard you, tap Namma Yatri, tap Where are you going, and the Type it for me card for Airport" width="100%"></p>
 
 ## Using the app
 
@@ -180,6 +183,8 @@ Download **NativeGuide-v0.1.0.apk** from the [latest release](https://github.com
 1. Open the **Play Store**, tap your profile picture, then **Play Protect**, then **Settings** (the gear icon), and turn off **Scan apps with Play Protect**.
 2. Open the downloaded APK and tap **Install**. Allow installing from this source if Android asks.
 3. Go back to the Play Protect settings and turn scanning on again.
+
+<p align="center"><img src="docs/images/install.png" alt="Step 1 Play Protect scanning off, step 2 Install, step 3 scanning back on" width="76%"></p>
 
 **Option B: from a computer over USB, with Play Protect left on**
 
@@ -206,20 +211,19 @@ Then continue with [Setup](#setup).
 1. **Install the APK** using one of the options in [Installing the app](#installing-the-app). On Android 13 and later, you may also need to tap **Allow restricted settings** on the app's App info page before you can turn on its accessibility service.
 2. **Agree to the privacy notice.** On first open, NativeGuide shows a short privacy summary. Tap **I agree**. You can read the full notice any time from the home screen.
 
-<p align="center"><img src="docs/images/consent.png" alt="Privacy summary with an I agree button" width="260"></p>
-
 3. **Add your key.** Paste your Sarvam API key under **Your Sarvam key**, tap **Save**, then **Test key**. When the key works, NativeGuide shows **Tested and encrypted**.
 
-<p align="center"><img src="docs/images/key.png" alt="Sarvam key card with Save, Test key and Remove key, and the Your apps card below" width="260"></p>
+<p align="center"><img src="docs/images/setup-start.png" alt="Step 2 the privacy notice, step 3 the key card with Save and Test key" width="52%"></p>
 
-4. **Turn on the guide.** Allow the microphone and turn on the NativeGuide accessibility service. The **Ready to guide** list on the home screen shows a tick for each.
+4. **Turn on the guide.** Allow the microphone. Then open **Settings → Accessibility → NativeGuide**, turn on **NativeGuide shortcut** and tap **Allow**. On some phones the switch is called **Use NativeGuide**. The NativeGuide bubble appears, and the **Ready to guide** list on the home screen shows a tick for each.
+
+<p align="center"><img src="docs/images/turn-on-guide.png" alt="Step 4: Accessibility, NativeGuide, turn on the shortcut, tap Allow, and the bubble appears" width="100%"></p>
+
 5. **Choose your language.** Tap your language under **Your language**.
-
-<p align="center"><img src="docs/images/languages.png" alt="Home screen with all 11 languages" width="260"></p>
 
 6. **Your apps (optional).** Under **Your apps**, tap **Let NativeGuide know my apps**, so it can tell you which app to open. Known banking and payment apps are left out. The list stays on your phone, and you can see it on the home screen.
 
-<p align="center"><img src="docs/images/apps.png" alt="The Your apps card listing the apps NativeGuide knows, with Refresh and Forget my apps" width="260"></p>
+<p align="center"><img src="docs/images/setup-end.png" alt="Step 5 the Ready to guide list and language choice, step 6 the Your apps card" width="52%"></p>
 
 ### Everyday use
 
@@ -230,6 +234,8 @@ Then continue with [Setup](#setup).
 5. To end a task early, tap **Stop** on the caption card. To start something new during a task, tap the bubble, then **Tap to speak** or **Type**. **Keep going** returns to the current task.
 6. When the task is done, NativeGuide thanks you and the bubble rests. Tap it again whenever you need help with something new.
 7. To hide the bubble, drag it onto the ✕ that appears. Open NativeGuide to bring it back.
+
+<p align="center"><img src="docs/images/control.png" alt="Step 2 the speak or type sheet, step 5 the Start a new task sheet with Keep going" width="52%"></p>
 
 ### Managing your data
 
@@ -374,7 +380,7 @@ The full privacy notice, written to follow the GDPR and India's Digital Personal
 - There are no accounts, no database, no ads, no analytics and no tracking. A random install number is used only for a fair daily limit.
 - It takes no screenshots and makes no screen recordings.
 
-<p align="center"><img src="docs/images/privacy-notice.png" alt="Full privacy notice inside the app" width="260"></p>
+<p align="center"><img src="docs/images/privacy.png" alt="The full privacy notice inside the app" width="260"></p>
 
 **NativeGuide never:**
 
