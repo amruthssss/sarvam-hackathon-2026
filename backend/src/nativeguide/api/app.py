@@ -257,6 +257,7 @@ def create_app(settings: Settings, port: SarvamPort | None = None) -> FastAPI:
         planner_min_attempt_s=settings.planner_min_attempt_s,
         phrase_speech=speech,
         planner_parallel=settings.planner_parallel,
+        planner_hedge_after_s=settings.planner_hedge_after_s,
     )
     # Recognition goes through the timed port too, so every call is logged with its duration.
     transcriber: Transcriber = timed

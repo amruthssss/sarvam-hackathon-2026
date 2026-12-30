@@ -368,6 +368,7 @@ def test_create_app_gives_the_step_service_the_call_limit_and_talker(
             planner_speech_reserve_s=2.5,
             planner_min_attempt_s=6.0,
             planner_parallel=3,
+            planner_hedge_after_s=12.0,
             talker_model="talker-x",
         ),
         port=FakeSarvam(chat_replies=[]),
@@ -377,6 +378,7 @@ def test_create_app_gives_the_step_service_the_call_limit_and_talker(
     assert kwargs["planner_speech_reserve_s"] == 2.5
     assert kwargs["planner_min_attempt_s"] == 6.0
     assert kwargs["planner_parallel"] == 3
+    assert kwargs["planner_hedge_after_s"] == 12.0
     assert kwargs["talker_model"] == "talker-x"
 
 
@@ -1126,6 +1128,7 @@ def test_planner_decoding_defaults_load(monkeypatch: pytest.MonkeyPatch) -> None
     assert loaded.planner_speech_reserve_s == 3.0
     assert loaded.planner_min_attempt_s == 8.0
     assert loaded.planner_parallel == 2
+    assert loaded.planner_hedge_after_s == 18.0
     assert loaded.talker_model == "sarvam-105b-conversations"
 
 
@@ -1134,10 +1137,12 @@ def test_the_planner_time_settings_are_read(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("PLANNER_SPEECH_RESERVE_S", "2.5")
     monkeypatch.setenv("PLANNER_MIN_ATTEMPT_S", "6")
     monkeypatch.setenv("PLANNER_PARALLEL", "1")
+    monkeypatch.setenv("PLANNER_HEDGE_AFTER_S", "15")
     loaded = load_settings(env_file=None)
     assert loaded.planner_speech_reserve_s == 2.5
     assert loaded.planner_min_attempt_s == 6.0
     assert loaded.planner_parallel == 1
+    assert loaded.planner_hedge_after_s == 15.0
 
 
 def test_the_planner_mode_call_limit_and_talker_model_are_read(

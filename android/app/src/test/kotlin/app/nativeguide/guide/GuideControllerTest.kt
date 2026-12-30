@@ -10,6 +10,7 @@ import app.nativeguide.core.contract.DoneWhen
 import app.nativeguide.core.contract.DoneWhenKind
 import app.nativeguide.core.contract.Language
 import app.nativeguide.core.contract.LastStep
+import app.nativeguide.core.contract.StepRequest
 import app.nativeguide.core.contract.StepAction
 import app.nativeguide.core.contract.StepResponse
 import app.nativeguide.core.contract.StepResult
@@ -60,6 +61,10 @@ class GuideControllerTest {
         /** P-AN: whether the person has agreed to the privacy notice. */
         var consented = true
 
+        /** 30 Dec: each app's names, as the phone would look them up, and every lookup made. */
+        val appNames = mutableMapOf<String, List<String>>()
+        val nameLookups = mutableListOf<String>()
+
         /** Player and recorder calls, in the order they were made. */
         val order = mutableListOf<String>().also { o ->
             recorder.order = o
@@ -83,6 +88,10 @@ class GuideControllerTest {
             ownPackage = OWN,
             onActiveChanged = { active += it },
             consented = { consented },
+            appNames = { packageName ->
+                nameLookups += packageName
+                appNames[packageName].orEmpty()
+            },
         )
 
         val labels get() = ConfirmationText.forLanguage(language)
@@ -1346,6 +1355,133 @@ class GuideControllerTest {
         rig.scheduler.advance(60_000)
         assertEquals(Phase.IDLE, rig.controller.phase)
         assertEquals(sent, rig.api.steps.size)
+    }
+
+    // ---- 30 Dec: "Tap Chrome" on the home screen is done when Chrome opens ----------------------------
+
+    private val launcher = "com.google.android.apps.nexuslauncher"
+
+    @Test
+    fun tappingAnAppIconIsDoneWhenThatAppOpens() {
+        val rig = Rig()
+        rig.appNames["com.android.chrome"] = listOf("Chrome")
+        rig.screen.next = screen(launcher, "Chrome", "Gmail")
+        rig.toStep(wav) { response(it, instruction = "Tap Chrome") }
+        rig.settleOn(screen("com.android.chrome", "Search or type URL"))
+        assertEquals(LastStep("step-1", StepResult.DONE), rig.api.steps.last().lastStep)
+        assertEquals(listOf("com.android.chrome"), rig.nameLookups)
+    }
+
+    /** Only another app's names are looked up, never the step's own app's; they are never sent. */
+    @Test
+    fun anAppsNamesAreLookedUpOnlyWhenAnotherAppIsInFront() {
+        val rig = Rig()
+        rig.appNames["com.example.mail"] = listOf("Mail")
+        rig.toStep(wav) { response(it) }
+        rig.settleOn(SCREEN_A) // the step's app: no lookup
+        assertTrue(rig.nameLookups.isEmpty())
+        rig.settleOn(screen("com.example.mail", "Inbox")) // "Tap Wi-Fi" names no app: as before
+        assertEquals(listOf("com.example.mail"), rig.nameLookups)
+        assertEquals(LastStep("step-1", StepResult.NOT_DONE), rig.api.steps.last().lastStep)
+        assertFalse(ContractJson.encodeToString(StepRequest.serializer(), rig.api.steps.last()).contains("\"Mail\""))
+    }
+
+    // ---- 30 Dec: a web page is sent once it has stopped changing, not while it still loads ----------
+
+    private val chrome = "com.android.chrome"
+
+    private fun page(vararg labels: String): ScreenRead = screen(chrome, *labels).copy(web = true)
+
+    /**
+     * The live case: the person taps a search suggestion in Chrome, and the results page draws its
+     * parts over several seconds with quiet gaps between them. The screen goes quiet with [first]
+     * showing, and the tap step is done.
+     */
+    private fun Rig.toLoadingPage(first: ScreenRead) {
+        screen.next = screen(chrome, "weather in Bangalore", "Search")
+        toStep(wav) { response(it, instruction = "Tap weather in Bangalore") }
+        screen.next = first
+        controller.onScreenEvent(chrome)
+        scheduler.advance(GuideController.SETTLE_QUIET_MS)
+    }
+
+    @Test
+    fun aWebPageStillLoadingIsSentOnlyOnceItStopsChanging() {
+        val rig = Rig()
+        rig.toLoadingPage(page("Search", "All"))
+        assertEquals(1, rig.api.steps.size) // it may still be loading: nothing sent yet
+        val loaded = page("Search", "All", "27°C Mostly cloudy")
+        rig.screen.next = loaded
+        rig.scheduler.advance(GuideController.WEB_SETTLED_MS) // it changed, so its quiet time starts again
+        assertEquals(1, rig.api.steps.size)
+        rig.scheduler.advance(GuideController.WEB_SETTLED_MS)
+        assertEquals(2, rig.api.steps.size)
+        val request = rig.api.steps.last()
+        assertEquals(loaded.snapshot, request.screen)
+        assertEquals(LastStep("step-1", StepResult.DONE), request.lastStep)
+    }
+
+    @Test
+    fun aWebPageThatNeverSettlesIsSentAtTheLimitWithTheLatestRead() {
+        val rig = Rig()
+        rig.toLoadingPage(page("Loading 0"))
+        val start = rig.scheduler.now
+        var frame = 0
+        while (rig.api.steps.size == 1 && rig.scheduler.now < start + 4 * GuideController.WEB_SETTLE_LIMIT_MS) {
+            rig.screen.next = page("Loading ${++frame}") // a new part at every read
+            rig.scheduler.advance(GuideController.WEB_SETTLE_POLL_MS)
+        }
+        assertEquals(2, rig.api.steps.size)
+        assertEquals(start + GuideController.WEB_SETTLE_LIMIT_MS, rig.scheduler.now)
+        assertEquals(page("Loading $frame").snapshot, rig.api.steps.last().screen)
+    }
+
+    @Test
+    fun aNativeScreenAfterAStepIsSentAtOnce() {
+        val rig = Rig()
+        rig.toLoadingPage(screen(chrome, "Search", "All")) // no web view on it
+        assertEquals(2, rig.api.steps.size)
+        assertEquals(screen(chrome, "Search", "All").snapshot, rig.api.steps.last().screen)
+    }
+
+    /** The goal's first request is not after a step: the screen the person chose is sent as it is. */
+    @Test
+    fun theFirstRequestOnAWebPageIsSentAtOnce() {
+        val rig = Rig()
+        rig.screen.next = page("Search", "All")
+        rig.toConfirmation(wav)
+        rig.confirm()
+        assertEquals(1, rig.api.steps.size)
+        assertEquals(page("Search", "All").snapshot, rig.api.steps.single().screen)
+    }
+
+    @Test
+    fun stopWhileAWebPageSettlesSendsAndReadsNothing() {
+        val rig = Rig()
+        rig.toLoadingPage(page("Search", "All"))
+        rig.stop()
+        val reads = rig.screen.reads
+        rig.screen.next = page("Search", "All", "27°C Mostly cloudy")
+        rig.scheduler.advance(4 * GuideController.WEB_SETTLE_LIMIT_MS)
+        assertEquals(Phase.IDLE, rig.controller.phase)
+        assertEquals(1, rig.api.steps.size)
+        assertEquals(reads, rig.screen.reads)
+    }
+
+    /** Ruling X1 holds during the wait: a protected window is never sent, even once the wait's limit has passed. */
+    @Test
+    fun aProtectedWindowWhileAWebPageSettlesIsHeldAndNeverSent() {
+        val rig = Rig()
+        rig.toLoadingPage(page("Search", "All"))
+        rig.screen.next = Blocked(BlockKind.SYSTEM_UI)
+        rig.scheduler.advance(2 * GuideController.WEB_SETTLE_LIMIT_MS)
+        assertEquals(1, rig.api.steps.size)
+        assertEquals("Close the notification panel to continue." to false, rig.overlay.instructions.last())
+        val loaded = page("Search", "All", "27°C Mostly cloudy")
+        rig.screen.next = loaded
+        rig.scheduler.advance(GuideController.BLOCKED_RECHECK_MS + GuideController.WEB_SETTLED_MS)
+        assertEquals(2, rig.api.steps.size)
+        assertEquals(loaded.snapshot, rig.api.steps.last().screen)
     }
 
     /**

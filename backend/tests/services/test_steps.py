@@ -4468,14 +4468,22 @@ async def test_the_first_valid_reply_wins_and_the_other_call_is_cancelled(
     assert "Display" not in caplog.text
 
 
-async def test_a_fast_invalid_reply_waits_for_the_slow_valid_one() -> None:
-    port, service, session = race([(0.01, reply(element_id="e9")), (0.1, NETWORK)])
+async def test_a_fast_rejected_reply_starts_an_extra_call_with_its_feedback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # 30 Dec: the retry used to wait for the other call, which could think for 30 s; then
+    # no time was left for it. The extra call starts at once and hears what was wrong.
+    caplog.set_level(logging.INFO)
+    port, service, session = race([(0.01, reply(element_id="e9")), (0.1, NETWORK), (5.0, reply())])
 
     response = await service.handle(request(session))
 
     assert (response.status, response.element_id) == (StepStatus.next_step, "e2")
-    assert len(port.messages) == 2  # no second attempt
-    assert port.cancelled == 0
+    assert len(port.messages) == 3  # still one attempt
+    assert "- unknown_element:" in port.messages[2][-1]["content"]
+    assert port.cancelled == 1  # the extra call, once the slow valid reply won
+    assert "planner_extra_call reason=failed" in caplog.text
+    assert "planner_parallel won=2 calls=3" in caplog.text
 
 
 WRONG_LABEL = reply(instruction="Tap \u27e6Wallpaper\u27e7.")
@@ -4490,6 +4498,7 @@ async def test_two_rejected_replies_retry_with_the_failures_of_both(
         [
             (delays[0], reply(element_id="e9")),
             (delays[1], WRONG_LABEL),
+            (0.1, reply(element_id="e9")),  # the extra call, after the first failure
             (0.01, reply()),
             (5.0, NETWORK),
         ]
@@ -4498,28 +4507,31 @@ async def test_two_rejected_replies_retry_with_the_failures_of_both(
     response = await service.handle(request(session))
 
     # Whichever finished first, the retry names both replies' failures, in one order.
-    retry = port.messages[2][-1]["content"]
-    assert port.messages[2] == port.messages[3]
+    retry = port.messages[3][-1]["content"]
+    assert port.messages[3] == port.messages[4]
     assert "- unknown_element:" in retry
     assert "- label_not_on_screen:" in retry
     assert 'Not on this screen: "Wallpaper".' in retry
     assert retry.index("- unknown_element:") < retry.index("- label_not_on_screen:")
     assert (response.status, response.element_id) == (StepStatus.next_step, "e1")
     assert port.cancelled == 1
-    assert "planner_parallel won=none calls=2" in caplog.text
+    assert "planner_parallel won=none calls=3" in caplog.text
     assert "planner_parallel won=1 calls=2" in caplog.text
 
 
 @pytest.mark.parametrize(
-    "error", [SarvamError("down"), SarvamTimeout("slow")], ids=["error", "client_timeout"]
+    ("error", "calls"),
+    [(SarvamError("down"), 3), (SarvamTimeout("slow"), 2)],
+    ids=["error", "client_timeout"],
 )
-async def test_one_failed_call_does_not_fail_the_attempt(error: Exception) -> None:
-    port, service, session = race([(0.0, error), (0.05, reply())])
+async def test_one_failed_call_does_not_fail_the_attempt(error: Exception, calls: int) -> None:
+    # A Sarvam error gets the extra call; the client's own time limit does not (never retried).
+    port, service, session = race([(0.0, error), (0.05, reply()), (5.0, NETWORK)])
 
     response = await service.handle(request(session))
 
     assert (response.status, response.element_id) == (StepStatus.next_step, "e1")
-    assert len(port.messages) == 2
+    assert len(port.messages) == calls
 
 
 async def test_every_call_timing_out_at_the_client_ends_planning() -> None:
@@ -4575,7 +4587,8 @@ async def test_the_last_attempt_fallback_takes_the_first_eligible_reply() -> Non
         (0.0, reply(element_id="e9")),
         (0.0, reply(element_id="e9")),
         (0.0, WRONG_LABEL),
-        (0.01, already),
+        (0.1, already),  # apart from WRONG_LABEL by more than Windows' 15.6 ms clock tick
+        (0.2, reply(element_id="e9")),  # the last attempt's extra call
     ]
     port, service, session = race(script)
 
@@ -4583,7 +4596,7 @@ async def test_the_last_attempt_fallback_takes_the_first_eligible_reply() -> Non
 
     assert (response.status, response.element_id) == (StepStatus.next_step, "e1")
     assert response.done_when == DoneWhen(kind=DoneWhenKind.screen_changed, value="")
-    assert len(port.messages) == 4
+    assert len(port.messages) == 5
 
 
 async def test_the_step_budget_cancels_every_call() -> None:
@@ -4655,15 +4668,105 @@ async def test_a_parallel_call_wins_over_one_cut_at_the_token_limit(
 ) -> None:
     caplog.set_level(logging.INFO)
     port, service, session = race(
-        [(0.0, SarvamCutOff("chat: cut off at the token limit")), (0.05, reply())]
+        [(0.0, SarvamCutOff("chat: cut off at the token limit")), (0.05, reply()), (5.0, NETWORK)]
     )
 
     response = await service.handle(request(session))
 
     assert (response.status, response.element_id) == (StepStatus.next_step, "e1")
-    assert len(port.messages) == 2  # one attempt
+    assert len(port.messages) == 3  # one attempt, with its extra call
     assert "planner_call_cut_off reason=length" in caplog.text
-    assert "planner_parallel won=2 calls=2" in caplog.text
+    assert "planner_parallel won=2 calls=3" in caplog.text
+
+
+# --- 30 Dec: one extra call when an attempt is slow or a call fails early (hedged request) ---
+
+
+async def test_a_slow_attempt_gets_one_extra_call_that_can_win(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Live, both calls of an attempt thought for 25-30 s and failed, leaving no time to retry.
+    # Past PLANNER_HEDGE_AFTER_S (the p95 of planner calls), a fresh call starts beside them.
+    caplog.set_level(logging.INFO)
+    port, service, session = race(
+        [(5.0, NETWORK), (5.0, NETWORK), (0.01, reply())], planner_hedge_after_s=0.05
+    )
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    response = await service.handle(request(session))
+
+    assert loop.time() - start < 2
+    assert (response.status, response.element_id) == (StepStatus.next_step, "e1")
+    assert port.messages[2] == port.messages[0]  # nothing failed yet: the same prompt
+    assert port.cancelled == 2
+    assert "planner_extra_call reason=slow" in caplog.text
+    assert "planner_parallel won=3 calls=3" in caplog.text
+
+
+async def test_an_attempt_gets_at_most_one_extra_call(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    port, service, session = race(
+        [
+            (0.01, reply(element_id="e9")),
+            (0.3, reply(element_id="e9")),
+            (0.01, WRONG_LABEL),  # the extra call fails too; the slow mark passes: no other
+            (0.01, reply()),
+            (5.0, NETWORK),
+        ],
+        planner_hedge_after_s=0.05,
+    )
+
+    response = await service.handle(request(session))
+
+    assert (response.status, response.element_id) == (StepStatus.next_step, "e1")
+    assert "planner_parallel won=none calls=3" in caplog.text
+    assert "planner_parallel won=1 calls=2" in caplog.text
+
+
+async def test_no_extra_call_without_time_for_one() -> None:
+    # 10 s budget less the 3 s reserve leaves 7 s, under PLANNER_MIN_ATTEMPT_S (8 s).
+    port, service, session = race(
+        [(0.01, reply(element_id="e9")), (0.2, NETWORK)],
+        step_budget_s=10.0,
+        planner_hedge_after_s=0.05,
+    )
+
+    response = await service.handle(request(session))
+
+    assert (response.status, response.element_id) == (StepStatus.next_step, "e2")
+    assert len(port.messages) == 2
+
+
+async def test_one_call_per_attempt_never_gets_an_extra_call() -> None:
+    port = RaceFake([(0.2, reply())])
+    service, session = make(port, planner_hedge_after_s=0.05)  # planner_parallel 1
+
+    response = await service.handle(request(session))
+
+    assert response.status is StepStatus.next_step
+    assert len(port.messages) == 1
+
+
+async def test_a_call_cut_at_its_own_limit_gets_no_extra_call() -> None:
+    # Its sibling started with the same limit and is about to be cut too.
+    port, service, _ = race([(5.0, reply())] * 6, planner_call_timeout_s=0.1)  # all outlast it
+
+    planned = await service.plan_step(
+        goal="Make the text bigger",
+        language=Language.EN,
+        screen=settings_screen(),
+        history=[],
+        visits=[],
+        last_step=None,
+    )
+
+    assert (planned.failure, planned.attempts, planned.calls) == ("timeout", 2, 4)
+
+
+def test_planner_hedge_after_s_must_be_positive() -> None:
+    with pytest.raises(ValueError, match="planner_hedge_after_s"):
+        make(FakeSarvam([]), planner_hedge_after_s=0.0)
 
 
 async def test_a_planner_cannot_see_tells_the_person_to_tap_in_their_language() -> None:

@@ -414,6 +414,7 @@ pwsh ../scripts/run-backend.ps1   # serves http://127.0.0.1:8000
 | `DEMO_TOKEN` | Shared token the app sends in `server` mode, at least 16 characters. Leave it empty in `user` mode. | none |
 | `ADMIN_TOKEN` | Protects the owner's status endpoint. | none |
 | `PLANNER_PARALLEL` | Identical planner calls per step, 1 to 3. The first reply that passes every check is used. | `2` |
+| `PLANNER_HEDGE_AFTER_S` | With `PLANNER_PARALLEL` above 1: seconds after which a step with no usable reply yet gets one extra planner call. It also gets it at once when one call fails while another is still thinking. | `18` |
 | `LOG_LEVEL` | Logging level. Logs never contain transcripts, screen text, goals or keys. | `INFO` |
 
 ### Deploying and building

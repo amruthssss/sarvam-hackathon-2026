@@ -72,7 +72,15 @@ sealed interface SessionEvent {
     /** Playback finished or failed. */
     data class PlaybackEnded(val nowMs: Long) : SessionEvent
 
-    data class ScreenSettled(val current: ScreenSnapshot, val nowMs: Long) : SessionEvent
+    /**
+     * [currentAppNames] are the app and launcher names of [current]'s app when it is not the step's,
+     * looked up on the phone (never sent): a step whose target names that app is done (30 Dec).
+     */
+    data class ScreenSettled(
+        val current: ScreenSnapshot,
+        val nowMs: Long,
+        val currentAppNames: List<String> = emptyList(),
+    ) : SessionEvent
 
     /** The settled screen is a protected window (P0-1a). It carries no content, so it never gets a verdict. */
     data class ScreenBlocked(val nowMs: Long) : SessionEvent
@@ -520,14 +528,14 @@ class SessionMachine(private val newStepId: () -> String) {
             Phase.SPEAKING ->
                 // The instruction is still playing, so the wait has not started and cannot time out.
                 // A finished step or a wrong screen (CD-18) acts at once, and the audio stops.
-                when (verdict(active, event.current, elapsedMs = 0)) {
+                when (verdict(active, event, elapsedMs = 0)) {
                     Verdict.DONE -> nextStep(state, active, StepResult.DONE, stopAudio = true)
                     Verdict.NOT_DONE -> nextStep(state, active, StepResult.NOT_DONE, stopAudio = true)
                     Verdict.KEEP_WAITING -> null
                 }
             Phase.WAITING -> {
                 val since = active.waitingSinceMs ?: return null
-                when (verdict(active, event.current, event.nowMs - since)) {
+                when (verdict(active, event, event.nowMs - since)) {
                     Verdict.DONE -> nextStep(state, active, StepResult.DONE, stopAudio = false)
                     Verdict.NOT_DONE -> nextStep(state, active, StepResult.NOT_DONE, stopAudio = false)
                     Verdict.KEEP_WAITING -> null
@@ -563,13 +571,14 @@ class SessionMachine(private val newStepId: () -> String) {
     }
 
     /** [ActiveStep.targetId], not the response's id: ids are renumbered on every read. */
-    private fun verdict(active: ActiveStep, current: ScreenSnapshot, elapsedMs: Long): Verdict =
+    private fun verdict(active: ActiveStep, event: SessionEvent.ScreenSettled, elapsedMs: Long): Verdict =
         VerificationPolicy.verdict(
             active.response.doneWhen,
             active.snapshot,
             active.targetId,
-            current,
+            event.current,
             elapsedMs,
+            event.currentAppNames,
         )
 
     /** Reports the active step's result and asks for the next step under a fresh id, [delayMs] later. */

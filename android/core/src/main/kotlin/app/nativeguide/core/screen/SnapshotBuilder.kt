@@ -19,8 +19,15 @@ import java.util.IdentityHashMap
  *   stopped descent anywhere or [SnapshotBuilder.MAX_VISITED] stopped the walk. True for a null
  *   root or a secure window, where nothing needed reading. The screenshot fallback (spec 7.4) is
  *   allowed only when `complete && !passwordFieldVisible`.
+ * @property web true when a visible web view lies on the screen, drawn or still blank: a page that
+ *   may still be loading although the screen has gone quiet. Stays on the phone, like the others.
  */
-data class ScreenRead(val snapshot: ScreenSnapshot, val passwordFieldVisible: Boolean, val complete: Boolean) : ScreenObservation
+data class ScreenRead(
+    val snapshot: ScreenSnapshot,
+    val passwordFieldVisible: Boolean,
+    val complete: Boolean,
+    val web: Boolean = false,
+) : ScreenObservation
 
 /**
  * Turns an accessibility tree into the snapshot sent to the backend.
@@ -86,6 +93,9 @@ object SnapshotBuilder {
         /** Set when a limit left part of the tree unread. */
         private var truncated = false
         private var passwordFieldVisible = false
+
+        /** Set when a visible node is a web view or lies inside one. */
+        private var web = false
         private var focusedPasswordBounds: Bounds? = null
         private val candidates = ArrayList<Candidate>()
 
@@ -111,6 +121,7 @@ object SnapshotBuilder {
                 val node = entry.node
                 val place = checkNotNull(entry.place)
                 if (!node.isVisibleToUser) continue
+                if (place.web) web = true
                 if (node.isPassword) {
                     notePassword(node)
                     continue
@@ -153,7 +164,7 @@ object SnapshotBuilder {
                 moreBelow = moreBelowBounds != null,
                 moreBelowBounds = moreBelowBounds,
             )
-            return ScreenRead(snapshot, passwordFieldVisible, complete = !truncated)
+            return ScreenRead(snapshot, passwordFieldVisible, complete = !truncated, web = web)
         }
 
         /**

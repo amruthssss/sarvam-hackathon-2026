@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
+import app.nativeguide.apps.AppNames
 import app.nativeguide.audio.AndroidListenSheet
 import app.nativeguide.audio.AndroidPlayer
 import app.nativeguide.audio.AndroidRecorder
@@ -115,6 +116,8 @@ class GuideAccessibilityService : AccessibilityService() {
             typedRequests = settings.typedRequests::get,
             // P-AN: nothing is read, heard or sent before the person agrees to the privacy notice.
             consented = settings.consent::agreed,
+            // 30 Dec: "Tap Chrome" is done when Chrome opens. Names stay on the phone, for the verdict only.
+            appNames = { app -> AppNames.of(packageManager, app) },
         )
         subscribe(false)
         accessibilityButtonController.registerAccessibilityButtonCallback(buttonCallback)

@@ -1039,6 +1039,52 @@ class SnapshotBuilderTest {
     }
 
     /**
+     * A web page can still be loading when the screen goes quiet, so the phone needs to know that a
+     * read shows one. The flag stays on the phone: the snapshot sent is the same as without it.
+     */
+    @Test
+    fun aReadShowingAWebPageIsFlaggedWeb() {
+        val page = FakeNode(
+            className = "android.webkit.WebView",
+            rect = RawRect(0, 200, 1080, 2400),
+            kids = listOf(button("Weather", RawRect(0, 300, 1080, 400))),
+        )
+        val toolbar = button("Search or type URL", RawRect(0, 0, 1080, 200))
+
+        val read = read(container(toolbar, page))
+
+        assertTrue(read.web)
+        assertEquals(listOf("Search or type URL", "Weather"), read.labels())
+    }
+
+    /** A page that has not drawn anything yet is still a web page, and is the one most likely to change. */
+    @Test
+    fun aBlankWebPageIsFlaggedWeb() {
+        val blank = FakeNode(className = "android.webkit.WebView", rect = RawRect(0, 200, 1080, 2400))
+
+        val read = read(container(button("Search or type URL", RawRect(0, 0, 1080, 200)), blank))
+
+        assertTrue(read.web)
+    }
+
+    @Test
+    fun aNativeScreenIsNotWeb() {
+        val read = read(container(button("Wi-Fi", RawRect(0, 0, 1080, 200)), button("Bluetooth", RawRect(0, 200, 1080, 400))))
+
+        assertFalse(read.web)
+    }
+
+    /** A web view the person cannot see (a hidden tab, say) does not make the screen a web page. */
+    @Test
+    fun anInvisibleWebViewIsNotWeb() {
+        val hidden = FakeNode(className = "android.webkit.WebView", isVisibleToUser = false, rect = RawRect(0, 200, 1080, 2400))
+
+        val read = read(container(button("Wi-Fi", RawRect(0, 0, 1080, 200)), hidden))
+
+        assertFalse(read.web)
+    }
+
+    /**
      * The click-overlay row: a FrameLayout holds the row's content and, drawn last, a full-size clickable
      * view with no label. The texts are not its descendants, so D1 cannot borrow them. An unlabelled
      * occluder does not hide plain text, which would only lose the names; it still hides a clickable, which

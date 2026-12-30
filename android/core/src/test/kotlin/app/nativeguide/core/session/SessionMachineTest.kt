@@ -618,6 +618,31 @@ class SessionMachineTest {
         )
     }
 
+    /** 30 Dec: "Tap Chrome" on the home screen is done once Chrome, as the phone names it, is in front. */
+    @Test
+    fun theAppATappedIconNamesOpeningIsDoneWhileSpeakingOrWaiting() {
+        val home = screen("Chrome", packageName = "com.google.android.apps.nexuslauncher")
+        val tapChrome = response(stepId = "s9", instruction = "Tap Chrome", doneWhen = DoneWhen(DoneWhenKind.SCREEN_CHANGED))
+        val chrome = screen("Search or type URL", packageName = "com.android.chrome")
+        val opened = ScreenSettled(chrome, 12_000, currentAppNames = listOf("Chrome"))
+
+        val whileSpeaking = SessionState(Phase.SPEAKING, active = ActiveStep(tapChrome, home, waitingSinceMs = null))
+        assertEquals(
+            listOf(StopAudio, ClearHighlight, SendStep("s1", LastStep("s9", StepResult.DONE), withRecording = false)),
+            machine.reduce(whileSpeaking, opened).effects,
+        )
+        val whileWaiting = SessionState(Phase.WAITING, active = ActiveStep(tapChrome, home, waitingSinceMs = 10_000))
+        assertEquals(
+            listOf(ClearHighlight, SendStep("s2", LastStep("s9", StepResult.DONE), withRecording = false)),
+            machine.reduce(whileWaiting, opened).effects,
+        )
+        // Without the app's name, CD-12 as before.
+        assertEquals(
+            listOf(ClearHighlight, SendStep("s3", LastStep("s9", StepResult.NOT_DONE), withRecording = false)),
+            machine.reduce(whileWaiting, ScreenSettled(chrome, 12_000)).effects,
+        )
+    }
+
     /** CD-18: a wrong screen in the same app, with the target gone, ends the step at once while speaking. */
     @Test
     fun aWrongScreenWhileSpeakingStopsTheAudioAndIsNotDone() {

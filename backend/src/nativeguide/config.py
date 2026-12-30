@@ -97,6 +97,10 @@ class Settings(BaseSettings):
     """Identical planner calls started together in each attempt; the first reply that passes
     every check is used and the others are cancelled. 1 is one call per attempt. Each extra
     call costs about as many planner tokens again."""
+    planner_hedge_after_s: float = Field(default=18.0, gt=0.0, le=60.0)
+    """With PLANNER_PARALLEL above 1, an attempt with no passing reply this long after it
+    started gets one extra call; it also gets it at once when one of its calls fails while
+    another still runs. 18 s is the p95 of the 29 Dec scorecards' planner calls."""
     talker_model: _ModelName = "sarvam-105b-conversations"
     """The fast model, called without reasoning, that explains a screen. It never plans a step."""
     log_level: str = "INFO"

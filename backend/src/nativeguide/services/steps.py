@@ -107,6 +107,12 @@ PLANNER_SPEECH_RESERVE_S = 3.0
 """Step budget kept back from planning, for the response and its speech."""
 PLANNER_MIN_ATTEMPT_S = 8.0
 """Another planner attempt is made only if at least this long is left after the reserve."""
+PLANNER_HEDGE_AFTER_S = 18.0
+"""An attempt with no passing reply this long after it started gets one extra call (a hedged
+request, "The Tail at Scale"). 18 s is the p95 of 619 planner calls on the 29 Dec scorecards
+(p50 4.8 s, p90 14.3 s): a call still thinking then is an outlier, and the 19 s left of the
+40 s budget less the reserve fit 90% of calls. Live on 30 Dec, both calls of an attempt
+thought for 25-30 s and failed, and the retry that waited for them had 11 s."""
 REPAIR_MIN_S = 5.0
 """The language repair is skipped when less of the step budget than this remains."""
 TTS_BUDGET_S = 5.0
@@ -190,7 +196,7 @@ class PlannedStep:
     """The decision is a type step kept on the last attempt without its words, which failed
     only unsafe_type_text or sensitive_field: the person is asked to type it themselves."""
     calls: int = 0
-    """Planner calls started: planner_parallel in each attempt."""
+    """Planner calls started: planner_parallel in each attempt, and any extra call."""
     fixed_done: bool = False
     """The decision is a task_done kept on the last attempt whose only fault was
     unquoted_number: the fixed TASK_DONE line is said in place of its words, which state a
@@ -235,6 +241,7 @@ class StepService:
         planner_min_attempt_s: float = PLANNER_MIN_ATTEMPT_S,
         phrase_speech: Speaker | None = None,
         planner_parallel: int = 1,
+        planner_hedge_after_s: float = PLANNER_HEDGE_AFTER_S,
     ) -> None:
         """Build `speech` over `TimedPort(raw_port)` and pass the raw port here, so each real
         TTS call is timed exactly once and speech cache hits are not timed at all.
@@ -258,9 +265,14 @@ class StepService:
         `speech` speaks everything.
         `planner_parallel` identical planner calls start together in each attempt; the first
         reply that passes every check is used (1: one call per attempt, as before).
+        With more than one, an attempt gets one extra call (_race) as soon as one of its calls
+        fails while another still runs, or `planner_hedge_after_s` after it started without a
+        passing reply, if _time_for_another_attempt.
         """
         if planner_parallel < 1:
             raise ValueError("planner_parallel must be at least 1")
+        if planner_hedge_after_s <= 0:
+            raise ValueError("planner_hedge_after_s must be positive")
         self._port = TimedPort(port)
         self._sessions = sessions
         self._speech = speech
@@ -278,6 +290,7 @@ class StepService:
         self._planner_speech_reserve_s = planner_speech_reserve_s
         self._planner_min_attempt_s = planner_min_attempt_s
         self._planner_parallel = planner_parallel
+        self._planner_hedge_after_s = planner_hedge_after_s
 
     async def handle(self, req: StepRequest) -> StepResponse:
         """Return the step for `req`; the same step_id gets the identical response.
@@ -489,7 +502,10 @@ class StepService:
 
         The reply's one decision is read out of any prose or code fence around it first. Each
         attempt starts `planner_parallel` identical calls together (_race); the first reply
-        that passes every check is used and the other calls are cancelled. Each call gets the
+        that passes every check is used and the other calls are cancelled. An attempt gets at
+        most one extra call, at once when one of its calls fails while another still thinks
+        (with what the failed replies got wrong), or `planner_hedge_after_s` after it started
+        without a passing reply; never for a call cut at a time limit. Each call gets the
         planning time left (_planning_time), at most `planner_call_timeout_s`; a call cut
         there is tried again like a rejected reply. Another attempt is made only if
         _time_for_another_attempt; otherwise there is no decision ("I'm not sure"), never a
@@ -570,7 +586,37 @@ class StepService:
             planned.attempts += 1
             planned.cant_see_here = False
             limit = min(self._planner_call_timeout_s, self._planning_time(deadline))
-            winner, replies = await self._race(planned, messages, screen, history, limit, judge)
+
+            def extra_messages(
+                so_far: list[_Reply],
+                messages: list[dict[str, str]] = messages,
+                feedback: list[GuardFailure] = feedback,
+                unmatched: list[str] = unmatched,
+                invalid_fields: list[str] | None = invalid_fields,
+            ) -> list[dict[str, str]]:
+                """The extra call's prompt: this attempt's, with what its failed replies so
+                far got wrong added; the same prompt when none answered."""
+                answered_now = [reply for reply in so_far if reply.error is None]
+                if not answered_now:
+                    return messages
+                more, quotes, fields = _lessons(answered_now)
+                return build_planner_messages(
+                    goal,
+                    language,
+                    history,
+                    last_step,
+                    screen,
+                    _merged(feedback, more),
+                    unmatched=list(dict.fromkeys([*unmatched, *quotes])),
+                    invalid_fields=invalid_fields if fields is None else fields,
+                    visited=visited,
+                    discrepancy=discrepancy,
+                    installed_apps=installed_apps,
+                )
+
+            winner, replies = await self._race(
+                planned, messages, screen, history, limit, judge, extra_messages, deadline
+            )
             answered = [reply for reply in replies if reply.error is None]
             if answered:
                 planned.failure = "rejected"
@@ -585,11 +631,7 @@ class StepService:
             # wrong, in call order, whichever finished first.
             parsed = [(reply.decision, reply) for reply in answered if reply.decision is not None]
             planned.cant_see_here = any(reply.cant_see_here for _, reply in parsed)
-            feedback = _merged(*(reply.feedback for _, reply in parsed))
-            unmatched = list(dict.fromkeys(q for _, reply in parsed for q in reply.unmatched))
-            invalid_fields = next(
-                (reply.invalid_fields for reply in answered if reply.decision is None), None
-            )
+            feedback, unmatched, invalid_fields = _lessons(answered)
             if not answered and any(reply.error == "client_timeout" for reply in replies):
                 break  # a second attempt would likely time out too, past the step budget
             last = attempt == PLANNER_ATTEMPTS or not self._time_for_another_attempt(deadline)
@@ -647,14 +689,25 @@ class StepService:
         history: list[str],
         limit: float,
         judge: Callable[[int, str], _Reply],
+        extra_messages: Callable[[list[_Reply]], list[dict[str, str]]],
+        deadline: float,
     ) -> tuple[_Reply | None, list[_Reply]]:
         """One attempt: `planner_parallel` identical planner calls started together (one for
         the demo planner), each within `limit`, each reply judged as it comes. The first that
-        passes every check wins and the other calls are cancelled at once; a failed or rejected
-        call waits for the others. Returns the winner (None if none) and the replies judged, in
-        call order. Logs counts and times only.
+        passes every check wins and the other calls are cancelled at once.
+
+        With more than one call, the attempt gets one extra call, with the prompt
+        `extra_messages` makes from the replies so far: when a call fails or is rejected while
+        another still runs (reason "failed"), or `planner_hedge_after_s` after the attempt
+        started without a winner (reason "slow"). Never for a call cut at its own or the
+        client's time limit (the others started with the same limit), and only if
+        _time_for_another_attempt; it gets the planning time left, at most the call cap.
+        Returns the winner (None if none) and the replies judged, in call order. Logs counts,
+        reasons and times only.
         """
         count = 1 if self._demo_planner is not None else self._planner_parallel
+        loop = asyncio.get_running_loop()
+        hedge_at = loop.time() + self._planner_hedge_after_s
         started = self._clock()
         tasks = [
             asyncio.create_task(self._call(index, messages, screen, history, limit))
@@ -663,10 +716,15 @@ class StepService:
         planned.calls += count
         replies: list[_Reply] = []
         winner: _Reply | None = None
+        extra_used = count < 2  # one call per attempt: no extra call
         try:
             pending = set(tasks)
             while pending and winner is None:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                wait_s = None if extra_used else max(0.0, hedge_at - loop.time())
+                done, pending = await asyncio.wait(
+                    pending, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED
+                )
+                failed = False
                 for task in sorted(done, key=tasks.index):  # together: in call order
                     outcome = task.result()
                     index = tasks.index(task)
@@ -675,6 +733,24 @@ class StepService:
                     if reply.passed:
                         winner = reply
                         break
+                    failed = failed or reply.error not in ("timeout", "client_timeout")
+                if winner is not None or extra_used or not pending:
+                    continue
+                reason = "slow" if not done else "failed" if failed else None
+                if reason is None:
+                    continue
+                extra_used = True
+                if not self._time_for_another_attempt(deadline):
+                    continue
+                extra_limit = min(self._planner_call_timeout_s, self._planning_time(deadline))
+                _log.info("planner_extra_call reason=%s", reason)
+                prompt = extra_messages(sorted(replies, key=lambda reply: reply.index))
+                extra = asyncio.create_task(
+                    self._call(len(tasks), prompt, screen, history, extra_limit)
+                )
+                tasks.append(extra)
+                pending.add(extra)
+                planned.calls += 1
         finally:
             for task in tasks:
                 task.cancel()
@@ -682,7 +758,7 @@ class StepService:
         if count > 1:
             won = "none" if winner is None else str(winner.index + 1)
             ms = round((self._clock() - started) * 1000)
-            _log.info("planner_parallel won=%s calls=%d ms=%d", won, count, ms)
+            _log.info("planner_parallel won=%s calls=%d ms=%d", won, len(tasks), ms)
         return winner, sorted(replies, key=lambda reply: reply.index)
 
     async def _call(
@@ -1062,6 +1138,19 @@ def _fall_back(
         planned.type_yourself = True
         return True
     return False
+
+
+def _lessons(answered: list[_Reply]) -> tuple[list[GuardFailure], list[str], list[str] | None]:
+    """What the answered replies got wrong, for the next prompt: the checks' failures of
+    those that parsed, the labels they quoted that are not on screen, and the fields of the
+    first that did not parse (None if all parsed). In call order; never logged."""
+    parsed = [reply for reply in answered if reply.decision is not None]
+    feedback = _merged(*(reply.feedback for reply in parsed))
+    unmatched = list(dict.fromkeys(q for reply in parsed for q in reply.unmatched))
+    invalid_fields = next(
+        (reply.invalid_fields for reply in answered if reply.decision is None), None
+    )
+    return feedback, unmatched, invalid_fields
 
 
 def _merged(*failures: list[GuardFailure]) -> list[GuardFailure]:

@@ -47,6 +47,61 @@ class VerificationPolicyTest {
         assertEquals(Verdict.NOT_DONE, verdict(null, screen("Search apps", "com.android.launcher3"), 1_000))
     }
 
+    // ---- 30 Dec: a tap that opens the app it names is done -----------------------------------------
+
+    private val home = ScreenSnapshot(
+        "com.google.android.apps.nexuslauncher",
+        null,
+        elements = listOf(
+            UiElement("e1", "button", "Gmail", null, Bounds(0, 0, 100, 100), clickable = true),
+            UiElement("e2", "button", "Chrome", null, Bounds(100, 0, 200, 100), clickable = true),
+        ),
+    )
+    private val chrome = screen("Search or type URL", "com.android.chrome")
+
+    private fun fromHome(current: ScreenSnapshot, names: List<String>, doneWhen: DoneWhen? = DoneWhen(DoneWhenKind.SCREEN_CHANGED), elapsedMs: Long = 1_000) =
+        VerificationPolicy.verdict(doneWhen, home, "e2", current, elapsedMs, currentAppNames = names)
+
+    /** The live case: "Tap Chrome" on the home screen was reported not done although Chrome opened. */
+    @Test
+    fun tappingAnAppThatThenOpensIsDone() {
+        assertEquals(Verdict.DONE, fromHome(chrome, listOf("Chrome")))
+        assertEquals(Verdict.DONE, fromHome(chrome, listOf("Google Chrome", "Chrome"))) // app and launcher names
+        assertEquals(Verdict.DONE, fromHome(chrome, listOf("Chrome"), doneWhen = null))
+        // A predicted label the app did not show: the app the person tapped still opened.
+        assertEquals(Verdict.DONE, fromHome(chrome, listOf("Chrome"), DoneWhen(DoneWhenKind.TEXT_VISIBLE, "New tab")))
+    }
+
+    /** CD-12 still holds: Home, or an app the tapped icon does not name, never completes the step. */
+    @Test
+    fun anotherAppThanTheOneTappedIsNotDone() {
+        assertEquals(Verdict.NOT_DONE, fromHome(screen("Inbox", "com.google.android.gm"), listOf("Gmail")))
+        assertEquals(Verdict.NOT_DONE, fromHome(chrome, emptyList())) // its name unknown: as before
+        val launcher = screen("Search apps", "com.android.launcher3")
+        assertEquals(
+            Verdict.NOT_DONE,
+            VerificationPolicy.verdict(null, step, "e1", launcher, 1_000, currentAppNames = listOf("Quickstep")),
+        )
+    }
+
+    /** The app the person tapped, still drawing its first frame: no proof yet, so it waits, until the limit. */
+    @Test
+    fun theTappedAppStillLoadingKeepsWaiting() {
+        val loading = ScreenSnapshot("com.android.chrome", null, elements = emptyList())
+        assertEquals(Verdict.KEEP_WAITING, fromHome(loading, listOf("Chrome")))
+        assertEquals(Verdict.NOT_DONE, fromHome(loading, listOf("Chrome"), elapsedMs = VerificationPolicy.WAIT_LIMIT_MS))
+    }
+
+    /** A blank target names no app, even when the name lookup gives a blank name. */
+    @Test
+    fun aBlankTargetNamesNoApp() {
+        val blank = home.copy(elements = listOf(UiElement("e2", "button", " ", null, Bounds(100, 0, 200, 100), true)))
+        assertEquals(
+            Verdict.NOT_DONE,
+            VerificationPolicy.verdict(null, blank, "e2", chrome, 1_000, currentAppNames = listOf("", " ")),
+        )
+    }
+
     /** CD-12: the target is gone and the screen changed, but not to the expected one. */
     @Test
     fun aWrongScreenInTheSameAppIsNotDone() =

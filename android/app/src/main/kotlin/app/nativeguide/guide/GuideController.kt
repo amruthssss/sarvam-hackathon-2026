@@ -29,6 +29,7 @@ import app.nativeguide.core.session.Phase
 import app.nativeguide.core.session.SessionEvent
 import app.nativeguide.core.session.SessionMachine
 import app.nativeguide.core.session.SessionState
+import app.nativeguide.core.verify.DoneWhenEvaluator
 import app.nativeguide.net.ApiError
 import app.nativeguide.net.ApiResult
 import app.nativeguide.net.GuideApi
@@ -91,6 +92,11 @@ class GuideController(
     private val typedRequests: () -> Boolean = { false },
     /** P-AN: whether the person has agreed to the privacy notice. Without it nothing is read, heard or sent. */
     private val consented: () -> Boolean = { true },
+    /**
+     * 30 Dec: the names a person sees for an app (its label and its launcher entries'), by package.
+     * Asked only for another app than the step's, held in memory for the verdict, never sent or logged.
+     */
+    private val appNames: (String) -> List<String> = { emptyList() },
 ) {
     /** What the caption currently shows: a step's spoken instruction, or a message that stays. */
     private enum class Caption { NONE, STEP, MESSAGE }
@@ -99,6 +105,12 @@ class GuideController(
     private class HeldSend(val stepId: String, val sinceMs: Long) {
         var caption: String? = null
     }
+
+    /**
+     * 30 Dec: a web page waited on after a step, from its first read at [sinceMs]. [signature] is the
+     * latest read's (screen text, in memory only, never logged), unchanged since [sameSinceMs].
+     */
+    private class WebSettle(val stepId: String, val sinceMs: Long, var signature: String, var sameSinceMs: Long)
 
     private var state = SessionState()
     val phase: Phase get() = state.phase
@@ -175,6 +187,7 @@ class GuideController(
     private var finalClip: Long? = null
     private var caption = Caption.NONE
     private var heldSend: HeldSend? = null
+    private var webSettle: WebSettle? = null
 
     /**
      * The owner's rule and ANS: a finished task (task_done or refused) leaves its caption, and the
@@ -350,10 +363,17 @@ class GuideController(
             is ScreenRead -> {
                 recheckTimer?.cancel()
                 recheckTimer = null
-                dispatch(SessionEvent.ScreenSettled(observation.snapshot, clock()))
+                val snapshot = observation.snapshot
+                dispatch(SessionEvent.ScreenSettled(snapshot, clock(), namesIfAnotherApp(snapshot.packageName)))
             }
             is Blocked -> onBlocked(observation.kind)
         }
+    }
+
+    /** 30 Dec: the names of the app in front when it is not the step's, for a tap that opens an app. */
+    private fun namesIfAnotherApp(packageName: String): List<String> {
+        val stepApp = state.active?.snapshot?.packageName ?: return emptyList()
+        return if (packageName == stepApp || packageName == ownPackage) emptyList() else appNames(packageName)
     }
 
     private fun onBlocked(kind: BlockKind) {
@@ -503,6 +523,7 @@ class GuideController(
         epoch += 1
         cancelAllTimers()
         heldSend = null
+        webSettle = null
         parked = null // I-1: a step held for the sheet goes with its task (Speak, Type, Stop)
         typedText = null
         typedTurn = false
@@ -1022,9 +1043,36 @@ class GuideController(
             is Blocked -> holdSend(stepId, lastStep, observation.kind)
             is ScreenRead -> {
                 endHold()
+                if (lastStep != null && observation.web && !webPageSettled(stepId, observation.snapshot)) {
+                    schedule(WEB_SETTLE_POLL_MS) { sendStep(stepId, lastStep) }
+                    return
+                }
+                webSettle = null
                 issueStep(stepId, lastStep, heldGoal.goal, observation.snapshot)
             }
         }
+    }
+
+    /**
+     * 30 Dec: Chrome draws a page in parts with quiet gaps between them, so the screen can go quiet
+     * before the answer is drawn, and the planner was sent a page without it. After a step, a web
+     * page is read again every [WEB_SETTLE_POLL_MS] and goes once its reads have stayed the same for
+     * [WEB_SETTLED_MS], or [WEB_SETTLE_LIMIT_MS] after its first read with the latest one. The goal's
+     * first request and native screens go at once, as before.
+     */
+    private fun webPageSettled(stepId: String, snapshot: ScreenSnapshot): Boolean {
+        val now = clock()
+        val signature = DoneWhenEvaluator.signature(snapshot)
+        val wait = webSettle?.takeIf { it.stepId == stepId }
+        if (wait == null) {
+            webSettle = WebSettle(stepId, now, signature, now)
+            return false
+        }
+        if (signature != wait.signature) {
+            wait.signature = signature
+            wait.sameSinceMs = now
+        }
+        return now - wait.sameSinceMs >= WEB_SETTLED_MS || now - wait.sinceMs >= WEB_SETTLE_LIMIT_MS
     }
 
     /**
@@ -1453,6 +1501,15 @@ class GuideController(
 
         /** I-1: the longest a held step waits, after "Keep going", for NativeGuide's own sheet to leave the screen. */
         const val PARKED_WAIT_MS = 2_000L
+
+        /** 30 Dec: how often a web page is read again, after a step, while it may still be loading. */
+        const val WEB_SETTLE_POLL_MS = 500L
+
+        /** How long a web page's reads must stay the same before it is sent. */
+        const val WEB_SETTLED_MS = 1_500L
+
+        /** The longest a web page is waited on, from its first read: then the latest read is sent. */
+        const val WEB_SETTLE_LIMIT_MS = 6_000L
         const val MAX_SESSION_RECREATIONS_PER_STEP = 1
         const val SHEET_SHOW_TIMEOUT_MS = 1_000L
 
